@@ -8,7 +8,7 @@ const MAX_BODY_BYTES = 64 * 1024;
  * Creates the Superwoman API HTTP server. Owner authentication is supplied by
  * the GMM-native session module; the adapter refuses a memory-backed engine.
  */
-export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, logger = () => {} }) {
+export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, logger = (entry) => console.error(JSON.stringify(entry)) }) {
   const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox });
   return createServer(async (req, res) => {
     try {
