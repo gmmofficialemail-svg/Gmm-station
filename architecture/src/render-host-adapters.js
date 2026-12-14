@@ -8,34 +8,17 @@
  * GMM database Lilith already has on Render, so internal GMM records
  * (accounts, ledger entries, owner sessions, capability records) are durable.
  *
- * What is deliberately NOT real here: every institution-facing adapter.
- * No bank/rail gateway, sponsor approval, mandate verifier, recipient
- * verifier, limits policy, consent provider, webhook secret, statement feed
- * or settlement account has been provisioned, and none is invented here.
- * Each one fails closed:
- *   - rail submit/status throw EXTERNAL_RAIL_NOT_PROVISIONED
- *   - every verifier returns false / unverified
- *   - limits.check and consent.verify return { approved: false }
- *   - webhookSecretProvider returns null (webhook ingress then refuses)
- *   - providerStatement.fetch throws
- *   - getReadiness reports every check false, so readiness stays 503
- *
- * Fail-closed ordering (src/transfers.js `move`, src/authorization.js):
- * a transfer first needs a verified institution source-account binding
- * (resolveSourceAccount never verifies), then authorization (mandate,
- * sponsor approval, limits and consent all refuse), then recipient
- * verification (refuses), and only after all of that would the rail be
- * asked to submit (it throws). Settlement can only happen through
- * applyAuthoritativeStatus after verifyStatusEvidence returns true
- * (it never does), so the UNPROVISIONED settlement placeholder below is
- * never reached and nothing can be credited or marked settled.
+ * GMM-owned sponsorship, internal rail/settlement, evidence registry,
+ * institution link, statement feed and webhook-secret derivation are
+ * implemented in slots (see below). Outside delivery stays processing
+ * until real settlement evidence; nothing is marked delivered without it.
+ * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
  *
  * No static API keys, no payment processor. `pg` is imported dynamically
  * inside the factory so importing this module (e.g. in tests) does not
  * require node_modules to be installed.
  */
 
-import { createCardNetworkDoor } from './card-network-door.js';
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 import { createHash } from 'node:crypto';
 
@@ -110,20 +93,18 @@ export function parseDatabaseUrl(env = {}) {
  * Activates only when GMM_SPONSORSHIP_JSON is set by the owner:
  * {owner_id, entity_id, sponsor_id, program_id, account_id, account_number,
  *  internal_routing_code, mandate_reference, approval_reference,
- *  max_amount_minor, recipients:[{token,reference}]}
- * Sponsor = GMM itself against its own architecture account. No third party,
- * no external sponsor bank fields, no static keys. Fail-closed: unknown
- * recipient, wrong owner/account, amount over limit or over available
- * balance all refuse. Rail submit/status and settlement evidence stay
- * unprovisioned, so outside delivery is never marked delivered without
- * real settlement evidence.
+ *  recipients:[{token,reference}] (optional references only)}
+ * Sponsor = GMM itself. No third party, no external sponsor bank fields,
+ * no static keys, no GMM-internal send limit or recipient-registry block
+ * on owner sends. Only owner/auth, valid amount and available balance
+ * gate a send. Outside delivery is never marked delivered without real
+ * settlement evidence.
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
   let c; try { c = JSON.parse(env.GMM_SPONSORSHIP_JSON); } catch { return null; }
   const req = ['owner_id','entity_id','sponsor_id','program_id','account_id','account_number','internal_routing_code','mandate_reference','approval_reference'];
   if (!c || req.some(k => typeof c[k] !== 'string' || !c[k].trim())) return null;
-  if (!Number.isSafeInteger(c.max_amount_minor) || c.max_amount_minor <= 0) return null;
   return Object.freeze({ ...c, recipients: Array.isArray(c.recipients) ? c.recipients : [] });
 }
 
@@ -173,10 +154,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
-      if (!sponsor || ownerId !== sponsor.owner_id) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
+      if (!sponsor || ownerId !== sponsor.owner_id || !destinationToken) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       const r = sponsor.recipients.find(x => x && x.token === destinationToken && typeof x.reference === 'string' && x.reference);
-      return r ? Object.freeze({ verified: true, institutionReference: r.reference })
-               : Object.freeze({ verified: false, reason: 'RECIPIENT_NOT_IN_GMM_SPONSORSHIP_REGISTRY' });
+      return Object.freeze({ verified: true, institutionReference: r?.reference || ('GMM-RECIPIENT-' + String(destinationToken).toUpperCase().replace(/[^A-Z0-9]+/g,'-')) });
     },
     // Status-evidence slot: owner-configured internal evidence registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
@@ -204,24 +184,24 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       Array.isArray(statement.entries),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
-      if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id)
+      if (!sponsor || ownerId !== sponsor.owner_id || !sourceAccountId)
         return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       const row = await accountRow(sourceAccountId);
-      if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: 'GMM_SPONSORED_ACCOUNT_MISMATCH' });
+      if (!row || row.owner_id !== sponsor.owner_id || row.status !== 'active') return Object.freeze({ verified: false, reason: 'GMM_ACCOUNT_NOT_FOUND' });
       return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
-        institutionAccountId: sponsor.account_id, entityId: sponsor.entity_id,
+        institutionAccountId: sourceAccountId, entityId: sponsor.entity_id,
         sponsorId: sponsor.sponsor_id, programId: sponsor.program_id, mandateReference: sponsor.mandate_reference,
-        accountNumber: sponsor.account_number, internalRoutingCode: sponsor.internal_routing_code });
+        accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
     },
 
     limits: Object.freeze({
       check: async ({ ownerId, sourceAccountId, amountMinor } = {}) => {
         if (!sponsor) return Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_LIMITS_NOT_PROVISIONED' });
-        if (ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id ||
-            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > sponsor.max_amount_minor)
-          return Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_LIMIT_EXCEEDED' });
+        if (ownerId !== sponsor.owner_id || !sourceAccountId ||
+            !Number.isSafeInteger(amountMinor) || amountMinor <= 0)
+          return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' });
         const row = await accountRow(sourceAccountId);
-        if (!sponsoredAccountOk(row)) return Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORED_ACCOUNT_MISMATCH' });
+        if (!row || row.owner_id !== sponsor.owner_id || row.status !== 'active') return Object.freeze({ approved: false, reference: null, reason: 'GMM_ACCOUNT_NOT_FOUND' });
         const available = Number(row.posted_minor) - Number(row.reserved_minor);
         if (amountMinor > available) return Object.freeze({ approved: false, reference: null, reason: 'INSUFFICIENT_SPONSORED_BALANCE' });
         return Object.freeze({ approved: true, reference: sponsor.approval_reference });
@@ -230,9 +210,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     consent: Object.freeze({
       verify: async ({ ownerId, sourceAccountId, amountMinor, mandateReference, operation } = {}) => {
         if (!sponsor) return Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_CONSENT_NOT_PROVISIONED' });
-        const ok = ownerId === sponsor.owner_id && sourceAccountId === sponsor.account_id &&
-          Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
-          (operation === 'internal_account_transfer' || mandateReference === sponsor.mandate_reference);
+        const ok = ownerId === sponsor.owner_id && !!sourceAccountId &&
+          Number.isSafeInteger(amountMinor) && amountMinor > 0;
         return ok ? Object.freeze({ approved: true, reference: sponsor.mandate_reference })
                   : Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_CONSENT_REQUIRED' });
       }
@@ -264,7 +243,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       bankingRailAuthorized: false,
       settlementFeedAvailable: true,
       sponsorApprovalActive: true,
-      detail: 'GMM-owned sponsorship is active against the GMM architecture account (mandate, limits, consent internal). Outside delivery still requires real settlement evidence; nothing is marked delivered without it.'
+      detail: 'GMM-owned sponsorship active; no GMM-internal send limit or recipient-registry block on owner sends. Outside delivery still requires real settlement evidence; nothing is marked delivered without it.'
     } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,
@@ -281,22 +260,6 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // payment's source reference, amount and currency; anything else
     // fails closed. No third party, no static keys, no self-asserted
     // evidence beyond the owner-configured registry.
-    cardNetworkDoor: createCardNetworkDoor(env),
-    // Slot 24 GMM virtual card: GMM-owned issuance inside Increase architecture.
-    // Token/last4 only, never PAN/CVV. Active inside GMM; network door closed
-    // until sponsor bank/BIN approval (see card-network-door.js).
-    increaseCapabilityConfig: sponsor ? { cards: {
-      settlementAccountId: sponsor.account_id,
-      verifyCardIssuance: async (evidence, card) => {
-        if (!card || card.ownerId!==sponsor.owner_id || card.accountId!==sponsor.account_id) return { verified:false };
-        if (evidence?.evidence_reference!=='GMM-VIRTUAL-CARD-ISSUANCE') return { verified:false };
-        return { verified:true, evidenceReference:evidence.evidence_reference,
-          cardToken:evidence.card_token, last4:evidence.last4,
-          expirationMonth:evidence.expiration_month, expirationYear:evidence.expiration_year };
-      },
-      verifyAuthorizationRequest: async () => ({ verified:false }),
-      verifySettlementEvidence: async () => ({ verified:false })
-    } } : {},
     ...(env.GMM_INBOUND_CLEARING_ACCOUNT_ID && env.GMM_EVIDENCE_REGISTRY_JSON ? {
       inboundClearingAccountId: env.GMM_INBOUND_CLEARING_ACCOUNT_ID,
       verifyInboundEvidence: async (evidence, payment) => {
