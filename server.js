@@ -32,10 +32,10 @@ async function forwardToArchitecture(record) {
   const login = await fetch(base + '/v1/superwoman/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({owner_id:ownerId,password}) });
   if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED');
   const { access_token } = await login.json();
-  const code = record.recipient_gmm_routing_code || 'GMM55091342';
+  const code = record.source_gmm_routing_code || 'GMM55091342';
   const resolved = await fetch(base + '/v1/superwoman/accounts/resolve-routing-code', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token}, body: JSON.stringify({internal_routing_code:code}) });
-  if (!resolved.ok) throw new Error('GMM_RECIPIENT_ROUTING_NOT_RECOGNIZED');
-  const res = await fetch(base + '/v1/superwoman/inbound-payments', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token,'Idempotency-Key':record.idempotency_key}, body: JSON.stringify({account_id:accountId,amount_minor:record.amount_minor,currency:record.currency,source_reference:record.id+':'+code,recipient_gmm_routing_code:code}) });
+  if (!resolved.ok) throw new Error('GMM_SOURCE_ROUTING_NOT_RECOGNIZED');
+  const res = await fetch(base + '/v1/superwoman/inbound-payments', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token,'Idempotency-Key':record.idempotency_key}, body: JSON.stringify({account_id:accountId,amount_minor:record.amount_minor,currency:record.currency,source_reference:record.id+':'+code,source_gmm_routing_code:code,...(record.recipient_gmm_routing_code?{recipient_gmm_routing_code:record.recipient_gmm_routing_code}:{})}) });
   if (!res.ok) throw new Error('GMM_API_RECORD_FAILED');
   return res.json();
 }
@@ -119,6 +119,7 @@ function publicRecord(r) {
     destination: r.destination,
     reference: r.reference,
     settled_at: r.settled_at,
+    source_gmm_routing_code: r.source_gmm_routing_code || null,
     recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
     message: r.message,
     created_at: r.created_at,
@@ -144,9 +145,12 @@ async function handleCreate(req, res) {
   if (body.currency !== 'USD') {
     return sendJson(res, 400, { error: 'INVALID_CURRENCY', message: 'Only USD is supported.' });
   }
-  // Slot 18: recipient GMM internal routing code
-  const recipientRouting = String(body.recipient_gmm_routing_code || body.destination?.recipient_gmm_routing_code || process.env.GMM_RECIPIENT_ROUTING_CODE || 'GMM55091342').trim().toUpperCase();
-  if (!/^GMM[0-9]{8}$/.test(recipientRouting)) return sendJson(res, 400, { error: 'INVALID_RECIPIENT_GMM_ROUTING_CODE' });
+  // Slot 18: owner/source GMM internal routing code; recipient code only for GMM recipients
+  const sourceRouting = String(body.source_gmm_routing_code || body.source?.gmm_routing_code || process.env.GMM_SOURCE_ROUTING_CODE || 'GMM55091342').trim().toUpperCase();
+  if (!/^GMM[0-9]{8}$/.test(sourceRouting)) return sendJson(res, 400, { error: 'INVALID_SOURCE_GMM_ROUTING_CODE' });
+  const recipientRoutingRaw = body.recipient_gmm_routing_code || body.destination?.recipient_gmm_routing_code || '';
+  const recipientRouting = recipientRoutingRaw ? String(recipientRoutingRaw).trim().toUpperCase() : null;
+  if (recipientRouting && !/^GMM[0-9]{8}$/.test(recipientRouting)) return sendJson(res, 400, { error: 'INVALID_RECIPIENT_GMM_ROUTING_CODE' });
   const existing = records.find((r) => r.idempotency_key === idempotencyKey);
   if (existing) return sendJson(res, 200, publicRecord(existing));
 
@@ -165,6 +169,7 @@ async function handleCreate(req, res) {
         }
       : null,
     destination: maskDestination(body.destination),
+    source_gmm_routing_code: sourceRouting,
     recipient_gmm_routing_code: recipientRouting,
     reference: null,
     settled_at: null,
@@ -207,9 +212,6 @@ async function handleIncrease(req, res, pathname, url) {
     'POST /v1/increase/accounts/resolve-routing-code': ['POST', '/v1/superwoman/accounts/resolve-routing-code'],
     'POST /v1/increase/internal-transfers': ['POST', '/v1/superwoman/internal-transfers'],
     'POST /v1/increase/inbound-payments': ['POST', '/v1/superwoman/inbound-payments'],
-    'POST /v1/increase/cards': ['POST', '/v1/superwoman/cards'],
-    'GET /v1/increase/cards': ['GET', '/v1/superwoman/cards'],
-    'POST /v1/increase/cards/action': ['POST', '/v1/superwoman/cards/action'],
     'GET /v1/increase/balance': ['GET', '/v1/superwoman/balance?account_id=' + encodeURIComponent(process.env.GMM_ACCOUNT_ID || '')],
   };
   const route = routes[req.method + ' ' + pathname];
