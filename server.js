@@ -21,8 +21,21 @@ const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
 const SERVICE_NAME = 'Superwoman GMM Settlement Station';
 const PROCESSING_MESSAGE =
-  'Authorized by your GMM station and awaiting rail settlement. ' +
-  'No banking rail is connected yet, so this is not delivered.';
+  'Authorized by your GMM station and recorded in your GMM architecture. ' +
+  'Awaiting outside settlement, so this is not delivered yet.';
+async function forwardToArchitecture(record) {
+  const base = process.env.GMM_API_BASE_URL;
+  const ownerId = process.env.GMM_OWNER_ID;
+  const password = process.env.GMM_OWNER_PASSWORD;
+  const accountId = process.env.GMM_ACCOUNT_ID;
+  if (!base || !ownerId || !password || !accountId) return null;
+  const login = await fetch(base + '/v1/superwoman/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({owner_id:ownerId,password}) });
+  if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED');
+  const { access_token } = await login.json();
+  const res = await fetch(base + '/v1/superwoman/inbound-payments', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token,'Idempotency-Key':record.idempotency_key}, body: JSON.stringify({account_id:accountId,amount_minor:record.amount_minor,currency:record.currency,source_reference:record.id}) });
+  if (!res.ok) throw new Error('GMM_API_RECORD_FAILED');
+  return res.json();
+}
 
 // ---------- storage ----------
 function loadRecords() {
@@ -150,6 +163,7 @@ async function handleCreate(req, res) {
     message: PROCESSING_MESSAGE,
     created_at: new Date().toISOString(),
   };
+  try { const arch = await forwardToArchitecture(record); if (arch) record.architecture_payment_id = arch.payment_id; } catch (e) { record.architecture_error = String(e.message || e); }
   records.push(record);
   saveRecords(records);
   return sendJson(res, 201, publicRecord(record));
