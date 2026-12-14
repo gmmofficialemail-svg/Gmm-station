@@ -1,0 +1,192 @@
+'use strict';
+/*
+ * Superwoman GMM Settlement Station
+ * Dependency-free Node.js >= 18 HTTP service.
+ *
+ * Authorizes outside sends from the GMM phone app and records them as
+ * "processing" — authorized and awaiting rail settlement. This service has
+ * no banking rail behind it, so it NEVER reports a send as delivered/settled.
+ * A future rail integration is the only thing that may move a record to a
+ * delivered status, with a real reference / settled_at.
+ *
+ * Card safety: destination card numbers/expiry are never logged or persisted.
+ * Only a masked last4 and non-sensitive fields are stored.
+ */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const PORT = Number(process.env.PORT || 8080);
+const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
+const SERVICE_NAME = 'Superwoman GMM Settlement Station';
+const PROCESSING_MESSAGE =
+  'Authorized by your GMM station and awaiting rail settlement. ' +
+  'No banking rail is connected yet, so this is not delivered.';
+
+// ---------- storage ----------
+function loadRecords() {
+  try {
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed.records) ? parsed.records : [];
+  } catch {
+    return [];
+  }
+}
+function saveRecords(records) {
+  const dir = path.dirname(DATA_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = DATA_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ records }, null, 2));
+  fs.renameSync(tmp, DATA_FILE);
+}
+let records = loadRecords();
+
+// ---------- helpers ----------
+function sendJson(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 64 * 1024) { reject(new Error('BODY_TOO_LARGE')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+function tokenMatches(provided, expected) {
+  const a = Buffer.from(String(provided || ''));
+  const b = Buffer.from(String(expected || ''));
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+// Returns true when authorized; otherwise writes the refusal and returns false.
+function authorize(req, res) {
+  const expected = process.env.GMM_WORKLOAD_IDENTITY;
+  if (!expected) {
+    sendJson(res, 503, { error: 'STATION_NOT_CONFIGURED', message: 'Workload identity is not set on this station.' });
+    return false;
+  }
+  const header = req.headers.authorization || '';
+  const match = /^Bearer\s+(.+)$/.exec(header);
+  if (!match || !tokenMatches(match[1].trim(), expected)) {
+    sendJson(res, 401, { error: 'UNAUTHORIZED' });
+    return false;
+  }
+  return true;
+}
+function maskDestination(dest) {
+  if (!dest || typeof dest !== 'object') return { kind: 'unknown' };
+  const card = typeof dest.card_number === 'string' ? dest.card_number.replace(/\D/g, '') : '';
+  return {
+    kind: typeof dest.kind === 'string' ? dest.kind : (card ? 'card' : 'unknown'),
+    name: typeof dest.name === 'string' ? dest.name : (typeof dest.recipient_name === 'string' ? dest.recipient_name : null),
+    card_last4: card ? card.slice(-4) : null,
+    bank_last4: typeof dest.account_number === 'string' ? dest.account_number.replace(/\D/g, '').slice(-4) : null,
+  };
+}
+function publicRecord(r) {
+  return {
+    id: r.id,
+    status: r.status,
+    amount_minor: r.amount_minor,
+    currency: r.currency,
+    rail: r.rail,
+    destination: r.destination,
+    reference: r.reference,
+    settled_at: r.settled_at,
+    message: r.message,
+    created_at: r.created_at,
+  };
+}
+
+// ---------- routes ----------
+async function handleCreate(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return sendJson(res, 400, { error: 'INVALID_JSON', message: 'Request body must be JSON.' });
+  }
+  const idempotencyKey = req.headers['idempotency-key'] || body.idempotency_key;
+  if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.length < 8) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'An idempotency key is required.' });
+  }
+  if (!Number.isInteger(body.amount_minor) || body.amount_minor <= 0) {
+    return sendJson(res, 400, { error: 'INVALID_AMOUNT', message: 'amount_minor must be a positive integer.' });
+  }
+  if (body.currency !== 'USD') {
+    return sendJson(res, 400, { error: 'INVALID_CURRENCY', message: 'Only USD is supported.' });
+  }
+  const existing = records.find((r) => r.idempotency_key === idempotencyKey);
+  if (existing) return sendJson(res, 200, publicRecord(existing));
+
+  const record = {
+    id: 'gmm_' + crypto.randomUUID().replace(/-/g, ''),
+    idempotency_key: idempotencyKey,
+    status: 'processing',
+    amount_minor: body.amount_minor,
+    currency: body.currency,
+    rail: typeof body.rail === 'string' ? body.rail : null,
+    source: body.source && typeof body.source === 'object'
+      ? {
+          account_last4: typeof body.source.account_number === 'string'
+            ? body.source.account_number.replace(/\D/g, '').slice(-4) : null,
+          routing_code: typeof body.source.routing_code === 'string' ? body.source.routing_code : null,
+        }
+      : null,
+    destination: maskDestination(body.destination),
+    reference: null,
+    settled_at: null,
+    message: PROCESSING_MESSAGE,
+    created_at: new Date().toISOString(),
+  };
+  records.push(record);
+  saveRecords(records);
+  return sendJson(res, 201, publicRecord(record));
+}
+
+function handleStatus(req, res, id) {
+  if (!authorize(req, res)) return;
+  const record = records.find((r) => r.id === id || r.idempotency_key === id);
+  if (!record) return sendJson(res, 404, { error: 'NOT_FOUND', message: 'No settlement with that id.' });
+  return sendJson(res, 200, publicRecord(record));
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    if (req.method === 'GET' && pathname === '/healthz') return sendJson(res, 200, { ok: true });
+    if (req.method === 'GET' && pathname === '/') {
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
+    }
+    if (req.method === 'POST' && pathname === '/v1/settlements') return await handleCreate(req, res);
+    const statusMatch = /^\/v1\/settlements\/([^/]+)$/.exec(pathname);
+    if (req.method === 'GET' && statusMatch) {
+      return handleStatus(req, res, decodeURIComponent(statusMatch[1]));
+    }
+    return sendJson(res, 404, { error: 'NOT_FOUND' });
+  } catch (err) {
+    return sendJson(res, 500, { error: 'INTERNAL', message: 'Station error.' });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`${SERVICE_NAME} listening on ${PORT}`);
+    if (!process.env.GMM_WORKLOAD_IDENTITY) {
+      console.log('WARNING: GMM_WORKLOAD_IDENTITY is not set; settlement routes fail closed (503).');
+    }
+  });
+}
+module.exports = { server };

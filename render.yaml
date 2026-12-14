@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: gmm-station
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: GMM_WORKLOAD_IDENTITY
+        sync: false
+      - key: GMM_STATION_DATA_FILE
+        value: /tmp/gmm-station-data.json
