@@ -21,8 +21,8 @@ const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
 const SERVICE_NAME = 'Superwoman GMM Settlement Station';
 const PROCESSING_MESSAGE =
-  'Authorized by your GMM station and recorded in your GMM architecture. ' +
-  'Awaiting outside settlement, so this is not delivered yet.';
+  'Authorized by your GMM ledger and recorded in your Superwoman API. ' +
+  'Awaiting outside settlement in your Increase architecture, so this is not delivered yet.';
 async function forwardToArchitecture(record) {
   const base = process.env.GMM_API_BASE_URL;
   const ownerId = process.env.GMM_OWNER_ID;
