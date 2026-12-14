@@ -212,7 +212,10 @@ async function handleIncrease(req, res, pathname, url) {
   const route = routes[req.method + ' ' + pathname];
   if (!route) return sendJson(res, 404, { error: 'NOT_FOUND' });
   const token = await architectureToken();
-  const body = req.method === 'POST' ? await readBody(req) : undefined;
+  let body = req.method === 'POST' ? await readBody(req) : undefined;
+  if (pathname === '/v1/increase/internal-transfers' && body) {
+    try { const j = JSON.parse(body); if (!j.source_account_id && process.env.GMM_ACCOUNT_ID) { j.source_account_id = process.env.GMM_ACCOUNT_ID; body = JSON.stringify(j); } } catch {}
+  }
   const upstream = await fetch(base + route[1], { method: route[0],
     headers: { 'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
       ...(req.headers['idempotency-key'] ? { 'Idempotency-Key': req.headers['idempotency-key'] } : {}) },
