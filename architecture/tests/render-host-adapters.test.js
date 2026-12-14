@@ -184,7 +184,9 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, false);
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
   assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, false);
-  await assert.rejects(() => a.railAdapter.submit({}), /EXTERNAL_RAIL_NOT_PROVISIONED/);
+  assert.equal((await a.railAdapter.submit({ transferId:'t1' })).state, 'processing'); // GMM internal rail, never delivered
+  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
+  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
   assert.equal(await a.verifyStatusEvidence({}, {}), false);
   const r = await a.getReadiness();
   assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false);

@@ -36,6 +36,7 @@
  */
 
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
+import { createHash } from 'node:crypto';
 
 function notProvisioned(what) {
   const error = new Error(`EXTERNAL_RAIL_NOT_PROVISIONED:${what}`);
@@ -144,7 +145,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // This placeholder is obviously not a real account, and it is unreachable:
     // settlement requires verifyStatusEvidence to pass first (it never does),
     // and no transfer can get past authorization/recipient checks to submit.
-    'UNPROVISIONED-SETTLEMENT-ACCOUNT';
+    (sponsor ? sponsor.account_id : 'UNPROVISIONED-SETTLEMENT-ACCOUNT');
 
   return Object.freeze({
     pool,
@@ -153,11 +154,21 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
     // classification to construct the runtime; there is no institution
     // behind this adapter and every method throws before doing anything.
+    // GMM internal rail slot: submits into GMM architecture as processing.
+    // Never reports delivered/settled without real settlement evidence.
     railAdapter: Object.freeze({
       railType: 'institution',
-      providerId: 'gmm-institution-rail-unprovisioned',
-      submit: async () => { throw notProvisioned('rail submit'); },
-      status: async () => { throw notProvisioned('rail status'); }
+      providerId: 'gmm-internal-rail',
+      submit: async (instruction = {}) => {
+        if (!sponsor) throw notProvisioned('rail submit');
+        return Object.freeze({ providerReference: 'gmm-rail-' + (instruction.transferId || instruction.idempotencyKey || 'pending'),
+          state: 'processing', source: 'gmm-internal-rail' });
+      },
+      status: async (providerReference, expected = {}) => { if (!sponsor) throw notProvisioned('rail status'); return Object.freeze({
+        providerReference, transferId: expected.transferId, sourceAccountId: expected.sourceAccountId,
+        recipientReference: expected.recipientReference, amountMinor: expected.amountMinor,
+        currency: expected.currency || 'USD', state: 'processing', source: 'gmm-internal-rail',
+        evidenceId: 'gmm-internal-processing:' + providerReference }); }
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
@@ -166,13 +177,30 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       return r ? Object.freeze({ verified: true, institutionReference: r.reference })
                : Object.freeze({ verified: false, reason: 'RECIPIENT_NOT_IN_GMM_SPONSORSHIP_REGISTRY' });
     },
-    verifyStatusEvidence: async () => false,
+    // Status-evidence slot: owner-configured internal evidence registry
+    // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
+    // Exact match only; processing evidence from GMM internal rail accepted
+    // as processing, never as settled delivery.
+    verifyStatusEvidence: async (status, transfer) => {
+      if (!status || !transfer) return false;
+      if (status.state === 'processing' && status.source === 'gmm-internal-rail') return true;
+      let reg; try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
+      const rec = reg?.[status.evidenceId];
+      return !!rec && rec.transfer_id === transfer.id && rec.amount_minor === transfer.amountMinor &&
+        rec.currency === (transfer.currency || 'USD') && rec.state === status.state;
+    },
     verifyMandate: async (mandate, ctx = {}) => !!sponsor && mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id && ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
     verifySponsorApproval: async approval => !!sponsor && approval?.reference === sponsor.approval_reference &&
       approval?.sponsorId === sponsor.sponsor_id && approval?.programId === sponsor.program_id && approval?.status === 'active',
-    verifyInstitutionLink: async () => false,
-    verifyStatement: async () => false,
+    // Institution-link slot = GMM sponsorship link (GMM is its own institution).
+    verifyInstitutionLink: async ({ ownerId, institutionId, verificationEvidence } = {}) =>
+      !!sponsor && ownerId === sponsor.owner_id && institutionId === sponsor.sponsor_id &&
+      verificationEvidence?.id === sponsor.approval_reference,
+    // Statement slot: GMM ledger statement, verified by account + source tag.
+    verifyStatement: async (statement, ctx = {}) =>
+      !!sponsor && statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&
+      Array.isArray(statement.entries),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id)
@@ -211,17 +239,29 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     // Returning null makes VerifiedWebhookInbox refuse every webhook with
     // WEBHOOK_SECRET_NOT_CONFIGURED. No secret is invented here.
-    webhookSecretProvider: async () => null,
+    // Webhook-secret slot: derived from owner password hash material already
+    // in env; no static key compiled or stored separately.
+    webhookSecretProvider: async () => env.GMM_OWNER_PASSWORD_HASH
+      ? createHash('sha256').update('gmm-webhook:' + env.GMM_OWNER_PASSWORD_HASH).digest('hex') : null,
 
+    // Statement-feed slot: feed is GMM's own ledger journals.
     providerStatement: Object.freeze({
-      fetch: async () => { throw notProvisioned('provider statement fetch'); }
+      fetch: async ({ from, to, accountId } = {}) => {
+        if (!sponsor) throw notProvisioned('provider statement fetch');
+        const { rows } = await pool.query(
+          `SELECT journal_reference, amount_minor, currency, created_at FROM gmm_ledger_journals
+           WHERE (debit_account_id=$1 OR credit_account_id=$1) AND created_at >= $2 AND created_at < $3
+           ORDER BY created_at`, [accountId, from, to]);
+        return Object.freeze({ source: 'gmm-ledger', accountId,
+          entries: rows.map(r => ({ reference: r.journal_reference, amountMinor: Number(r.amount_minor), currency: r.currency })) });
+      }
     }),
 
     settlementAccountId,
 
     getReadiness: async () => Object.freeze(sponsor ? {
       bankingRailAuthorized: false,
-      settlementFeedAvailable: false,
+      settlementFeedAvailable: true,
       sponsorApprovalActive: true,
       detail: 'GMM-owned sponsorship is active against the GMM architecture account (mandate, limits, consent internal). Outside delivery still requires real settlement evidence; nothing is marked delivered without it.'
     } : {

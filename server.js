@@ -174,6 +174,7 @@ async function handleCreate(req, res) {
   try { const arch = await forwardToArchitecture(record); if (arch) record.architecture_payment_id = arch.payment_id; } catch (e) { record.architecture_error = String(e.message || e); }
   records.push(record);
   saveRecords(records);
+  fireStatusCallback(record, body.callback_url);
   return sendJson(res, 201, publicRecord(record));
 }
 
@@ -184,6 +185,48 @@ function handleStatus(req, res, id) {
   return sendJson(res, 200, publicRecord(record));
 }
 
+// Slot 13 endpoint: GMM internal Increase capabilities run at the station
+// endpoint (accounts/numbering/routing/ledger/inbound/outbound intents),
+// backed by the GMM architecture API. No external Increase dependency.
+async function architectureToken() {
+  const base = process.env.GMM_API_BASE_URL;
+  const login = await fetch(base + '/v1/superwoman/auth/login', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ owner_id: process.env.GMM_OWNER_ID, password: process.env.GMM_OWNER_PASSWORD }) });
+  if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED');
+  return (await login.json()).access_token;
+}
+async function handleIncrease(req, res, pathname, url) {
+  if (!authorize(req, res)) return;
+  const base = process.env.GMM_API_BASE_URL;
+  if (!base || !process.env.GMM_OWNER_ID || !process.env.GMM_OWNER_PASSWORD)
+    return sendJson(res, 503, { error: 'GMM_INCREASE_NOT_CONFIGURED' });
+  const routes = {
+    'GET /v1/increase/capabilities': ['GET', '/v1/superwoman/capabilities'],
+    'GET /v1/increase/accounts': ['GET', '/v1/superwoman/accounts'],
+    'POST /v1/increase/accounts': ['POST', '/v1/superwoman/accounts'],
+    'POST /v1/increase/accounts/resolve-routing-code': ['POST', '/v1/superwoman/accounts/resolve-routing-code'],
+    'POST /v1/increase/internal-transfers': ['POST', '/v1/superwoman/internal-transfers'],
+    'POST /v1/increase/inbound-payments': ['POST', '/v1/superwoman/inbound-payments'],
+    'GET /v1/increase/balance': ['GET', '/v1/superwoman/balance?account_id=' + encodeURIComponent(process.env.GMM_ACCOUNT_ID || '')],
+  };
+  const route = routes[req.method + ' ' + pathname];
+  if (!route) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  const token = await architectureToken();
+  const body = req.method === 'POST' ? await readBody(req) : undefined;
+  const upstream = await fetch(base + route[1], { method: route[0],
+    headers: { 'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
+      ...(req.headers['idempotency-key'] ? { 'Idempotency-Key': req.headers['idempotency-key'] } : {}) },
+    body });
+  return sendJson(res, upstream.status, await upstream.json().catch(() => ({ error: 'GMM_API_BAD_RESPONSE' })));
+}
+// Endpoint callback slot: station calls back with status (signed HMAC with
+// workload identity) instead of app-only polling; verify path confirms it.
+async function fireStatusCallback(record, callbackUrl) {
+  if (!callbackUrl || !/^https:\/\//.test(callbackUrl)) return;
+  const payload = JSON.stringify(publicRecord(record));
+  const signature = crypto.createHmac('sha256', process.env.GMM_WORKLOAD_IDENTITY || '').update(payload).digest('hex');
+  try { await fetch(callbackUrl, { method:'POST', headers:{'Content-Type':'application/json','X-GMM-Signature':signature}, body: payload }); } catch {}
+}
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -192,6 +235,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/') {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
     }
+    const verifyMatch = /^\/v1\/verify\/([^/]+)$/.exec(pathname);
+    if (req.method === 'GET' && verifyMatch) return handleStatus(req, res, decodeURIComponent(verifyMatch[1]));
+    if (pathname.startsWith('/v1/increase/')) return await handleIncrease(req, res, pathname, url);
     if (req.method === 'POST' && pathname === '/v1/settlements') return await handleCreate(req, res);
     const statusMatch = /^\/v1\/settlements\/([^/]+)$/.exec(pathname);
     if (req.method === 'GET' && statusMatch) {
