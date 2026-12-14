@@ -34,6 +34,7 @@ export class SuperwomanMasterControl {
   createInternalTransfer(request) { return this.capabilityArchitecture.createInternalTransfer(request); }
   createInboundPayment(request) { return this.capabilityArchitecture.createInboundPayment(request); }
   getInboundPayment(ownerId,paymentId) { return this.capabilityArchitecture.getInboundPayment(ownerId,paymentId); }
+  applyVerifiedInboundEvidence(paymentId,evidence) { return this.capabilityArchitecture.applyVerifiedInboundEvidence(paymentId,evidence); }
   listLedgerEntries(query) { return this.ledger.journalEntries(query); }
   listStations() { return listGmmStations(); }
   applyVerifiedTransferEvidence(transferId, evidence) { return this.gmm.applyVerifiedTransferEvidence(transferId, evidence); }

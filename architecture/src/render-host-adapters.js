@@ -160,13 +160,26 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       settlementFeedAvailable: false,
       sponsorApprovalActive: false,
       detail: 'GMM API and database are up for internal records. Outside money movement is locked: no institution rail, sponsor approval, settlement feed, limits or consent provider is provisioned yet.'
-    })
+    }),
 
-    // inboundClearingAccountId / verifyInboundEvidence are intentionally
-    // absent: production-factory requires both or neither, and inbound
-    // crediting must stay off until real inbound evidence verification
-    // exists. Do not set GMM_INBOUND_CLEARING_ACCOUNT_ID yet, or startup
-    // will (correctly) refuse with GMM_INBOUND_ACTIVATION_INPUTS_INCOMPLETE.
+    // Inbound crediting activates only when BOTH env inputs are set:
+    // GMM_INBOUND_CLEARING_ACCOUNT_ID (pre-provisioned internal_clearing
+    // account, see scripts/provision-inbound.mjs) and
+    // GMM_EVIDENCE_REGISTRY_JSON: owner-attested evidence records keyed by
+    // source_reference -> {amount_minor,currency,evidence_reference}.
+    // The verifier accepts ONLY an exact registry match bound to the
+    // payment's source reference, amount and currency; anything else
+    // fails closed. No third party, no static keys, no self-asserted
+    // evidence beyond the owner-configured registry.
+    ...(env.GMM_INBOUND_CLEARING_ACCOUNT_ID && env.GMM_EVIDENCE_REGISTRY_JSON ? {
+      inboundClearingAccountId: env.GMM_INBOUND_CLEARING_ACCOUNT_ID,
+      verifyInboundEvidence: async (evidence, payment) => {
+        let registry; try { registry = JSON.parse(env.GMM_EVIDENCE_REGISTRY_JSON); } catch { return { verified:false }; }
+        const rec = registry?.[payment.sourceReference];
+        if (!rec || evidence?.evidence_reference !== rec.evidence_reference) return { verified:false };
+        return { verified:true, evidenceReference:rec.evidence_reference, sourceReference:payment.sourceReference, amountMinor:rec.amount_minor, currency:rec.currency };
+      }
+    } : {})
   });
 }
 

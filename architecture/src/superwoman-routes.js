@@ -23,6 +23,7 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   authSession: '/v1/superwoman/auth/session',
   capabilities: '/v1/superwoman/capabilities',
   inboundPayments: '/v1/superwoman/inbound-payments',
+  inboundEvidence: '/v1/superwoman/inbound-payments/evidence',
   resolveInternalRoutingCode: '/v1/superwoman/accounts/resolve-routing-code',
   internalTransfers: '/v1/superwoman/internal-transfers'
 });
@@ -105,6 +106,13 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         return response(200,{payment_id:payment.id,status:payment.status,amount_minor:payment.amountMinor,currency:payment.currency,source_reference:payment.sourceReference,evidence_reference:payment.evidenceReference});
       }
 
+      if (route === SUPERWOMAN_ROUTE_PATHS.inboundEvidence && verb === 'POST') {
+        if (typeof gmm.applyVerifiedInboundEvidence !== 'function' || typeof gmm.getInboundPayment !== 'function') return response(503,{ error:'GMM_INBOUND_PAYMENT_CAPABILITY_NOT_CONFIGURED' });
+        if (!body.payment_id) return response(400,{error:'PAYMENT_ID_REQUIRED'});
+        await gmm.getInboundPayment(owner.ownerId, body.payment_id); // owner-scope check
+        const payment=await gmm.applyVerifiedInboundEvidence(body.payment_id, body.evidence ?? {});
+        return response(200,{payment_id:payment.id,status:payment.status,amount_minor:payment.amountMinor,currency:payment.currency,evidence_reference:payment.evidenceReference});
+      }
       if (route === SUPERWOMAN_ROUTE_PATHS.capabilities && verb === 'GET') {
         if (typeof gmm.inspectCapabilities !== 'function') return response(503,{ error:'GMM_CAPABILITY_ARCHITECTURE_NOT_CONFIGURED' });
         return response(200,gmm.inspectCapabilities());
