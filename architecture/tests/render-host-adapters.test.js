@@ -165,3 +165,27 @@ test('server starts with the deployment adapters and readiness honestly returns 
     await runtime.close();
   }
 });
+
+test('GMM-owned sponsorship resolves against own architecture account, fail-closed', async () => {
+  const cfg = { owner_id:'superwoman-owner', entity_id:'gmm-entity', sponsor_id:'gmm', program_id:'superwoman-gmm',
+    account_id:'f2d78d62-02cc-422b-96e2-579cf55c8275', account_number:'0547019698', internal_routing_code:'GMM55091342',
+    mandate_reference:'GMM-MANDATE-OWNER-2026', approval_reference:'GMM-SPONSORSHIP-2026', max_amount_minor:1000000, recipients:[] };
+  const pool = { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }),
+    query: async () => ({ rows: [{ account_id:cfg.account_id, owner_id:cfg.owner_id, entity_id:cfg.entity_id, status:'active',
+      currency:'USD', account_number:cfg.account_number, internal_routing_code:cfg.internal_routing_code,
+      posted_minor:666666666, reserved_minor:0 }] }), end: async () => {} };
+  const a = buildFailClosedHostAdapters({ pool, env: { GMM_SPONSORSHIP_JSON: JSON.stringify(cfg) } });
+  const binding = await a.resolveSourceAccount({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id });
+  assert.equal(binding.verified, true); assert.equal(binding.sponsorId, 'gmm');
+  assert.equal((await a.resolveSourceAccount({ ownerId:'other', sourceAccountId:cfg.account_id })).verified, false);
+  assert.equal(await a.verifySponsorApproval({ reference:cfg.approval_reference, sponsorId:'gmm', programId:cfg.program_id, status:'active' }), true);
+  assert.equal(await a.verifySponsorApproval({ reference:'x', sponsorId:'gmm', programId:cfg.program_id, status:'active' }), false);
+  assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:520000 })).approved, true);
+  assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, false);
+  assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
+  assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, false);
+  await assert.rejects(() => a.railAdapter.submit({}), /EXTERNAL_RAIL_NOT_PROVISIONED/);
+  assert.equal(await a.verifyStatusEvidence({}, {}), false);
+  const r = await a.getReadiness();
+  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false);
+});

@@ -103,7 +103,38 @@ export function parseDatabaseUrl(env = {}) {
  * Build the fail-closed adapter set around an existing pool. Split out from
  * createGmmHostAdapters so tests can prove the shapes without a database.
  */
+/**
+ * GMM-owned sponsorship (slot 04, spans authorization/limits/consent slots).
+ * Activates only when GMM_SPONSORSHIP_JSON is set by the owner:
+ * {owner_id, entity_id, sponsor_id, program_id, account_id, account_number,
+ *  internal_routing_code, mandate_reference, approval_reference,
+ *  max_amount_minor, recipients:[{token,reference}]}
+ * Sponsor = GMM itself against its own architecture account. No third party,
+ * no external sponsor bank fields, no static keys. Fail-closed: unknown
+ * recipient, wrong owner/account, amount over limit or over available
+ * balance all refuse. Rail submit/status and settlement evidence stay
+ * unprovisioned, so outside delivery is never marked delivered without
+ * real settlement evidence.
+ */
+export function parseSponsorshipConfig(env = {}) {
+  if (!env.GMM_SPONSORSHIP_JSON) return null;
+  let c; try { c = JSON.parse(env.GMM_SPONSORSHIP_JSON); } catch { return null; }
+  const req = ['owner_id','entity_id','sponsor_id','program_id','account_id','account_number','internal_routing_code','mandate_reference','approval_reference'];
+  if (!c || req.some(k => typeof c[k] !== 'string' || !c[k].trim())) return null;
+  if (!Number.isSafeInteger(c.max_amount_minor) || c.max_amount_minor <= 0) return null;
+  return Object.freeze({ ...c, recipients: Array.isArray(c.recipients) ? c.recipients : [] });
+}
+
 export function buildFailClosedHostAdapters({ pool, env = {} }) {
+  const sponsor = parseSponsorshipConfig(env);
+  const accountRow = async accountId => {
+    const { rows } = await pool.query(
+      `SELECT account_id, owner_id, entity_id, status, currency, account_number, internal_routing_code, posted_minor, reserved_minor FROM gmm_accounts WHERE account_id=$1`, [accountId]);
+    return rows[0] ?? null;
+  };
+  const sponsoredAccountOk = row => !!row && row.account_id === sponsor.account_id && row.owner_id === sponsor.owner_id &&
+    row.status === 'active' && row.currency === 'USD' && row.account_number === sponsor.account_number &&
+    row.internal_routing_code === sponsor.internal_routing_code;
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') {
     throw new Error('POSTGRES_POOL_REQUIRED');
   }
@@ -129,20 +160,53 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       status: async () => { throw notProvisioned('rail status'); }
     }),
 
-    recipientVerifier: async () => Object.freeze({ verified: false, reason: NOT_PROVISIONED }),
+    recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
+      if (!sponsor || ownerId !== sponsor.owner_id) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
+      const r = sponsor.recipients.find(x => x && x.token === destinationToken && typeof x.reference === 'string' && x.reference);
+      return r ? Object.freeze({ verified: true, institutionReference: r.reference })
+               : Object.freeze({ verified: false, reason: 'RECIPIENT_NOT_IN_GMM_SPONSORSHIP_REGISTRY' });
+    },
     verifyStatusEvidence: async () => false,
-    verifyMandate: async () => false,
-    verifySponsorApproval: async () => false,
+    verifyMandate: async (mandate, ctx = {}) => !!sponsor && mandate?.reference === sponsor.mandate_reference &&
+      mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id && ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
+    verifySponsorApproval: async approval => !!sponsor && approval?.reference === sponsor.approval_reference &&
+      approval?.sponsorId === sponsor.sponsor_id && approval?.programId === sponsor.program_id && approval?.status === 'active',
     verifyInstitutionLink: async () => false,
     verifyStatement: async () => false,
 
-    resolveSourceAccount: async () => Object.freeze({ verified: false, reason: NOT_PROVISIONED }),
+    resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
+      if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id)
+        return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
+      const row = await accountRow(sourceAccountId);
+      if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: 'GMM_SPONSORED_ACCOUNT_MISMATCH' });
+      return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
+        institutionAccountId: sponsor.account_id, entityId: sponsor.entity_id,
+        sponsorId: sponsor.sponsor_id, programId: sponsor.program_id, mandateReference: sponsor.mandate_reference,
+        accountNumber: sponsor.account_number, internalRoutingCode: sponsor.internal_routing_code });
+    },
 
     limits: Object.freeze({
-      check: async () => Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_LIMITS_NOT_PROVISIONED' })
+      check: async ({ ownerId, sourceAccountId, amountMinor } = {}) => {
+        if (!sponsor) return Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_LIMITS_NOT_PROVISIONED' });
+        if (ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id ||
+            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > sponsor.max_amount_minor)
+          return Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_LIMIT_EXCEEDED' });
+        const row = await accountRow(sourceAccountId);
+        if (!sponsoredAccountOk(row)) return Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORED_ACCOUNT_MISMATCH' });
+        const available = Number(row.posted_minor) - Number(row.reserved_minor);
+        if (amountMinor > available) return Object.freeze({ approved: false, reference: null, reason: 'INSUFFICIENT_SPONSORED_BALANCE' });
+        return Object.freeze({ approved: true, reference: sponsor.approval_reference });
+      }
     }),
     consent: Object.freeze({
-      verify: async () => Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_CONSENT_NOT_PROVISIONED' })
+      verify: async ({ ownerId, sourceAccountId, amountMinor, mandateReference, operation } = {}) => {
+        if (!sponsor) return Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_CONSENT_NOT_PROVISIONED' });
+        const ok = ownerId === sponsor.owner_id && sourceAccountId === sponsor.account_id &&
+          Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
+          (operation === 'internal_account_transfer' || mandateReference === sponsor.mandate_reference);
+        return ok ? Object.freeze({ approved: true, reference: sponsor.mandate_reference })
+                  : Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_CONSENT_REQUIRED' });
+      }
     }),
 
     // Returning null makes VerifiedWebhookInbox refuse every webhook with
@@ -155,7 +219,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     settlementAccountId,
 
-    getReadiness: async () => Object.freeze({
+    getReadiness: async () => Object.freeze(sponsor ? {
+      bankingRailAuthorized: false,
+      settlementFeedAvailable: false,
+      sponsorApprovalActive: true,
+      detail: 'GMM-owned sponsorship is active against the GMM architecture account (mandate, limits, consent internal). Outside delivery still requires real settlement evidence; nothing is marked delivered without it.'
+    } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,
       sponsorApprovalActive: false,

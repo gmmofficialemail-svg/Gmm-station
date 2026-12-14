@@ -173,7 +173,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const sourceBinding = typeof resolveSourceAccount === 'function' ? await resolveSourceAccount({ ownerId:owner.ownerId, sourceAccountId }) : null;
         if (typeof resolveSourceAccount === 'function' && (!sourceBinding?.verified || !sourceBinding?.institutionAccountId)) return response(403, { error:'VERIFIED_INSTITUTION_SOURCE_ACCOUNT_REQUIRED' });
         const transfer = await gmm.createTransfer({
-          ownerId: owner.ownerId, entityId:owner.entityId, sponsorId:owner.sponsorId, programId:owner.programId, mandateReference:owner.mandateReference,
+          ownerId: owner.ownerId, entityId:sourceBinding?.entityId ?? owner.entityId, sponsorId:sourceBinding?.sponsorId ?? owner.sponsorId, programId:sourceBinding?.programId ?? owner.programId, mandateReference:sourceBinding?.mandateReference ?? owner.mandateReference,
           sourceAccountId, institutionSourceAccountId:sourceBinding?.institutionAccountId,
           destinationToken: body.recipient_token,
           amountMinor: body.amount_minor,
