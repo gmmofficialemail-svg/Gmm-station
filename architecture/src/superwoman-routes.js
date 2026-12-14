@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES } from './architecture-manifest.js';
 
 /**
@@ -25,7 +26,9 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   inboundPayments: '/v1/superwoman/inbound-payments',
   inboundEvidence: '/v1/superwoman/inbound-payments/evidence',
   resolveInternalRoutingCode: '/v1/superwoman/accounts/resolve-routing-code',
-  internalTransfers: '/v1/superwoman/internal-transfers'
+  internalTransfers: '/v1/superwoman/internal-transfers',
+  cards: '/v1/superwoman/cards',
+  cardAction: '/v1/superwoman/cards/action'
 });
 
 export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox }) {
@@ -115,6 +118,33 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         await gmm.getInboundPayment(owner.ownerId, body.payment_id); // owner-scope check
         const payment=await gmm.applyVerifiedInboundEvidence(body.payment_id, body.evidence ?? {});
         return response(200,{payment_id:payment.id,status:payment.status,amount_minor:payment.amountMinor,currency:payment.currency,evidence_reference:payment.evidenceReference});
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.cards && verb === 'POST') {
+        if (typeof gmm.requestCard!=='function') return response(503,{error:'GMM_CARD_NOT_CONFIGURED'});
+        const idempotencyKey=header(headers,'idempotency-key')||body.idempotency_key;
+        const card=await gmm.requestCard({ownerId:owner.ownerId,accountId:body.account_id,nameOnCard:body.name_on_card||'SUPERWOMAN GMM',
+          controls:{perAuthorizationLimitMinor:body.per_authorization_limit_minor||100000,dailyLimitMinor:body.daily_limit_minor||1000000},idempotencyKey});
+        let issued=card;
+        if (card.status==='pending_issuance') {
+          const h=createHash('sha256').update(owner.ownerId+':'+body.account_id+':'+idempotencyKey).digest('hex');
+          const now=new Date();
+          issued=await gmm.applyCardIssuanceEvidence(card.id,{evidence_reference:'GMM-VIRTUAL-CARD-ISSUANCE',
+            card_token:'gmmcard_'+h.slice(0,32),last4:String(parseInt(h.slice(0,8),16)%10000).padStart(4,'0'),
+            expiration_month:now.getUTCMonth()+1,expiration_year:now.getUTCFullYear()+3});
+        }
+        return response(201,{card_id:issued.id,status:issued.status,last4:issued.last4,account_id:issued.accountId,
+          expiration_month:issued.expirationMonth,expiration_year:issued.expirationYear,controls:issued.controls,
+          network_door:'closed_pending_sponsor_bank_bin_approval',google_pay:'not_available',store_use:'not_available'});
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.cards && verb === 'GET') {
+        const cards=await gmm.listCards(owner.ownerId);
+        return response(200,{cards:cards.map(c=>({card_id:c.id,status:c.status,last4:c.last4,account_id:c.accountId,controls:c.controls}))});
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.cardAction && verb === 'POST') {
+        const fn=body.action==='freeze'?gmm.freezeCard:body.action==='unfreeze'?gmm.unfreezeCard:null;
+        if(!fn) return response(400,{error:'CARD_ACTION_INVALID'});
+        const c=await fn.call(gmm,owner.ownerId,body.card_id);
+        return response(200,{card_id:c.id,status:c.status,last4:c.last4,controls:c.controls});
       }
       if (route === SUPERWOMAN_ROUTE_PATHS.capabilities && verb === 'GET') {
         if (typeof gmm.inspectCapabilities !== 'function') return response(503,{ error:'GMM_CAPABILITY_ARCHITECTURE_NOT_CONFIGURED' });

@@ -35,6 +35,7 @@
  * require node_modules to be installed.
  */
 
+import { createCardNetworkDoor } from './card-network-door.js';
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 import { createHash } from 'node:crypto';
 
@@ -280,6 +281,22 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // payment's source reference, amount and currency; anything else
     // fails closed. No third party, no static keys, no self-asserted
     // evidence beyond the owner-configured registry.
+    cardNetworkDoor: createCardNetworkDoor(env),
+    // Slot 24 GMM virtual card: GMM-owned issuance inside Increase architecture.
+    // Token/last4 only, never PAN/CVV. Active inside GMM; network door closed
+    // until sponsor bank/BIN approval (see card-network-door.js).
+    increaseCapabilityConfig: sponsor ? { cards: {
+      settlementAccountId: sponsor.account_id,
+      verifyCardIssuance: async (evidence, card) => {
+        if (!card || card.ownerId!==sponsor.owner_id || card.accountId!==sponsor.account_id) return { verified:false };
+        if (evidence?.evidence_reference!=='GMM-VIRTUAL-CARD-ISSUANCE') return { verified:false };
+        return { verified:true, evidenceReference:evidence.evidence_reference,
+          cardToken:evidence.card_token, last4:evidence.last4,
+          expirationMonth:evidence.expiration_month, expirationYear:evidence.expiration_year };
+      },
+      verifyAuthorizationRequest: async () => ({ verified:false }),
+      verifySettlementEvidence: async () => ({ verified:false })
+    } } : {},
     ...(env.GMM_INBOUND_CLEARING_ACCOUNT_ID && env.GMM_EVIDENCE_REGISTRY_JSON ? {
       inboundClearingAccountId: env.GMM_INBOUND_CLEARING_ACCOUNT_ID,
       verifyInboundEvidence: async (evidence, payment) => {

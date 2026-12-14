@@ -207,6 +207,9 @@ async function handleIncrease(req, res, pathname, url) {
     'POST /v1/increase/accounts/resolve-routing-code': ['POST', '/v1/superwoman/accounts/resolve-routing-code'],
     'POST /v1/increase/internal-transfers': ['POST', '/v1/superwoman/internal-transfers'],
     'POST /v1/increase/inbound-payments': ['POST', '/v1/superwoman/inbound-payments'],
+    'POST /v1/increase/cards': ['POST', '/v1/superwoman/cards'],
+    'GET /v1/increase/cards': ['GET', '/v1/superwoman/cards'],
+    'POST /v1/increase/cards/action': ['POST', '/v1/superwoman/cards/action'],
     'GET /v1/increase/balance': ['GET', '/v1/superwoman/balance?account_id=' + encodeURIComponent(process.env.GMM_ACCOUNT_ID || '')],
   };
   const route = routes[req.method + ' ' + pathname];
