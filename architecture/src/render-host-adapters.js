@@ -1,0 +1,199 @@
+/**
+ * Deployment host adapters for running the GMM Superwoman API on Render.
+ *
+ * `src/server.js` refuses to start unless GMM_HOST_ADAPTER_MODULE points at a
+ * module exporting createGmmHostAdapters({ env }). This is that module.
+ *
+ * What is real here: the Postgres pool, built from DATABASE_URL. That is the
+ * GMM database Lilith already has on Render, so internal GMM records
+ * (accounts, ledger entries, owner sessions, capability records) are durable.
+ *
+ * What is deliberately NOT real here: every institution-facing adapter.
+ * No bank/rail gateway, sponsor approval, mandate verifier, recipient
+ * verifier, limits policy, consent provider, webhook secret, statement feed
+ * or settlement account has been provisioned, and none is invented here.
+ * Each one fails closed:
+ *   - rail submit/status throw EXTERNAL_RAIL_NOT_PROVISIONED
+ *   - every verifier returns false / unverified
+ *   - limits.check and consent.verify return { approved: false }
+ *   - webhookSecretProvider returns null (webhook ingress then refuses)
+ *   - providerStatement.fetch throws
+ *   - getReadiness reports every check false, so readiness stays 503
+ *
+ * Fail-closed ordering (src/transfers.js `move`, src/authorization.js):
+ * a transfer first needs a verified institution source-account binding
+ * (resolveSourceAccount never verifies), then authorization (mandate,
+ * sponsor approval, limits and consent all refuse), then recipient
+ * verification (refuses), and only after all of that would the rail be
+ * asked to submit (it throws). Settlement can only happen through
+ * applyAuthoritativeStatus after verifyStatusEvidence returns true
+ * (it never does), so the UNPROVISIONED settlement placeholder below is
+ * never reached and nothing can be credited or marked settled.
+ *
+ * No static API keys, no payment processor. `pg` is imported dynamically
+ * inside the factory so importing this module (e.g. in tests) does not
+ * require node_modules to be installed.
+ */
+
+const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
+
+function notProvisioned(what) {
+  const error = new Error(`EXTERNAL_RAIL_NOT_PROVISIONED:${what}`);
+  error.code = NOT_PROVISIONED;
+  return error;
+}
+
+/**
+ * Decide the pg `ssl` option for a DATABASE_URL.
+ *
+ * Render Postgres has two addresses for the same database:
+ *   - Internal (host like `dpg-xxxx-a`, no public domain): reachable only
+ *     from other Render services in the same region over Render's private
+ *     network. It does not use TLS. This is the address to prefer.
+ *   - External (host ends in `.render.com`): reachable over the public
+ *     internet and requires TLS.
+ *
+ * Policy, in order:
+ *   1. An explicit `sslmode` in the URL wins: `disable` means no TLS,
+ *      anything else means TLS with certificate verification on.
+ *   2. GMM_DATABASE_SSL=true forces TLS (verification on);
+ *      GMM_DATABASE_SSL=false forces no TLS.
+ *   3. Otherwise TLS is on only for public `.render.com` hosts.
+ *
+ * Certificate verification is never disabled silently. If the external
+ * endpoint's certificate cannot be verified against Node's default trust
+ * store, the operator must either supply the CA via GMM_DATABASE_CA_CERT
+ * (PEM text, verification stays on) or consciously opt out with
+ * GMM_DATABASE_SSL_REJECT_UNAUTHORIZED=false, which keeps encryption but
+ * drops identity verification. Prefer the internal URL instead.
+ */
+export function resolveDatabaseSsl({ url, env = {} }) {
+  const sslmode = url.searchParams.get('sslmode')?.toLowerCase();
+  let useSsl;
+  if (sslmode) useSsl = sslmode !== 'disable';
+  else if (env.GMM_DATABASE_SSL === 'true') useSsl = true;
+  else if (env.GMM_DATABASE_SSL === 'false') useSsl = false;
+  else useSsl = url.hostname.endsWith('.render.com');
+  if (!useSsl) return false;
+  const ssl = { rejectUnauthorized: env.GMM_DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' };
+  if (env.GMM_DATABASE_CA_CERT) ssl.ca = env.GMM_DATABASE_CA_CERT;
+  return ssl;
+}
+
+/** Parse and validate DATABASE_URL without ever echoing it (it holds a password). */
+export function parseDatabaseUrl(env = {}) {
+  const raw = typeof env.DATABASE_URL === 'string' ? env.DATABASE_URL.trim() : '';
+  if (!raw) {
+    throw new Error('GMM_DATABASE_URL_REQUIRED: set DATABASE_URL to the GMM Postgres connection string (on Render, the internal database URL) before starting');
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('GMM_DATABASE_URL_INVALID: DATABASE_URL is not a valid URL');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
+    throw new Error('GMM_DATABASE_URL_INVALID: DATABASE_URL must be a postgres:// or postgresql:// connection string');
+  }
+  if (!url.hostname) throw new Error('GMM_DATABASE_URL_INVALID: DATABASE_URL has no host');
+  return url;
+}
+
+/**
+ * Build the fail-closed adapter set around an existing pool. Split out from
+ * createGmmHostAdapters so tests can prove the shapes without a database.
+ */
+export function buildFailClosedHostAdapters({ pool, env = {} }) {
+  if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') {
+    throw new Error('POSTGRES_POOL_REQUIRED');
+  }
+  const settlementAccountId =
+    (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
+    // production-factory requires a non-empty value to construct the runtime.
+    // This placeholder is obviously not a real account, and it is unreachable:
+    // settlement requires verifyStatusEvidence to pass first (it never does),
+    // and no transfer can get past authorization/recipient checks to submit.
+    'UNPROVISIONED-SETTLEMENT-ACCOUNT';
+
+  return Object.freeze({
+    pool,
+
+    // Institution rail slot. railType/providerId exist only because
+    // validateInstitutionRailAdapter (src/payment-engine.js) requires that
+    // classification to construct the runtime; there is no institution
+    // behind this adapter and every method throws before doing anything.
+    railAdapter: Object.freeze({
+      railType: 'institution',
+      providerId: 'gmm-institution-rail-unprovisioned',
+      submit: async () => { throw notProvisioned('rail submit'); },
+      status: async () => { throw notProvisioned('rail status'); }
+    }),
+
+    recipientVerifier: async () => Object.freeze({ verified: false, reason: NOT_PROVISIONED }),
+    verifyStatusEvidence: async () => false,
+    verifyMandate: async () => false,
+    verifySponsorApproval: async () => false,
+    verifyInstitutionLink: async () => false,
+    verifyStatement: async () => false,
+
+    resolveSourceAccount: async () => Object.freeze({ verified: false, reason: NOT_PROVISIONED }),
+
+    limits: Object.freeze({
+      check: async () => Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_LIMITS_NOT_PROVISIONED' })
+    }),
+    consent: Object.freeze({
+      verify: async () => Object.freeze({ approved: false, reference: null, reason: 'TRANSFER_CONSENT_NOT_PROVISIONED' })
+    }),
+
+    // Returning null makes VerifiedWebhookInbox refuse every webhook with
+    // WEBHOOK_SECRET_NOT_CONFIGURED. No secret is invented here.
+    webhookSecretProvider: async () => null,
+
+    providerStatement: Object.freeze({
+      fetch: async () => { throw notProvisioned('provider statement fetch'); }
+    }),
+
+    settlementAccountId,
+
+    getReadiness: async () => Object.freeze({
+      bankingRailAuthorized: false,
+      settlementFeedAvailable: false,
+      sponsorApprovalActive: false,
+      detail: 'GMM API and database are up for internal records. Outside money movement is locked: no institution rail, sponsor approval, settlement feed, limits or consent provider is provisioned yet.'
+    })
+
+    // inboundClearingAccountId / verifyInboundEvidence are intentionally
+    // absent: production-factory requires both or neither, and inbound
+    // crediting must stay off until real inbound evidence verification
+    // exists. Do not set GMM_INBOUND_CLEARING_ACCOUNT_ID yet, or startup
+    // will (correctly) refuse with GMM_INBOUND_ACTIVATION_INPUTS_INCOMPLETE.
+  });
+}
+
+/**
+ * Entry point server.js loads via GMM_HOST_ADAPTER_MODULE.
+ * `poolFactory` is a test seam only; production always builds a real pg Pool.
+ */
+export async function createGmmHostAdapters({ env = process.env, poolFactory } = {}) {
+  const url = parseDatabaseUrl(env);
+  const ssl = resolveDatabaseSsl({ url, env });
+  // pg would otherwise interpret sslmode itself (historically as
+  // "encrypt but do not verify"). Strip it so the ssl option above is the
+  // single, explicit policy.
+  url.searchParams.delete('sslmode');
+  const connectionString = url.toString();
+
+  let pool;
+  if (typeof poolFactory === 'function') {
+    pool = await poolFactory({ connectionString, ssl });
+  } else {
+    const { default: pg } = await import('pg');
+    pool = new pg.Pool({ connectionString, ssl });
+    // An idle-client error must not crash the process; log the code only,
+    // never the connection string.
+    pool.on('error', error => {
+      process.stderr.write(`GMM_DATABASE_POOL_ERROR:${error?.code ?? 'UNKNOWN'}\n`);
+    });
+  }
+  return buildFailClosedHostAdapters({ pool, env });
+}

@@ -1,0 +1,63 @@
+import { listGmmStations } from './station-imports.js';
+/**
+ * Superwoman master-control boundary. It is the single application-facing
+ * orchestrator for the five GMM systems: control, authorization, ledger,
+ * external movement, and settlement/recovery. Security decisions remain in
+ * their owning modules; this layer coordinates them without bypasses.
+ */
+export class SuperwomanMasterControl {
+  constructor({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness }) {
+    if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function') {
+      throw new Error('MASTER_CONTROL_GMM_FACADE_REQUIRED');
+    }
+    if (!ledger || typeof ledger.balance !== 'function') throw new Error('MASTER_CONTROL_LEDGER_REQUIRED');
+    if (!authorizationPolicy || typeof authorizationPolicy.authorize !== 'function') throw new Error('MASTER_CONTROL_AUTHORIZATION_REQUIRED');
+    if (!ownership || !sponsorship || !accountDirectory || !accountInfrastructure || !capabilityArchitecture) throw new Error('MASTER_CONTROL_IDENTITY_SYSTEMS_REQUIRED');
+    if (!reconciliation || typeof reconciliation.run !== 'function') throw new Error('MASTER_CONTROL_RECONCILIATION_REQUIRED');
+    if (!recoveryWorker || typeof recoveryWorker.runOnce !== 'function') throw new Error('MASTER_CONTROL_RECOVERY_REQUIRED');
+    if (typeof readiness !== 'function') throw new Error('MASTER_CONTROL_READINESS_REQUIRED');
+    Object.assign(this, { gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness });
+    Object.freeze(this);
+  }
+
+  // All delivery intents pass through TransferService, which invokes the
+  // authorization policy before reserving ledger funds.
+  createTransfer(request) { return this.gmm.createTransfer(request); }
+  executeTransfer(transferId) { return this.gmm.executeTransfer(transferId); }
+  reconcileTransfer(transferId) { return this.gmm.reconcileTransfer(transferId); }
+  getTransfer(transferId) { return this.gmm.getTransfer(transferId); }
+  getBalance(accountId) { return this.ledger.balance(accountId); }
+  listOwnerAccounts(ownerId) { return this.accountInfrastructure.listOwnerAccounts(ownerId); }
+  openOwnerAccount(request) { return this.accountInfrastructure.openOwnerAccount(request); }
+  inspectCapabilities() { return this.capabilityArchitecture.inspect(); }
+  resolveInternalRoutingCode(ownerId,code) { return this.capabilityArchitecture.resolveInternalRoutingCode(ownerId,code); }
+  createInternalTransfer(request) { return this.capabilityArchitecture.createInternalTransfer(request); }
+  createInboundPayment(request) { return this.capabilityArchitecture.createInboundPayment(request); }
+  getInboundPayment(ownerId,paymentId) { return this.capabilityArchitecture.getInboundPayment(ownerId,paymentId); }
+  listLedgerEntries(query) { return this.ledger.journalEntries(query); }
+  listStations() { return listGmmStations(); }
+  applyVerifiedTransferEvidence(transferId, evidence) { return this.gmm.applyVerifiedTransferEvidence(transferId, evidence); }
+
+  // Statement reconciliation and webhook recovery are explicit control-plane
+  // operations, separate from payment submission and never dispatch a payment.
+  reconcileAccount(statementRange) { return this.reconciliation.run(statementRange); }
+  processRecoveryEvent() { return this.recoveryWorker.runOnce(); }
+  getReadiness() { return this.readiness(); }
+
+  async inspect() {
+    const readiness = await this.readiness();
+    return Object.freeze({
+      architecture: 'GMM_UNIFIED_SUPERWOMAN',
+      controller: 'available',
+      authorization: 'composed',
+      ledger: 'composed',
+      capabilityArchitecture: this.capabilityArchitecture.inspect(),
+      paymentProcessor: 'none_gmm_owned',
+      staticKeyPolicy: 'forbidden_workload_identity_required',
+      externalMoneyMovement: readiness.bankingRailAuthorized ? 'authorized' : 'blocked',
+      settlementAndRecovery: readiness.settlementFeedAvailable ? 'feed_available' : 'blocked',
+      ready: readiness.ready === true,
+      detail: readiness.detail
+    });
+  }
+}
