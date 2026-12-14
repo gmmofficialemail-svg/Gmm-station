@@ -3,7 +3,7 @@ import { resolve, isAbsolute } from 'node:path';
 import { createPostgresSuperwomanRuntime } from './production-factory.js';
 
 /** Production entrypoint. Platform integrations are injected by deployment. */
-export async function startGmmBackend({ adapters, env = process.env, logger = () => {} } = {}) {
+export async function startGmmBackend({ adapters, env = process.env, logger = (entry) => console.error(JSON.stringify(entry)) } = {}) {
   if (!adapters || typeof adapters !== 'object') throw new Error('GMM_HOST_ADAPTERS_REQUIRED');
   const required = [
     'pool', 'railAdapter', 'recipientVerifier', 'settlementAccountId',
