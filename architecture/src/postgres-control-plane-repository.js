@@ -13,7 +13,7 @@ export class PostgresControlPlaneRepository {
   }
 
   async recordOwnerLoginAttempt(keyHash, now, windowMs) {
-    const { rows } = await this.pool.query(`WITH cleanup AS (DELETE FROM gmm_owner_login_attempts WHERE window_started_at < $2 - interval '1 day') INSERT INTO gmm_owner_login_attempts (source_hash,attempt_count,window_started_at) VALUES ($1,1,$2) ON CONFLICT (source_hash) DO UPDATE SET attempt_count=CASE WHEN gmm_owner_login_attempts.window_started_at <= $2 - ($3 * interval '1 millisecond') THEN 1 ELSE gmm_owner_login_attempts.attempt_count+1 END, window_started_at=CASE WHEN gmm_owner_login_attempts.window_started_at <= $2 - ($3 * interval '1 millisecond') THEN $2 ELSE gmm_owner_login_attempts.window_started_at END RETURNING attempt_count`, [keyHash,now,windowMs]);
+    const { rows } = await this.pool.query(`WITH cleanup AS (DELETE FROM gmm_owner_login_attempts WHERE window_started_at < $2::timestamptz - interval '1 day') INSERT INTO gmm_owner_login_attempts (source_hash,attempt_count,window_started_at) VALUES ($1,1,$2) ON CONFLICT (source_hash) DO UPDATE SET attempt_count=CASE WHEN gmm_owner_login_attempts.window_started_at <= $2::timestamptz - ($3 * interval '1 millisecond') THEN 1 ELSE gmm_owner_login_attempts.attempt_count+1 END, window_started_at=CASE WHEN gmm_owner_login_attempts.window_started_at <= $2::timestamptz - ($3 * interval '1 millisecond') THEN $2 ELSE gmm_owner_login_attempts.window_started_at END RETURNING attempt_count`, [keyHash,now,windowMs]);
     return Number(rows[0]?.attempt_count ?? 0);
   }
 
@@ -22,7 +22,7 @@ export class PostgresControlPlaneRepository {
   }
 
   async createOwnerSession({ ownerId, tokenHash, expiresAt }) {
-    const { rows } = await this.pool.query(`WITH cleanup AS (DELETE FROM gmm_owner_sessions WHERE expires_at < $4 OR revoked_at < $4 - interval '30 days') INSERT INTO gmm_owner_sessions (session_id,owner_id,token_hash,expires_at) VALUES ($1,$2,$3,$4) RETURNING session_id,owner_id,expires_at,revoked_at`, [randomUUID(),ownerId,tokenHash,expiresAt]);
+    const { rows } = await this.pool.query(`WITH cleanup AS (DELETE FROM gmm_owner_sessions WHERE expires_at < $4::timestamptz OR revoked_at < $4::timestamptz - interval '30 days') INSERT INTO gmm_owner_sessions (session_id,owner_id,token_hash,expires_at) VALUES ($1,$2,$3,$4) RETURNING session_id,owner_id,expires_at,revoked_at`, [randomUUID(),ownerId,tokenHash,expiresAt]);
     return mapOwnerSession(rows[0]);
   }
 
