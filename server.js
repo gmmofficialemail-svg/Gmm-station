@@ -32,7 +32,10 @@ async function forwardToArchitecture(record) {
   const login = await fetch(base + '/v1/superwoman/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({owner_id:ownerId,password}) });
   if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED');
   const { access_token } = await login.json();
-  const res = await fetch(base + '/v1/superwoman/inbound-payments', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token,'Idempotency-Key':record.idempotency_key}, body: JSON.stringify({account_id:accountId,amount_minor:record.amount_minor,currency:record.currency,source_reference:record.id}) });
+  const code = record.recipient_gmm_routing_code || 'GMM55091342';
+  const resolved = await fetch(base + '/v1/superwoman/accounts/resolve-routing-code', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token}, body: JSON.stringify({internal_routing_code:code}) });
+  if (!resolved.ok) throw new Error('GMM_RECIPIENT_ROUTING_NOT_RECOGNIZED');
+  const res = await fetch(base + '/v1/superwoman/inbound-payments', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+access_token,'Idempotency-Key':record.idempotency_key}, body: JSON.stringify({account_id:accountId,amount_minor:record.amount_minor,currency:record.currency,source_reference:record.id+':'+code,recipient_gmm_routing_code:code}) });
   if (!res.ok) throw new Error('GMM_API_RECORD_FAILED');
   return res.json();
 }
@@ -116,6 +119,7 @@ function publicRecord(r) {
     destination: r.destination,
     reference: r.reference,
     settled_at: r.settled_at,
+    recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
     message: r.message,
     created_at: r.created_at,
   };
@@ -140,6 +144,9 @@ async function handleCreate(req, res) {
   if (body.currency !== 'USD') {
     return sendJson(res, 400, { error: 'INVALID_CURRENCY', message: 'Only USD is supported.' });
   }
+  // Slot 18: recipient GMM internal routing code
+  const recipientRouting = String(body.recipient_gmm_routing_code || body.destination?.recipient_gmm_routing_code || process.env.GMM_RECIPIENT_ROUTING_CODE || 'GMM55091342').trim().toUpperCase();
+  if (!/^GMM[0-9]{8}$/.test(recipientRouting)) return sendJson(res, 400, { error: 'INVALID_RECIPIENT_GMM_ROUTING_CODE' });
   const existing = records.find((r) => r.idempotency_key === idempotencyKey);
   if (existing) return sendJson(res, 200, publicRecord(existing));
 
@@ -158,6 +165,7 @@ async function handleCreate(req, res) {
         }
       : null,
     destination: maskDestination(body.destination),
+    recipient_gmm_routing_code: recipientRouting,
     reference: null,
     settled_at: null,
     message: PROCESSING_MESSAGE,

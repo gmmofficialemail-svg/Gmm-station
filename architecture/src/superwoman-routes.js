@@ -97,8 +97,11 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         if (typeof gmm.createInboundPayment !== 'function') return response(503,{ error:'GMM_INBOUND_PAYMENT_CAPABILITY_NOT_CONFIGURED' });
         const idempotencyKey=header(headers,'idempotency-key');
         if (!idempotencyKey || idempotencyKey.length<16) return response(400,{error:'IDEMPOTENCY_KEY_REQUIRED'});
+        const recipientRouting=body.recipient_gmm_routing_code?String(body.recipient_gmm_routing_code).trim().toUpperCase():null;
+        if (recipientRouting && !/^GMM[0-9]{8}$/.test(recipientRouting)) return response(400,{error:'INVALID_RECIPIENT_GMM_ROUTING_CODE'});
+        if (recipientRouting && typeof gmm.resolveInternalRoutingCode==='function') await gmm.resolveInternalRoutingCode(owner.ownerId,recipientRouting);
         const payment=await gmm.createInboundPayment({ownerId:owner.ownerId,accountId:body.account_id,amountMinor:body.amount_minor,currency:body.currency??'USD',sourceReference:body.source_reference,idempotencyKey});
-        return response(202,{payment_id:payment.id,status:payment.status,amount_minor:payment.amountMinor,currency:payment.currency});
+        return response(202,{payment_id:payment.id,status:payment.status,amount_minor:payment.amountMinor,currency:payment.currency,recipient_gmm_routing_code:recipientRouting});
       }
       if (route === SUPERWOMAN_ROUTE_PATHS.inboundPayments && verb === 'GET') {
         if (!query.payment_id || typeof gmm.getInboundPayment!=='function') return response(400,{error:'PAYMENT_ID_REQUIRED'});
