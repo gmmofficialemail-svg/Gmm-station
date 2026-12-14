@@ -127,7 +127,8 @@ test('owner architecture inventory exposes all source slots without claiming run
   const result = await handler({ method:'GET', path:SUPERWOMAN_ROUTE_PATHS.architectures, headers:{ authorization:'Bearer test' } });
   assert.equal(result.status, 200);
   assert.equal(result.body.architectures.length, 13);
-  assert.equal(result.body.supplemental_architectures.length, 4);
+  assert.equal(result.body.supplemental_architectures.length, 10);
+  assert.equal(result.body.counts.total_architectures, 23);
   assert.ok([...result.body.architectures, ...result.body.supplemental_architectures].every(x => x.source_status === 'implemented_in_source' && x.runtime_status === 'not_verified'));
 });
 

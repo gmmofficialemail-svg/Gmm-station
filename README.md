@@ -7,8 +7,9 @@ Dependency-free Node.js (>= 18). No packages to install.
 
 - `GET /healthz` → `{"ok":true}`
 - `GET /` → service name/status (no secrets)
-- `POST /v1/settlements` — authorizes an outside send from the app and
-  records it as **`processing`**: authorized and awaiting rail settlement.
+- `POST /v1/settlements` — outside send from the app: authorized by the GMM
+  ledger, recorded in the Superwoman API, **`processing`** awaiting outside
+  settlement in the GMM architecture.
 - `GET /v1/settlements/{id}` — status of a recorded send (by station id or
   idempotency key).
 
@@ -22,11 +23,11 @@ original record; nothing is double-recorded.
 
 ## Honest limits
 
-This station has **no banking rail behind it**. It never reports a send as
-delivered/settled and never invents a reference or settled time. Records stay
-`processing` until a real rail (e.g. an Increase/sponsor integration) is
-connected and confirms settlement. Real dollars reaching a card require that
-rail; this service is the authorization + record layer the app talks to.
+No outside delivery door is connected yet. The station never reports a send
+as delivered/settled and never invents a reference or settled time. Records
+stay `processing` until real settlement evidence confirms delivery. GMM-owned
+sponsorship and the internal Increase architecture are already implemented;
+no third party, payment processor, or static keys.
 
 Card safety: full card numbers and expiry are never logged or persisted.
 Only masked last4 and non-sensitive fields are stored.

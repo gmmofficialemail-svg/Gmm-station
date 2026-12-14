@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES } from './architecture-manifest.js';
+import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
 
 /**
  * Superwoman's existing production route contract, implemented as a
@@ -161,7 +161,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           runtime_status:'not_verified',
           detail:'Source module is present; production adapter, credentials and live operation are not certified by this inventory.'
         });
-        return response(200, { architectures:GMM_ARCHITECTURES.map(describe), supplemental_architectures:VIDEO_ARCHITECTURES.map(describe), counts:{ owner_architectures:GMM_ARCHITECTURES.length, supplemental_architectures:VIDEO_ARCHITECTURES.length } });
+        return response(200, { architectures:GMM_ARCHITECTURES.map(describe), supplemental_architectures:[...VIDEO_ARCHITECTURES, ...GMM_SUPPLEMENTAL_ARCHITECTURES].map(describe), counts:{ owner_architectures:GMM_ARCHITECTURES.length, supplemental_architectures:VIDEO_ARCHITECTURES.length + GMM_SUPPLEMENTAL_ARCHITECTURES.length, total_architectures:ALL_GMM_ARCHITECTURES.length } });
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.accounts && verb === 'POST') {

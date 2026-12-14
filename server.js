@@ -3,11 +3,11 @@
  * Superwoman GMM Settlement Station
  * Dependency-free Node.js >= 18 HTTP service.
  *
- * Authorizes outside sends from the GMM phone app and records them as
- * "processing" — authorized and awaiting rail settlement. This service has
- * no banking rail behind it, so it NEVER reports a send as delivered/settled.
- * A future rail integration is the only thing that may move a record to a
- * delivered status, with a real reference / settled_at.
+ * Endpoint (Increase architecture slot) for outside sends from the GMM phone
+ * app. The GMM ledger authorizes, the Superwoman API records, and outside
+ * settlement waits in the GMM architecture: records stay "processing" and are
+ * NEVER reported delivered/settled without real settlement evidence
+ * (a real reference / settled_at). Stations are funders; they do not authorize.
  *
  * Card safety: destination card numbers/expiry are never logged or persisted.
  * Only a masked last4 and non-sensitive fields are stored.
