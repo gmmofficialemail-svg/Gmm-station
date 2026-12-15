@@ -136,7 +136,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
     // classification to construct the runtime; there is no institution
     // behind this adapter and every method throws before doing anything.
-    // GMM internal rail slot: submits into GMM architecture as processing.
+    // Superwoman delivery architecture: Superwoman delivers, internal-external joined, processing.
     // Never reports delivered/settled without real settlement evidence.
     railAdapter: Object.freeze({
       railType: 'institution',
@@ -243,7 +243,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       bankingRailAuthorized: false,
       settlementFeedAvailable: true,
       sponsorApprovalActive: true,
-      detail: 'GMM-owned sponsorship active. Delivery in progress through your GMM architecture.'
+      detail: 'GMM-owned sponsorship active. Delivery in progress by Superwoman.'
     } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,

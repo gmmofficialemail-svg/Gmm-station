@@ -4,8 +4,7 @@
  * Dependency-free Node.js >= 18 HTTP service.
  *
  * Endpoint (Increase architecture slot) for outside sends from the GMM phone
- * app. The GMM ledger authorizes, the Superwoman API records, and outside
- * settlement waits in the GMM architecture: records stay "processing" and are
+ * app. The GMM ledger authorizes, the Superwoman API records, and Superwoman delivers (Superwoman delivery architecture, internal-external joined): records stay "processing" and are
  * NEVER reported delivered/settled without real settlement evidence
  * (a real reference / settled_at). Stations are funders; they do not authorize.
  *
@@ -22,18 +21,18 @@ const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'dat
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const PROCESSING_MESSAGE =
   'Authorized by your GMM ledger and recorded in your Superwoman API. ' +
-  'Submitted. Delivery in progress in your GMM architecture.';
-// Slot 13 money-delivery endpoint: station send executes through the
+  'Submitted. Delivery in progress by Superwoman.';
+// Superwoman delivery architecture (slot 11 + slot 13 endpoint): station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
 // returning the architecture transfer's real state. No processing stub:
 // status comes from executeTransfer; delivered only on settled evidence.
 function recipientToken(record, body) {
   const raw = body.recipient_token || body.destination?.recipient_token ||
-    [record.destination?.name || record.destination?.kind || 'recipient',
+    [record.destination?.kind || 'recipient', record.destination?.name || '',
      record.destination?.card_last4 || record.destination?.bank_last4 || ''].join('-');
   return String(raw).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'recipient';
 }
-async function forwardToArchitecture(record, body = {}) {
+async function forwardToSuperwomanDelivery(record, body = {}) {
   const base = process.env.GMM_API_BASE_URL;
   const ownerId = process.env.GMM_OWNER_ID;
   const password = process.env.GMM_OWNER_PASSWORD;
@@ -62,10 +61,10 @@ async function forwardToArchitecture(record, body = {}) {
 }
 async function refreshDeliveryStatus(record) {
   const base = process.env.GMM_API_BASE_URL;
-  if (!base || !record.architecture_transfer_id || record.status === 'delivered') return;
+  if (!base || !record.superwoman_transfer_id || record.status === 'delivered') return;
   const token = await architectureToken();
   const res = await fetch(base + '/api/source/v1/superwoman/settlement-gateway/transfers?transfer_id=' +
-    encodeURIComponent(record.architecture_transfer_id),
+    encodeURIComponent(record.superwoman_transfer_id),
     { headers:{ 'Authorization':'Bearer '+token } });
   if (!res.ok) return;
   const j = await res.json().catch(() => null);
@@ -135,7 +134,7 @@ function maskDestination(dest) {
   if (!dest || typeof dest !== 'object') return { kind: 'unknown' };
   const card = typeof dest.card_number === 'string' ? dest.card_number.replace(/\D/g, '') : '';
   return {
-    kind: typeof dest.kind === 'string' ? dest.kind : (card ? 'card' : 'unknown'),
+    kind: typeof dest.type === 'string' ? dest.type : (typeof dest.kind === 'string' ? dest.kind : (card ? 'card' : 'unknown')),
     name: typeof dest.name === 'string' ? dest.name : (typeof dest.recipient_name === 'string' ? dest.recipient_name : null),
     card_last4: card ? card.slice(-4) : null,
     bank_last4: typeof dest.account_number === 'string' ? dest.account_number.replace(/\D/g, '').slice(-4) : null,
@@ -155,10 +154,12 @@ function publicRecord(r) {
     recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
     message: r.message,
     evidence: r.evidence || null,
-    architecture_transfer_id: r.architecture_transfer_id || null,
+    superwoman_transfer_id: r.superwoman_transfer_id || r.architecture_transfer_id || null,
+    delivery_architecture: 'Superwoman delivery architecture',
+    delivered_by: 'Superwoman',
     delivery_status: r.delivery_status || null,
     provider_reference: r.provider_reference || null,
-    architecture_error: r.architecture_error || null,
+    superwoman_delivery_error: r.superwoman_delivery_error || null,
     created_at: r.created_at,
   };
 }
@@ -215,7 +216,7 @@ async function handleCreate(req, res) {
     evidence: null,
     created_at: new Date().toISOString(),
   };
-  try { const arch = await forwardToArchitecture(record, body); if (arch) { record.architecture_transfer_id = arch.transfer_id; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered. Evidence joined to your GMM record.'; } } } catch (e) { record.architecture_error = String(e.message || e); }
+  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered by Superwoman. Evidence joined, internal-external joined.'; } } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
   records.push(record);
   saveRecords(records);
   fireStatusCallback(record, body.callback_url);
@@ -325,7 +326,7 @@ async function handleEvidence(req, res, idFromPath) {
     currency: record.currency, destination_last4: recordLast4 || null,
     source: typeof ev.source === 'string' ? ev.source : 'external-callback',
     received_at: new Date().toISOString() };
-  record.message = 'Delivered. Evidence joined to your GMM record.';
+  record.message = 'Delivered by Superwoman. Evidence joined, internal-external joined.';
   try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
   catch (e) { record.architecture_evidence_error = String(e.message || e); }
   saveRecords(records);
