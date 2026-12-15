@@ -31,12 +31,12 @@ export class PostgresLedgerStore {
 
   async #load(client) {
     const [a,j,r,t,i,p] = await Promise.all([
-      client.query('SELECT account_id, owner_id, posted_minor, reserved_minor, account_kind, status, currency, account_number, internal_routing_code FROM gmm_accounts FOR UPDATE'),
+      client.query('SELECT account_id, owner_id, posted_minor, reserved_minor, account_kind, status, currency, account_number, internal_routing_code FROM gmm_accounts ORDER BY account_id FOR UPDATE'),
       client.query('SELECT journal_id, journal_reference, journal_kind, debit_account_id, credit_account_id, amount_minor, currency, transfer_id, evidence_reference, created_at FROM gmm_ledger_journals'),
-      client.query('SELECT transfer_id, account_id, amount_minor, status, settlement_journal_reference, created_at FROM gmm_transfer_reservations FOR UPDATE'),
-      client.query('SELECT * FROM gmm_transfers FOR UPDATE'),
-      client.query('SELECT idempotency_key, request_fingerprint, transfer_id, account_id, amount_minor, status, created_at FROM gmm_idempotency_records FOR UPDATE'),
-      client.query('SELECT * FROM gmm_inbound_payments FOR UPDATE')
+      client.query('SELECT transfer_id, account_id, amount_minor, status, settlement_journal_reference, created_at FROM gmm_transfer_reservations ORDER BY transfer_id FOR UPDATE'),
+      client.query('SELECT * FROM gmm_transfers ORDER BY transfer_id FOR UPDATE'),
+      client.query('SELECT idempotency_key, request_fingerprint, transfer_id, account_id, amount_minor, status, created_at FROM gmm_idempotency_records ORDER BY idempotency_key FOR UPDATE'),
+      client.query('SELECT * FROM gmm_inbound_payments ORDER BY payment_id FOR UPDATE')
     ]);
     const accounts = new Map(a.rows.map(x => [x.account_id, { id:x.account_id, ownerId:x.owner_id, balanceMinor:Number(x.posted_minor), reservedMinor:Number(x.reserved_minor), accountKind:x.account_kind, status:x.status, currency:x.currency, accountNumber:x.account_number ?? null, internalRoutingCode:x.internal_routing_code ?? null }]));
     const journals = new Map(j.rows.map(x => [x.journal_reference, { id:x.journal_id, reference:x.journal_reference, kind:x.journal_kind, debitAccountId:x.debit_account_id, creditAccountId:x.credit_account_id, amountMinor:Number(x.amount_minor), currency:x.currency, transferId:x.transfer_id, evidenceReference:x.evidence_reference, createdAt:new Date(x.created_at).toISOString(), immutable:true }]));
