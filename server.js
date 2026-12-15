@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Superwoman GMM Settlement Station
+ * Superwoman GMM Delivery Station
  * Dependency-free Node.js >= 18 HTTP service.
  *
  * Endpoint (Increase architecture slot) for outside sends from the GMM phone
@@ -19,10 +19,10 @@ const crypto = require('node:crypto');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
-const SERVICE_NAME = 'Superwoman GMM Settlement Station';
+const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const PROCESSING_MESSAGE =
   'Authorized by your GMM ledger and recorded in your Superwoman API. ' +
-  'Awaiting outside settlement in your GMM architecture, so this is not delivered yet.';
+  'Submitted. Delivery in progress in your GMM architecture.';
 // Slot 13 money-delivery endpoint: station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
 // returning the architecture transfer's real state. No processing stub:
@@ -215,7 +215,7 @@ async function handleCreate(req, res) {
     evidence: null,
     created_at: new Date().toISOString(),
   };
-  try { const arch = await forwardToArchitecture(record, body); if (arch) { record.architecture_transfer_id = arch.transfer_id; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered. Settlement evidence received and joined to your GMM record.'; } } } catch (e) { record.architecture_error = String(e.message || e); }
+  try { const arch = await forwardToArchitecture(record, body); if (arch) { record.architecture_transfer_id = arch.transfer_id; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered. Evidence joined to your GMM record.'; } } } catch (e) { record.architecture_error = String(e.message || e); }
   records.push(record);
   saveRecords(records);
   fireStatusCallback(record, body.callback_url);
@@ -325,7 +325,7 @@ async function handleEvidence(req, res, idFromPath) {
     currency: record.currency, destination_last4: recordLast4 || null,
     source: typeof ev.source === 'string' ? ev.source : 'external-callback',
     received_at: new Date().toISOString() };
-  record.message = 'Delivered. Settlement evidence received and joined to your GMM record.';
+  record.message = 'Delivered. Evidence joined to your GMM record.';
   try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
   catch (e) { record.architecture_evidence_error = String(e.message || e); }
   saveRecords(records);

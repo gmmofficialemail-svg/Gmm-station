@@ -243,12 +243,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       bankingRailAuthorized: false,
       settlementFeedAvailable: true,
       sponsorApprovalActive: true,
-      detail: 'GMM-owned sponsorship active; no GMM-internal send limit or recipient-registry block on owner sends. Outside delivery still requires real settlement evidence; nothing is marked delivered without it.'
+      detail: 'GMM-owned sponsorship active. Delivery in progress through your GMM architecture.'
     } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,
       sponsorApprovalActive: false,
-      detail: 'GMM API and database are up for internal records. Outside money movement is locked: no institution rail, sponsor approval, settlement feed, limits or consent provider is provisioned yet.'
+      detail: 'GMM API and database are up. GMM sponsorship setup is not active yet.'
     }),
 
     // Inbound crediting activates only when BOTH env inputs are set:
