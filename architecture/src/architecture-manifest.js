@@ -11,7 +11,7 @@ export function assertArchitectureCoverage(){ if(GMM_ARCHITECTURES.length!==13 |
 
 /** Four distinct video-derived implementation slots; intentionally not merged into owner slots 01–13. */
 export const VIDEO_ARCHITECTURES = Object.freeze([
-  {id:'14',name:'Ledger and webhook evidence pipeline',module:'ledger.js + webhooks.js',implementation:'source-module'},
+  {id:'14',name:'Ledger and Superwoman callback pipeline',module:'ledger.js + webhooks.js',implementation:'source-module'},
   {id:'15',name:'Fifteen station-to-ledger mapping preservation',module:'station-imports.js',implementation:'preservation-register; original mappings must be imported unchanged'},
   {id:'16',name:'Superwoman API integration, owner authentication and session security',module:'superwoman-routes.js + superwoman-auth.js',implementation:'source-controller-and-session-security'},
   {id:'17',name:'Superwoman Android dashboard and UI integration',module:'app/src/main',implementation:'native-client-source'}
@@ -19,11 +19,11 @@ export const VIDEO_ARCHITECTURES = Object.freeze([
 export function assertVideoArchitectureCoverage(){ if(VIDEO_ARCHITECTURES.length!==4 || new Set(VIDEO_ARCHITECTURES.map(x=>x.id)).size!==4) throw new Error('VIDEO_ARCHITECTURE_COVERAGE_INVALID'); return VIDEO_ARCHITECTURES; }
 
 /** Supplemental slots 18-23 (owner slot doctrine, 2026-12-14): routing, rail/settlement,
- * evidence, institution link, webhook secret, endpoint callback. Total inventory = 23. */
+ * Superwoman callback/status, link, webhook secret, endpoint callback. Total inventory = 23. */
 export const GMM_SUPPLEMENTAL_ARCHITECTURES = Object.freeze([
   {id:'18',name:'GMM internal routing code (owner/source)',module:'superwoman-routes.js + station server.js',implementation:'source-module'},
   {id:'19',name:'Superwoman internal rail and settlement account',module:'render-host-adapters.js',implementation:'source-module'},
-  {id:'20',name:'Status evidence registry',module:'render-host-adapters.js',implementation:'source-module'},
+  {id:'20',name:'Superwoman status registry',module:'render-host-adapters.js',implementation:'source-module'},
   {id:'21',name:'Superwoman link and statement feed',module:'render-host-adapters.js',implementation:'source-module'},
   {id:'22',name:'Webhook secret derivation',module:'render-host-adapters.js',implementation:'source-module'},
   {id:'23',name:'Endpoint status callback',module:'station server.js',implementation:'source-module'}

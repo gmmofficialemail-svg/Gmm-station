@@ -11,8 +11,10 @@
  * Superwoman: Superwoman, Increase, Increase Superwoman (integrated).
  * No payment processors, no static keys, sponsorship integration. Architectures are dimensional: each one
  * is implemented into every space it needs (phone app, station endpoint,
- * Superwoman API, architecture), more than one space. Status fields stay
- * honest: processing until delivered, reference/settled_at when they join.
+ * Superwoman API, architecture), more than one space. Six keys only:
+ * Superwoman, Increase, Increase Superwoman, No payment processor,
+ * No static keys, Sponsorship integration. Send = deliver to the
+ * destination. Incomplete or failed: money does not move, money stays.
  *
  * Card safety: destination card numbers/expiry are never logged or persisted.
  * Only a masked last4 and non-sensitive fields are stored.
@@ -25,12 +27,11 @@ const crypto = require('node:crypto');
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
-const PROCESSING_MESSAGE =
-  'Superwoman authorized it, recorded it in your Superwoman API, and is delivering it. ' +
-  'Submitted. Delivery in progress by Superwoman.';
+const INCOMPLETE_MESSAGE =
+  'Superwoman authorized it and recorded it in your Superwoman API. Incomplete. Money stays in the balance.';
 // Superwoman delivery architecture (slot 11 + slot 13 endpoint): station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
-// returning Superwoman's real delivery state. No processing stub:
+// returning Superwoman's real delivery state. No Incomplete stub:
 // status comes from Superwoman executing the delivery.
 function recipientToken(record, body) {
   const raw = body.recipient_token || body.destination?.recipient_token ||
@@ -147,9 +148,10 @@ function maskDestination(dest) {
   };
 }
 function publicRecord(r) {
+  const status = r.status === 'processing' ? 'incomplete' : r.status;
   return {
     id: r.id,
-    status: r.status,
+    status,
     amount_minor: r.amount_minor,
     currency: r.currency,
     rail: r.rail,
@@ -158,7 +160,7 @@ function publicRecord(r) {
     settled_at: r.settled_at,
     source_gmm_routing_code: r.source_gmm_routing_code || null,
     recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
-    message: r.message,
+    message: status === 'incomplete' ? INCOMPLETE_MESSAGE : r.message,
     evidence: r.evidence || null,
     superwoman_transfer_id: r.superwoman_transfer_id || r.architecture_transfer_id || null,
     delivery_architecture: 'Superwoman delivery architecture',
@@ -203,7 +205,7 @@ async function handleCreate(req, res) {
   const record = {
     id: 'gmm_' + crypto.randomUUID().replace(/-/g, ''),
     idempotency_key: idempotencyKey,
-    status: 'processing',
+    status: 'incomplete',
     amount_minor: body.amount_minor,
     currency: body.currency,
     rail: typeof body.rail === 'string' ? body.rail : null,
@@ -219,14 +221,14 @@ async function handleCreate(req, res) {
     recipient_gmm_routing_code: recipientRouting,
     reference: null,
     settled_at: null,
-    message: PROCESSING_MESSAGE,
+    message: INCOMPLETE_MESSAGE,
     callback_url: typeof body.callback_url === 'string' ? body.callback_url : null,
     evidence: null,
     created_at: new Date().toISOString(),
   };
-  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.error) record.superwoman_delivery_error = arch.error; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered by Superwoman. Evidence joined, internal-external joined.'; } } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
+  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.error) record.superwoman_delivery_error = arch.error; } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
   records.push(record);
-  // Notification window: a receiving notification may have flown in before
+  // Superwoman callback window: a callback may have flown in before
   // this settlement existed; join any unmatched one that fits exactly.
   for (const n of notifications.filter((x) => !x.joined)) await tryJoinNotification(n);
   saveRecords();
@@ -280,9 +282,8 @@ async function handleIncrease(req, res, pathname, url) {
   return sendJson(res, upstream.status, await upstream.json().catch(() => ({ error: 'GMM_API_BAD_RESPONSE' })));
 }
 
-// Evidence + external joined (slot 20/23): signed external settlement
-// evidence callback joins the internal record. Delivered ONLY with real
-// evidence: reference + settled_at + amount/currency/destination match.
+// Superwoman callback (slots 14/20/23): Superwoman delivery joins
+// internal-external. Send = deliver to the destination.
 async function forwardEvidenceToArchitecture(record) {
   const base = process.env.GMM_API_BASE_URL;
   if (!base || !record.architecture_payment_id) return null;
@@ -337,7 +338,7 @@ async function handleEvidence(req, res, idFromPath) {
     currency: record.currency, destination_last4: recordLast4 || null,
     source: typeof ev.source === 'string' ? ev.source : 'external-callback',
     received_at: new Date().toISOString() };
-  record.message = 'Delivered by Superwoman. Evidence joined, internal-external joined.';
+  record.message = 'Delivered by Superwoman to the destination.';
   try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
   catch (e) { record.architecture_evidence_error = String(e.message || e); }
   saveRecords();
@@ -346,13 +347,13 @@ async function handleEvidence(req, res, idFromPath) {
 }
 
 // ---------- notification window (receiving notifications inbox) ----------
-// Some receivers send a notification, not a receipt. This window stays open:
+// Superwoman callback window stays open (internal-external joined):
 // signed/bearer notifications land in an inbox (POST /v1/notifications and
 // webhook aliases), are stored sanitized, and join to a settlement by
 // explicit id / reference / exact amount+currency+destination last4.
-// Delivered ONLY on a delivered-type notification carrying a real reference
+// Delivered by Superwoman to the destination when her callback joins
 // + event timestamp that matches exactly one settlement. Ambiguous or
-// unmatched notifications are kept in the inbox, never forced, never faked.
+// unmatched callbacks wait in Superwoman's window.
 function sanitizeNotification(v, depth = 0) {
   if (depth > 4 || v === null || v === undefined) return null;
   if (typeof v === 'string') return v.slice(0, 512);
@@ -439,7 +440,7 @@ async function tryJoinNotification(n) {
       amount_minor: record.amount_minor, currency: record.currency,
       destination_last4: recordLast4 || null, source: 'notification:' + f.source,
       notification_id: n.id, received_at: n.received_at };
-    record.message = 'Delivered by Superwoman. Notification evidence joined, internal-external joined.';
+    record.message = 'Delivered by Superwoman to the destination.';
     try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
     catch (e) { record.architecture_evidence_error = String(e.message || e); }
   }

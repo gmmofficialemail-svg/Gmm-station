@@ -117,7 +117,7 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
   assert.equal(readiness.sponsorApprovalActive, false);
-  assert.match(readiness.detail, /locked/);
+  assert.match(readiness.detail, /GMM sponsorship/);
 });
 
 test('production factory accepts the fail-closed shapes and still reports not ready', async () => {

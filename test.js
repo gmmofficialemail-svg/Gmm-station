@@ -64,9 +64,9 @@ async function main() {
   const created = await call('POST', '/v1/settlements', {
     token: process.env.GMM_WORKLOAD_IDENTITY, key: payload.idempotency_key, body: payload,
   });
-  check('create -> 201 processing, not delivered, no reference/settled_at', () => {
+  check('create -> 201 incomplete, not delivered, no reference/settled_at', () => {
     assert.strictEqual(created.status, 201);
-    assert.strictEqual(created.json.status, 'processing');
+    assert.strictEqual(created.json.status, 'incomplete');
     assert.strictEqual(created.json.reference, null);
     assert.strictEqual(created.json.settled_at, null);
     assert.ok(created.json.id);
@@ -84,10 +84,10 @@ async function main() {
   const status = await call('GET', `/v1/settlements/${created.json.id}`, {
     token: process.env.GMM_WORKLOAD_IDENTITY,
   });
-  check('status fetch -> processing record', () => {
+  check('status fetch -> incomplete record', () => {
     assert.strictEqual(status.status, 200);
     assert.strictEqual(status.json.id, created.json.id);
-    assert.strictEqual(status.json.status, 'processing');
+    assert.strictEqual(status.json.status, 'incomplete');
   });
 
   const missing = await call('GET', '/v1/settlements/gmm_doesnotexist', {
@@ -111,7 +111,7 @@ async function main() {
   check('evidence bad signature -> 401', () => assert.strictEqual(badSig.status,401));
   const mismatchRaw = JSON.stringify({...evBody, amount_minor:1});
   const mismatch = await fetch(`${base}/v1/settlements/${created.json.id}/evidence`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':crypto.createHmac('sha256','test-token-not-a-real-secret').update(mismatchRaw).digest('hex')},body:mismatchRaw});
-  check('evidence amount mismatch -> 409, still processing', () => assert.strictEqual(mismatch.status,409));
+  check('evidence amount mismatch -> 409, still incomplete', () => assert.strictEqual(mismatch.status,409));
   const ev = await fetch(`${base}/v1/settlements/${created.json.id}/evidence`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':sig},body:raw});
   const evJson = await ev.json();
   check('signed simulated evidence -> delivered with reference/settled_at', () => {
@@ -160,9 +160,9 @@ async function main() {
   // Pending-type notification joins but does not fake delivery
   const s4 = await mk('test-key-notif-0004', 40000);
   const pending = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'pending',reference:'NTF-PENDING-400',amount_minor:40000,currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:33:00Z'}});
-  check('pending notification joins, still processing, no fake receipt', () => {
+  check('pending notification joins, still incomplete, no fake receipt', () => {
     assert.strictEqual(pending.json.joined,true);
-    assert.strictEqual(pending.json.settlement.status,'processing');
+    assert.strictEqual(pending.json.settlement.status,'incomplete');
     assert.strictEqual(pending.json.settlement.reference,null); });
 
 

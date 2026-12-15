@@ -1,1 +1,13 @@
-{"description":"Superwoman GMM Settlement Station — GMM endpoint (Increase architecture): ledger authorizes, Superwoman API records, processing awaiting outside settlement in GMM architecture.","engines":{"node":">=18"},"main":"server.js","name":"gmm-station","private":true,"scripts":{"start":"node server.js","test":"node test.js"},"version":"1.0.0"}
+{
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "gmm-station",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "version": "1.0.0"
+}

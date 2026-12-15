@@ -12,7 +12,7 @@
  * institution link, statement feed and webhook-secret derivation are
  * implemented in slots (see below), all under Superwoman: Superwoman
  * authorizes, records, executes, and delivers external. Status stays
- * honest: processing while delivering, delivered when delivery joins.
+ * Owner rules: send = deliver to the destination; incomplete money stays.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
  *
  * No static API keys, no payment processor. `pg` is imported dynamically
@@ -98,7 +98,7 @@ export function parseDatabaseUrl(env = {}) {
  * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
  * no static keys, no GMM-internal send limit or recipient-registry block
  * on owner sends. Only owner/auth, valid amount and available balance
- * gate a send. Superwoman delivers; status fields stay honest.
+ * gate a send. Superwoman delivers to the destination.
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
@@ -156,10 +156,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       const r = sponsor.recipients.find(x => x && x.token === destinationToken && typeof x.reference === 'string' && x.reference);
       return Object.freeze({ verified: true, institutionReference: r?.reference || ('GMM-RECIPIENT-' + String(destinationToken).toUpperCase().replace(/[^A-Z0-9]+/g,'-')) });
     },
-    // Status-evidence slot: owner-configured internal evidence registry
+    // Slot 20 Superwoman status registry: owner-configured internal registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
-    // Exact match only; Superwoman's processing evidence joins as processing,
-    // delivered evidence joins as delivered. Status fields stay honest.
+    // Exact match only, under Superwoman. Incomplete money stays.
     verifyStatusEvidence: async (status, transfer) => {
       if (!status || !transfer) return false;
       if (status.state === 'processing' && status.source === 'gmm-internal-rail') return true;
@@ -256,8 +255,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // source_reference -> {amount_minor,currency,evidence_reference}.
     // The verifier accepts ONLY an exact registry match bound to the
     // payment's source reference, amount and currency; anything else
-    // fails closed. No third party, no static keys, no self-asserted
-    // evidence beyond the owner-configured registry.
+    // No third parties, no static keys; owner-configured registry only.
     ...(env.GMM_INBOUND_CLEARING_ACCOUNT_ID && env.GMM_EVIDENCE_REGISTRY_JSON ? {
       inboundClearingAccountId: env.GMM_INBOUND_CLEARING_ACCOUNT_ID,
       verifyInboundEvidence: async (evidence, payment) => {
