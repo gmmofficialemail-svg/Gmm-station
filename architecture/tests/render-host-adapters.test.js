@@ -73,14 +73,15 @@ test('factory builds the pool from DATABASE_URL and returns every adapter server
   assert.deepEqual(poolConfig.ssl, { rejectUnauthorized: true });
 
   const required = [
-    'pool', 'railAdapter', 'recipientVerifier', 'settlementAccountId',
+    'pool', 'railAdapter', 'recipientVerifier',
     'verifyStatusEvidence', 'resolveSourceAccount',
     'getReadiness', 'verifyMandate', 'verifySponsorApproval',
     'verifyInstitutionLink', 'limits', 'consent', 'webhookSecretProvider',
     'providerStatement', 'verifyStatement'
   ];
   for (const key of required) assert.notEqual(adapters[key], undefined, `missing adapter: ${key}`);
-  assert.equal(adapters.settlementAccountId, 'UNPROVISIONED-SETTLEMENT-ACCOUNT');
+  // No env account and no sponsorship: null, never an invented placeholder.
+  assert.equal(adapters.settlementAccountId, null);
   // Inbound crediting stays off: both activation inputs absent.
   assert.equal(adapters.inboundClearingAccountId, undefined);
   assert.equal(adapters.verifyInboundEvidence, undefined);
@@ -184,7 +185,10 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, true); // no GMM-internal cap
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
   assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, true); // no registry block
-  assert.equal((await a.railAdapter.submit({ transferId:'t1' })).state, 'processing'); // GMM internal rail, never delivered
+  const railResult = await a.railAdapter.submit({ transferId:'t1' });
+  assert.equal(railResult.state, 'incomplete'); // no institution door: never fabricated processing/delivered
+  assert.equal(railResult.accepted, false);
+  await assert.rejects(() => a.railAdapter.status('x'), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
   assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
   assert.equal(await a.verifyStatusEvidence({}, {}), false);

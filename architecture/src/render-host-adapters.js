@@ -102,7 +102,7 @@ export function parseDatabaseUrl(env = {}) {
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
-  let c; try { c = JSON.parse(env.GMM_SPONSORSHIP_JSON); } catch { return null; }
+  let c; try { c = JSON.parse(env.GMM_SPONSORSHIP_JSON); } catch (e) { console.error('GMM_SPONSORSHIP_JSON_INVALID'); return null; }
   const req = ['owner_id','entity_id','sponsor_id','program_id','account_id','account_number','internal_routing_code','mandate_reference','approval_reference'];
   if (!c || req.some(k => typeof c[k] !== 'string' || !c[k].trim())) return null;
   return Object.freeze({ ...c, recipients: Array.isArray(c.recipients) ? c.recipients : [] });
@@ -121,12 +121,13 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') {
     throw new Error('POSTGRES_POOL_REQUIRED');
   }
+  // Superwoman's settlement account: explicit env account, else the
+  // sponsorship account, else null. Null is honest and fail-closed:
+  // settlement throws SETTLEMENT_ACCOUNT_NOT_CONFIGURED at use, and no
+  // invented account id ever reaches the ledger.
   const settlementAccountId =
     (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
-    // production-factory requires a non-empty value to construct the runtime.
-    // This placeholder is obviously not a real account, and it is unreachable:
-    // Superwoman's settlement account under Superwoman delivery.
-    (sponsor ? sponsor.account_id : 'UNPROVISIONED-SETTLEMENT-ACCOUNT');
+    (sponsor ? sponsor.account_id : null);
 
   return Object.freeze({
     pool,
@@ -139,29 +140,28 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     railAdapter: Object.freeze({
       railType: 'institution',
       providerId: 'gmm-internal-rail',
+      // No institution door is provisioned behind this adapter, so it
+      // never fabricates acceptance/processing/settlement. Submit reports
+      // incomplete; TransferService releases the reservation so money
+      // stays in the balance. Status has nothing real to report.
       submit: async (instruction = {}) => {
         if (!sponsor) throw notProvisioned('rail submit');
-        return Object.freeze({ accepted: true, providerReference: 'gmm-rail-' + (instruction.transferId || instruction.idempotencyKey || 'pending'),
-          state: 'processing', source: 'gmm-internal-rail' });
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: 'incomplete', source: 'gmm-internal-rail' });
       },
-      status: async (providerReference, expected = {}) => { if (!sponsor) throw notProvisioned('rail status'); return Object.freeze({
-        providerReference, transferId: expected.transferId, sourceAccountId: expected.sourceAccountId,
-        recipientReference: expected.recipientReference, amountMinor: expected.amountMinor,
-        currency: expected.currency || 'USD', state: 'processing', source: 'gmm-internal-rail',
-        evidenceId: 'gmm-internal-processing:' + providerReference }); }
+      status: async () => { throw notProvisioned('rail status'); }
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || !destinationToken) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       const r = sponsor.recipients.find(x => x && x.token === destinationToken && typeof x.reference === 'string' && x.reference);
-      return Object.freeze({ verified: true, institutionReference: r?.reference || ('GMM-RECIPIENT-' + String(destinationToken).toUpperCase().replace(/[^A-Z0-9]+/g,'-')) });
+      return Object.freeze({ verified: true, institutionReference: r?.reference || String(destinationToken) });
     },
     // Slot 20 Superwoman status registry: owner-configured internal registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
     // Exact match only, under Superwoman. Incomplete money stays.
     verifyStatusEvidence: async (status, transfer) => {
       if (!status || !transfer) return false;
-      if (status.state === 'processing' && status.source === 'gmm-internal-rail') return true;
       let reg; try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
       const rec = reg?.[status.evidenceId];
       return !!rec && rec.transfer_id === transfer.id && rec.amount_minor === transfer.amountMinor &&
@@ -185,6 +185,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       const row = await accountRow(sourceAccountId);
       if (!row || row.owner_id !== sponsor.owner_id || row.status !== 'active') return Object.freeze({ verified: false, reason: 'GMM_ACCOUNT_NOT_FOUND' });
+      if (sourceAccountId === sponsor.account_id && !sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: 'GMM_SPONSORED_ACCOUNT_MISMATCH' });
       return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
         institutionAccountId: sourceAccountId, entityId: sponsor.entity_id,
         sponsorId: sponsor.sponsor_id, programId: sponsor.program_id, mandateReference: sponsor.mandate_reference,
@@ -240,7 +241,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       bankingRailAuthorized: false,
       settlementFeedAvailable: true,
       sponsorApprovalActive: true,
-      detail: 'Superwoman active: Superwoman authorizes, records, executes, and delivers.'
+      detail: 'Superwoman active: Superwoman authorizes and records. Incomplete until the destination receives; money stays in the balance.'
     } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,

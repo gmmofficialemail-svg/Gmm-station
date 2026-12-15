@@ -95,6 +95,15 @@ async function main() {
   });
   check('status unknown id -> 404', () => assert.strictEqual(missing.status, 404));
 
+  const conflict = await call('POST', '/v1/settlements', {
+    token: 'test-token-not-a-real-secret', key: payload.idempotency_key,
+    body: { ...payload, amount_minor: 1 },
+  });
+  check('idempotency key with different payload -> 409 conflict', () => {
+    assert.strictEqual(conflict.status, 409);
+    assert.strictEqual(conflict.json.error, 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT');
+  });
+
   const badAmount = await call('POST', '/v1/settlements', {
     token: process.env.GMM_WORKLOAD_IDENTITY, key: 'test-key-0002-abcd',
     body: { ...payload, idempotency_key: 'test-key-0002-abcd', amount_minor: -5 },

@@ -39,7 +39,8 @@ export function createPostgresSuperwomanRuntime({
   if (!ownerId || !ownerPasswordHash) throw new Error('GMM_OWNER_CREDENTIALS_REQUIRED');
   if (typeof recipientVerifier !== 'function') throw new Error('RECIPIENT_VERIFIER_REQUIRED');
   if (!railAdapter) throw new Error('EXTERNAL_RAIL_NOT_PROVISIONED');
-  if (!settlementAccountId) throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
+  // settlementAccountId may be null until provisioned; TransferService
+  // fail-closes with SETTLEMENT_ACCOUNT_NOT_CONFIGURED at settlement time.
   if (typeof verifyStatusEvidence !== 'function') throw new Error('SETTLEMENT_EVIDENCE_VERIFIER_REQUIRED');
   if (typeof resolveSourceAccount !== 'function') throw new Error('INSTITUTION_SOURCE_ACCOUNT_RESOLVER_REQUIRED');
   if (typeof verifyMandate !== 'function') throw new Error('MANDATE_VERIFIER_REQUIRED');

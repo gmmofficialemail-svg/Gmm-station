@@ -31,7 +31,7 @@ const INCOMPLETE_MESSAGE =
   'Superwoman authorized it and recorded it in your Superwoman API. Incomplete. Money stays in the balance.';
 // Superwoman delivery architecture (slot 11 + slot 13 endpoint): station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
-// returning Superwoman's real delivery state. No Incomplete stub:
+// returning Superwoman's real delivery state. Incomplete is real state:
 // status comes from Superwoman executing the delivery.
 function recipientToken(record, body) {
   const raw = body.recipient_token || body.destination?.recipient_token ||
@@ -44,18 +44,24 @@ async function forwardToSuperwomanDelivery(record, body = {}) {
   const ownerId = process.env.GMM_OWNER_ID;
   const password = process.env.GMM_OWNER_PASSWORD;
   const accountId = process.env.GMM_ACCOUNT_ID;
-  if (!base || !ownerId || !password || !accountId) return null;
+  if (!base || !ownerId || !password || !accountId) return { transfer_id: null, status: null, provider_reference: null, error: 'GMM_API_NOT_CONFIGURED' };
   const login = await fetch(base + '/v1/superwoman/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({owner_id:ownerId,password}) });
   if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED');
   const { access_token } = await login.json();
   const auth = { 'Content-Type':'application/json', 'Authorization':'Bearer '+access_token };
-  const code = record.source_gmm_routing_code || 'GMM55091342';
+  const code = record.source_gmm_routing_code;
+  if (!code) return { transfer_id: null, status: null, provider_reference: null, error: 'GMM_SOURCE_ROUTING_CODE_REQUIRED' };
   const resolved = await fetch(base + '/v1/superwoman/accounts/resolve-routing-code', { method:'POST', headers:auth, body: JSON.stringify({internal_routing_code:code}) });
   if (!resolved.ok) throw new Error('GMM_SOURCE_ROUTING_NOT_RECOGNIZED');
+  const resolvedJson = await resolved.json().catch(() => ({}));
+  const sourceAccountId = resolvedJson.account_id || accountId;
   const deliveryKey = crypto.createHash('sha256').update('delivery:' + record.idempotency_key).digest('hex');
   const created = await fetch(base + '/api/source/v1/superwoman/deliveries', { method:'POST',
     headers:{...auth,'Idempotency-Key':deliveryKey},
-    body: JSON.stringify({ source_account_id:accountId, recipient_token:recipientToken(record, body),
+    body: JSON.stringify({ source_account_id:sourceAccountId, recipient_token:recipientToken(record, body),
+      destination:{ kind:record.destination?.kind || null, name:record.destination?.name || null,
+        card_last4:record.destination?.card_last4 || null, bank_last4:record.destination?.bank_last4 || null,
+        rail:record.rail || null, recipient_gmm_routing_code:record.recipient_gmm_routing_code || null },
       amount_minor:record.amount_minor, currency:record.currency }) });
   const createdJson = await created.json().catch(() => ({}));
   if (!created.ok || !createdJson.transfer_id) throw new Error('GMM_DELIVERY_CREATE_FAILED_' + created.status + ':' + (createdJson.error || 'UNKNOWN'));
@@ -75,7 +81,20 @@ async function refreshDeliveryStatus(record) {
     { headers:{ 'Authorization':'Bearer '+token } });
   if (!res.ok) return;
   const j = await res.json().catch(() => null);
-  if (j?.status) { record.delivery_status = j.status; record.provider_reference = j.provider_reference || record.provider_reference || null; }
+  if (j?.status) {
+    record.delivery_status = j.status;
+    record.provider_reference = j.provider_reference || record.provider_reference || null;
+    if (j.status === 'settled' && record.status !== 'delivered') {
+      record.status = 'delivered';
+      record.reference = j.provider_reference || record.reference || null;
+      record.settled_at = j.status_evidence?.observedAt || new Date().toISOString();
+      record.evidence = { reference: record.reference, settled_at: record.settled_at,
+        amount_minor: record.amount_minor, currency: record.currency,
+        destination_last4: record.destination?.card_last4 || record.destination?.bank_last4 || null,
+        source: 'superwoman-architecture', received_at: new Date().toISOString() };
+      record.message = 'Delivered by Superwoman to the destination.';
+    }
+  }
 }
 
 // ---------- storage ----------
@@ -84,7 +103,13 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     return { records: Array.isArray(parsed.records) ? parsed.records : [],
              notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [] };
-  } catch { return { records: [], notifications: [] }; }
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') {
+      try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
+      console.error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
+    }
+    return { records: [], notifications: [] };
+  }
 }
 function saveRecords() {
   const dir = path.dirname(DATA_FILE);
@@ -123,7 +148,12 @@ function tokenMatches(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 // Returns true when authorized; otherwise writes the refusal and returns false.
+const authFailures = new Map();
 function authorize(req, res) {
+  const ip = req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const recent = (authFailures.get(ip) || []).filter((t) => now - t < 60_000);
+  if (recent.length >= 30) { sendJson(res, 429, { error: 'RATE_LIMITED' }); return false; }
   const expected = process.env.GMM_WORKLOAD_IDENTITY;
   if (!expected) {
     sendJson(res, 503, { error: 'STATION_NOT_CONFIGURED', message: 'Workload identity is not set on this station.' });
@@ -132,6 +162,7 @@ function authorize(req, res) {
   const header = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/.exec(header);
   if (!match || !tokenMatches(match[1].trim(), expected)) {
+    recent.push(now); authFailures.set(ip, recent);
     sendJson(res, 401, { error: 'UNAUTHORIZED' });
     return false;
   }
@@ -168,6 +199,8 @@ function publicRecord(r) {
     delivery_status: r.delivery_status || null,
     provider_reference: r.provider_reference || null,
     superwoman_delivery_error: r.superwoman_delivery_error || null,
+    architecture_evidence_status: r.architecture_evidence_status || null,
+    architecture_evidence_error: r.architecture_evidence_error || null,
     notification_ids: r.notification_ids || [],
     last_notification: r.last_notification || null,
     created_at: r.created_at,
@@ -187,20 +220,30 @@ async function handleCreate(req, res) {
   if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.length < 8) {
     return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'An idempotency key is required.' });
   }
-  if (!Number.isInteger(body.amount_minor) || body.amount_minor <= 0) {
+  if (!Number.isSafeInteger(body.amount_minor) || body.amount_minor <= 0) {
     return sendJson(res, 400, { error: 'INVALID_AMOUNT', message: 'amount_minor must be a positive integer.' });
   }
   if (body.currency !== 'USD') {
     return sendJson(res, 400, { error: 'INVALID_CURRENCY', message: 'Only USD is supported.' });
   }
   // Slot 18: owner/source GMM internal routing code; recipient code only for GMM recipients
-  const sourceRouting = String(body.source_gmm_routing_code || body.source?.gmm_routing_code || process.env.GMM_SOURCE_ROUTING_CODE || 'GMM55091342').trim().toUpperCase();
+  const sourceRouting = String(body.source_gmm_routing_code || body.source?.gmm_routing_code || body.source?.routing_code || process.env.GMM_SOURCE_ROUTING_CODE || '').trim().toUpperCase();
   if (!/^GMM[0-9]{8}$/.test(sourceRouting)) return sendJson(res, 400, { error: 'INVALID_SOURCE_GMM_ROUTING_CODE' });
   const recipientRoutingRaw = body.recipient_gmm_routing_code || body.destination?.recipient_gmm_routing_code || '';
   const recipientRouting = recipientRoutingRaw ? String(recipientRoutingRaw).trim().toUpperCase() : null;
   if (recipientRouting && !/^GMM[0-9]{8}$/.test(recipientRouting)) return sendJson(res, 400, { error: 'INVALID_RECIPIENT_GMM_ROUTING_CODE' });
   const existing = records.find((r) => r.idempotency_key === idempotencyKey);
-  if (existing) return sendJson(res, 200, publicRecord(existing));
+  if (existing) {
+    const dest = maskDestination(body.destination);
+    const samePayload = existing.amount_minor === body.amount_minor && existing.currency === body.currency &&
+      existing.source_gmm_routing_code === sourceRouting &&
+      (existing.recipient_gmm_routing_code || null) === recipientRouting &&
+      existing.destination?.kind === dest.kind &&
+      (existing.destination?.card_last4 || null) === (dest.card_last4 || null) &&
+      (existing.destination?.bank_last4 || null) === (dest.bank_last4 || null);
+    if (!samePayload) return sendJson(res, 409, { error: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT' });
+    return sendJson(res, 200, publicRecord(existing));
+  }
 
   const record = {
     id: 'gmm_' + crypto.randomUUID().replace(/-/g, ''),
@@ -285,15 +328,19 @@ async function handleIncrease(req, res, pathname, url) {
 // Superwoman callback (slots 14/20/23): Superwoman delivery joins
 // internal-external. Send = deliver to the destination.
 async function forwardEvidenceToArchitecture(record) {
+  // Evidence joins the station record; the architecture transfer (when one
+  // exists) is read back so its real state is recorded alongside. There is
+  // no inbound-payment id on an outbound send, so nothing is posted to the
+  // inbound evidence route.
   const base = process.env.GMM_API_BASE_URL;
-  if (!base || !record.architecture_payment_id) return null;
+  if (!base || !record.superwoman_transfer_id) return null;
   const token = await architectureToken();
-  const res = await fetch(base + '/v1/superwoman/inbound-payments/evidence', { method:'POST',
-    headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
-    body: JSON.stringify({ payment_id: record.architecture_payment_id,
-      evidence:{ evidence_reference: record.evidence.reference } }) });
+  const res = await fetch(base + '/api/source/v1/superwoman/settlement-gateway/transfers?transfer_id=' +
+    encodeURIComponent(record.superwoman_transfer_id),
+    { headers:{ 'Authorization':'Bearer '+token } });
   if (!res.ok) throw new Error('GMM_ARCHITECTURE_EVIDENCE_' + res.status);
-  return res.json();
+  const j = await res.json().catch(() => ({}));
+  return { status: j.status || null };
 }
 function evidenceAuthorized(req, raw) {
   const secret = process.env.GMM_EVIDENCE_SECRET || process.env.GMM_WORKLOAD_IDENTITY;
@@ -316,7 +363,7 @@ async function handleEvidence(req, res, idFromPath) {
   const reference = String(ev.reference || ev.evidence_reference || ev.settlement_reference || '').trim();
   const settledAtRaw = ev.settled_at || ev.settledAt;
   const settledAt = settledAtRaw && !Number.isNaN(Date.parse(settledAtRaw)) ? new Date(settledAtRaw).toISOString() : null;
-  const status = String(ev.status || ev.state || 'delivered').toLowerCase();
+  const status = String(ev.status || ev.state || '').toLowerCase();
   if (!['delivered','settled','complete','completed','paid','succeeded','success'].includes(status))
     return sendJson(res, 400, { error:'EVIDENCE_STATUS_NOT_DELIVERED' });
   if (!reference || reference.length > 256 || !settledAt)
@@ -493,9 +540,16 @@ function handleNotificationList(req, res, url, id) {
 // Endpoint callback slot: station calls back with status (signed HMAC with
 // workload identity) instead of app-only polling; verify path confirms it.
 async function fireStatusCallback(record, callbackUrl) {
-  if (!callbackUrl || !/^https:\/\//.test(callbackUrl)) return;
+  if (!callbackUrl) return;
+  let cb; try { cb = new URL(callbackUrl); } catch { return; }
+  if (cb.protocol !== 'https:') return;
+  const host = cb.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
+      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '::1' || host.startsWith('169.254.')) return;
   const payload = JSON.stringify(publicRecord(record));
-  const signature = crypto.createHmac('sha256', process.env.GMM_WORKLOAD_IDENTITY || '').update(payload).digest('hex');
+  if (!process.env.GMM_WORKLOAD_IDENTITY) return;
+  const signature = crypto.createHmac('sha256', process.env.GMM_WORKLOAD_IDENTITY).update(payload).digest('hex');
   try { await fetch(callbackUrl, { method:'POST', headers:{'Content-Type':'application/json','X-GMM-Signature':signature}, body: payload }); } catch {}
 }
 const server = http.createServer(async (req, res) => {
@@ -510,11 +564,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
     }
     if (pathname.startsWith('/v1/increase/')) {
-      // Known Increase routes first; unknown Increase POST falls through
-      // to settlement creation below instead of 404.
-      const known = ['capabilities','accounts','accounts/resolve-routing-code','internal-transfers','inbound-payments','balance'];
-      if (known.some((k) => pathname === '/v1/increase/' + k)) return await handleIncrease(req, res, pathname, url);
-      if (req.method !== 'POST') return await handleIncrease(req, res, pathname, url);
+      return await handleIncrease(req, res, pathname, url);
     }
     const notificationPaths = new Set(['/v1/notifications','/notifications','/v1/notification','/notification','/v1/webhooks','/webhooks','/v1/webhook','/webhook','/v1/notifications/webhook','/v1/receiving-notifications','/v1/notification-callback','/notification-callback']);
     if (req.method === 'POST' && notificationPaths.has(pathname)) return await handleNotificationPost(req, res);
@@ -527,7 +577,7 @@ const server = http.createServer(async (req, res) => {
       return await handleEvidence(req, res, null);
     // Settlement creation aliases: any plausible Settings transfer path.
     // Includes verify/status paths mistakenly entered as transfer path
-    // (with {transfer_id} placeholder or an id segment), root variants.
+    // (with {transfer_id} token or an id segment), root variants.
     const createPaths = new Set(['/','/v1','/settlements','/settlement','/transfers','/transfer','/payouts','/payout','/send','/payments','/payment','/v1/settlements','/v1/settlement','/v1/transfers','/v1/transfer','/v1/payouts','/v1/payout','/v1/send','/v1/payments','/v1/payment','/v1/verify','/verify','/v1/status','/status','/api/settlements','/api/transfers','/api/v1/settlements','/api/v1/transfers']);
     const aliasCreate = /^\/(v1\/|api\/(v1\/)?)?(settlements?|transfers?|payouts?|payments?|verify|status|send)(\/[^/]+)?$/.test(pathname);
     if (req.method === 'POST' && (createPaths.has(pathname) || aliasCreate)) return await handleCreate(req, res);
@@ -536,10 +586,6 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && statusMatch) {
       return await handleStatus(req, res, decodeURIComponent(statusMatch[1]));
     }
-    // Last resort: an authenticated POST with a settlement body is an
-    // owner send — accept it on any path, never 404 it. handleCreate
-    // still enforces workload identity + validation.
-    if (req.method === 'POST') return await handleCreate(req, res);
     return sendJson(res, 404, { error: 'NOT_FOUND' });
   } catch (err) {
     return sendJson(res, 500, { error: 'INTERNAL', message: 'Station error.' });

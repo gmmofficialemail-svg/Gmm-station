@@ -5,8 +5,10 @@ import { createPostgresSuperwomanRuntime } from './production-factory.js';
 /** Production entrypoint. Platform integrations are injected by deployment. */
 export async function startGmmBackend({ adapters, env = process.env, logger = (entry) => console.error(JSON.stringify(entry)) } = {}) {
   if (!adapters || typeof adapters !== 'object') throw new Error('GMM_HOST_ADAPTERS_REQUIRED');
+  // settlementAccountId is intentionally not required: null until
+  // provisioned, fail-closed at settlement time.
   const required = [
-    'pool', 'railAdapter', 'recipientVerifier', 'settlementAccountId',
+    'pool', 'railAdapter', 'recipientVerifier',
     'verifyStatusEvidence', 'resolveSourceAccount',
     'getReadiness', 'verifyMandate', 'verifySponsorApproval',
     'verifyInstitutionLink', 'limits', 'consent', 'webhookSecretProvider',

@@ -101,6 +101,7 @@ export class Ledger {
       if (r.status !== 'reserved') throw new Error('RESERVATION_NOT_SETTLEABLE');
       const source = tx.accounts.get(r.accountId), clearing = tx.accounts.get(settlementAccountId);
       if (!source || !clearing) throw new Error('SETTLEMENT_ACCOUNT_NOT_FOUND');
+      if (settlementAccountId === r.accountId) throw new Error('SETTLEMENT_ACCOUNT_MUST_DIFFER_FROM_SOURCE');
       if (source.reservedMinor < r.amountMinor || source.balanceMinor < r.amountMinor) throw new Error('RESERVATION_LEDGER_INVARIANT_BROKEN');
       const prior = tx.journals.get(journalReference);
       if (prior) throw new Error('SETTLEMENT_REFERENCE_ALREADY_USED');

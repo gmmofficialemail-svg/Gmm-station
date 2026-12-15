@@ -95,6 +95,25 @@ test('verified settlement consumes the hold and posts a balanced settlement jour
   assert.equal((await ledger.balance('rail-clearing')).postedMinor, 1250);
 });
 
+test('incomplete delivery releases the reservation, money stays in balance', async () => {
+  const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);
+  const ledger = new Ledger(store);
+  const railAdapter = { railType:'institution', providerId:'gmm-internal-rail',
+    submit: async () => ({ accepted:false, providerReference:null, state:'incomplete' }) };
+  const transfers = new TransferService({ ledger, store, railAdapter,
+    recipientVerifier:async()=>({verified:true,institutionReference:'recipient-token'}),
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'}) });
+  const created = await transfers.create({ownerId:'owner',sourceAccountId:'source',destinationToken:'token',
+    destination:{kind:'venmo',card_last4:'6403'},amountMinor:250,idempotencyKey:'incomplete-releases'});
+  const moved = await transfers.move(created.id);
+  assert.equal(moved.state, 'failed');
+  assert.equal(moved.lastErrorCode, 'DELIVERY_INCOMPLETE');
+  assert.equal(moved.destination.kind, 'venmo');
+  const bal = await ledger.balance('source');
+  assert.equal(bal.availableMinor, 1000);
+  assert.equal(bal.reservedMinor, 0);
+});
+
 test('external status evidence must bind transfer, source, recipient, amount and currency exactly', async () => {
   const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000); const ledger = new Ledger(store);
   const railAdapter = { railType:'institution', providerId:'test-bank-rail', submit:async()=>({accepted:true,providerReference:'bound-ref'}) };

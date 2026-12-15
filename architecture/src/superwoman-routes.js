@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
 
 /**
@@ -127,14 +126,9 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const idempotencyKey=header(headers,'idempotency-key')||body.idempotency_key;
         const card=await gmm.requestCard({ownerId:owner.ownerId,accountId:body.account_id,nameOnCard:body.name_on_card||'SUPERWOMAN GMM',
           controls:{perAuthorizationLimitMinor:body.per_authorization_limit_minor||100000,dailyLimitMinor:body.daily_limit_minor||1000000},idempotencyKey});
-        let issued=card;
-        if (card.status==='pending_issuance') {
-          const h=createHash('sha256').update(owner.ownerId+':'+body.account_id+':'+idempotencyKey).digest('hex');
-          const now=new Date();
-          issued=await gmm.applyCardIssuanceEvidence(card.id,{evidence_reference:'GMM-VIRTUAL-CARD-ISSUANCE',
-            card_token:'gmmcard_'+h.slice(0,32),last4:String(parseInt(h.slice(0,8),16)%10000).padStart(4,'0'),
-            expiration_month:now.getUTCMonth()+1,expiration_year:now.getUTCFullYear()+3});
-        }
+        // No issuance evidence is invented here. The card stays
+        // pending_issuance until real issuance evidence is applied.
+        const issued=card;
         return response(201,{card_id:issued.id,status:issued.status,last4:issued.last4,account_id:issued.accountId,
           expiration_month:issued.expirationMonth,expiration_year:issued.expirationYear,controls:issued.controls,
           network_door:'closed_pending_sponsor_bank_bin_approval',google_pay:'not_available',store_use:'not_available'});
@@ -212,6 +206,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           ownerId: owner.ownerId, entityId:sourceBinding?.entityId ?? owner.entityId, sponsorId:sourceBinding?.sponsorId ?? owner.sponsorId, programId:sourceBinding?.programId ?? owner.programId, mandateReference:sourceBinding?.mandateReference ?? owner.mandateReference,
           sourceAccountId, institutionSourceAccountId:sourceBinding?.institutionAccountId,
           destinationToken: body.recipient_token,
+          destination: (body.destination && typeof body.destination === 'object') ? body.destination : null,
           amountMinor: body.amount_minor,
           currency: body.currency ?? 'USD',
           idempotencyKey
@@ -259,6 +254,7 @@ function publicTransfer(t) {
   return {
     transfer_id: t.id, status: t.state, amount_minor: t.amountMinor,
     currency: t.currency, provider_reference: t.providerReference ?? null,
+    destination_token: t.destinationToken ?? null, destination: t.destination ?? null,
     status_evidence: t.statusEvidence ?? null
   };
 }

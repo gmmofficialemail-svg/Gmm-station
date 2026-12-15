@@ -5,7 +5,7 @@ const TRANSITIONS = {
   authorized: ['reserved','failed'], reserved: ['submitted','failed','ambiguous'], submitted: ['processing','settled','failed','ambiguous'],
   processing: ['settled','failed','ambiguous'], ambiguous: ['processing','settled','failed'], settled: [], failed: []
 };
-const fingerprint = x => createHash('sha256').update(JSON.stringify({ ownerId:x.ownerId, entityId:x.entityId ?? null, sponsorId:x.sponsorId ?? null, programId:x.programId ?? null, sourceAccountId:x.sourceAccountId, institutionSourceAccountId:x.institutionSourceAccountId ?? null, destinationToken:x.destinationToken, amountMinor:x.amountMinor, currency:x.currency ?? 'USD' })).digest('hex');
+const fingerprint = x => createHash('sha256').update(JSON.stringify({ ownerId:x.ownerId, entityId:x.entityId ?? null, sponsorId:x.sponsorId ?? null, programId:x.programId ?? null, sourceAccountId:x.sourceAccountId, institutionSourceAccountId:x.institutionSourceAccountId ?? null, destinationToken:x.destinationToken, destination:x.destination ?? null, amountMinor:x.amountMinor, currency:x.currency ?? 'USD' })).digest('hex');
 
 export class TransferService {
   constructor({ ledger, store, railAdapter = null, recipientVerifier, authorizationPolicy, settlementAccountId = null, verifyStatusEvidence = null, requireInstitutionSourceAccountId = false }) {
@@ -14,11 +14,11 @@ export class TransferService {
     this.verifyRecipient = recipientVerifier; this.authorize = typeof authorizationPolicy === 'function' ? authorizationPolicy : authorizationPolicy?.authorize?.bind(authorizationPolicy);
     this.settlementAccountId = settlementAccountId; this.verifyStatusEvidence = verifyStatusEvidence; this.requireInstitutionSourceAccountId = requireInstitutionSourceAccountId;
   }
-  async create({ ownerId, entityId, sponsorId, programId, mandateReference, sourceAccountId, institutionSourceAccountId, destinationToken, amountMinor, idempotencyKey, currency = 'USD' }) {
+  async create({ ownerId, entityId, sponsorId, programId, mandateReference, sourceAccountId, institutionSourceAccountId, destinationToken, destination = null, amountMinor, idempotencyKey, currency = 'USD' }) {
     if (!ownerId || !sourceAccountId || !destinationToken || !idempotencyKey) throw new Error('REQUIRED_TRANSFER_FIELDS_MISSING');
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') throw new Error('INVALID_AMOUNT_OR_CURRENCY');
     const key = createHash('sha256').update(`${ownerId}:${idempotencyKey}`).digest('hex');
-    const requestFingerprint = fingerprint({ ownerId, entityId, sponsorId, programId, sourceAccountId, institutionSourceAccountId, destinationToken, amountMinor, currency });
+    const requestFingerprint = fingerprint({ ownerId, entityId, sponsorId, programId, sourceAccountId, institutionSourceAccountId, destinationToken, destination, amountMinor, currency });
     return this.store.transact(async tx => {
       const prior = tx.idempotency.get(`transfer:${key}`);
       if (prior) {
@@ -26,7 +26,7 @@ export class TransferService {
         return structuredClone(prior);
       }
       const now = new Date().toISOString();
-      const transfer = { id: randomUUID(), ownerId, entityId:entityId ?? null, sponsorId:sponsorId ?? null, programId:programId ?? null, mandateReference:mandateReference ?? null, sourceAccountId, institutionSourceAccountId:institutionSourceAccountId ?? null, destinationToken, amountMinor, currency, state: 'created', providerName:this.railIdentity?.providerId ?? 'gmm-internal', idempotencyHash: key, requestFingerprint, providerReference: null, createdAt: now, history: [{ state: 'created', at: now }] };
+      const transfer = { id: randomUUID(), ownerId, entityId:entityId ?? null, sponsorId:sponsorId ?? null, programId:programId ?? null, mandateReference:mandateReference ?? null, sourceAccountId, institutionSourceAccountId:institutionSourceAccountId ?? null, destinationToken, destination: destination ?? null, amountMinor, currency, state: 'created', providerName:this.railIdentity?.providerId ?? 'gmm-internal', idempotencyHash: key, requestFingerprint, providerReference: null, createdAt: now, history: [{ state: 'created', at: now }] };
       tx.transfers.set(transfer.id, transfer); tx.idempotency.set(`transfer:${key}`, transfer);
       return structuredClone(transfer);
     });
@@ -56,7 +56,15 @@ export class TransferService {
       const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference:verified.institutionReference, idempotencyKey:t.idempotencyHash });
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
-        if (!result?.accepted || !result?.providerReference) { this.#transition(current,'ambiguous'); current.lastErrorCode='RAIL_ACCEPTANCE_UNCONFIRMED'; return; }
+        if (!result?.accepted || !result?.providerReference) {
+          if (result?.state === 'incomplete' || result?.state === 'failed') {
+            // Incomplete: nothing was dispatched, release the reservation
+            // so the money stays in the balance.
+            this.#transition(current,'failed'); current.lastErrorCode='DELIVERY_INCOMPLETE';
+            this.ledger.releaseInTransaction(tx, { transferId });
+          } else { this.#transition(current,'ambiguous'); current.lastErrorCode='RAIL_ACCEPTANCE_UNCONFIRMED'; }
+          return;
+        }
         current.providerReference=result.providerReference; current.providerRecipientReference=verified.institutionReference; this.#transition(current,'submitted');
       });
       return this.get(transferId);
