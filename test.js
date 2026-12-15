@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert');
+const crypto = require('node:crypto');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-station-test-'));
 const dataFile = path.join(tmpDir, 'data.json');
@@ -100,6 +101,28 @@ async function main() {
   });
   check('invalid amount -> 400', () => assert.strictEqual(badAmount.status, 400));
 
+
+  // Simulated evidence only (local test): signed callback joins external->internal
+  const evBody = { status:'delivered', reference:'SIMULATED-EVIDENCE-001', settled_at:'2026-12-14T18:00:00Z',
+    amount_minor:250000, currency:'USD', card_last4:'4242', source:'simulated-test' };
+  const raw = JSON.stringify(evBody);
+  const sig = crypto.createHmac('sha256','test-token-not-a-real-secret').update(raw).digest('hex');
+  const badSig = await fetch(`${base}/v1/settlements/${created.json.id}/evidence`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':'bad'},body:raw});
+  check('evidence bad signature -> 401', () => assert.strictEqual(badSig.status,401));
+  const mismatchRaw = JSON.stringify({...evBody, amount_minor:1});
+  const mismatch = await fetch(`${base}/v1/settlements/${created.json.id}/evidence`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':crypto.createHmac('sha256','test-token-not-a-real-secret').update(mismatchRaw).digest('hex')},body:mismatchRaw});
+  check('evidence amount mismatch -> 409, still processing', () => assert.strictEqual(mismatch.status,409));
+  const ev = await fetch(`${base}/v1/settlements/${created.json.id}/evidence`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':sig},body:raw});
+  const evJson = await ev.json();
+  check('signed simulated evidence -> delivered with reference/settled_at', () => {
+    assert.strictEqual(ev.status,200); assert.strictEqual(evJson.status,'delivered');
+    assert.strictEqual(evJson.reference,'SIMULATED-EVIDENCE-001'); assert.ok(evJson.settled_at);
+    assert.strictEqual(evJson.evidence.destination_last4,'4242'); });
+  const after = await call('GET', `/v1/settlements/${created.json.id}`, { token:'test-token-not-a-real-secret' });
+  check('status refresh shows delivered (app SETTLED)', () => assert.strictEqual(after.json.status,'delivered'));
+  const replayEv = await fetch(`${base}/v1/evidence-callback`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':crypto.createHmac('sha256','test-token-not-a-real-secret').update(JSON.stringify({settlement_id:created.json.id,...evBody})).digest('hex')},body:JSON.stringify({settlement_id:created.json.id,...evBody})});
+  check('evidence replay idempotent 200', () => assert.strictEqual(replayEv.status,200));
+
   const stored = fs.readFileSync(dataFile, 'utf8');
   check('stored file has no full card number or expiry', () => {
     assert.ok(!stored.includes(CARD), 'full card number must never be persisted');
@@ -107,7 +130,7 @@ async function main() {
     assert.ok(stored.includes('"card_last4": "4242"'));
   });
 
-  console.log(`\n${passed}/9 tests passed`);
+  console.log(`\n${passed}/14 tests passed`);
   server.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

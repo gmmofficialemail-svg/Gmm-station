@@ -122,6 +122,7 @@ function publicRecord(r) {
     source_gmm_routing_code: r.source_gmm_routing_code || null,
     recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
     message: r.message,
+    evidence: r.evidence || null,
     created_at: r.created_at,
   };
 }
@@ -174,6 +175,8 @@ async function handleCreate(req, res) {
     reference: null,
     settled_at: null,
     message: PROCESSING_MESSAGE,
+    callback_url: typeof body.callback_url === 'string' ? body.callback_url : null,
+    evidence: null,
     created_at: new Date().toISOString(),
   };
   try { const arch = await forwardToArchitecture(record); if (arch) record.architecture_payment_id = arch.payment_id; } catch (e) { record.architecture_error = String(e.message || e); }
@@ -227,6 +230,71 @@ async function handleIncrease(req, res, pathname, url) {
     body });
   return sendJson(res, upstream.status, await upstream.json().catch(() => ({ error: 'GMM_API_BAD_RESPONSE' })));
 }
+
+// Evidence + external joined (slot 20/23): signed external settlement
+// evidence callback joins the internal record. Delivered ONLY with real
+// evidence: reference + settled_at + amount/currency/destination match.
+async function forwardEvidenceToArchitecture(record) {
+  const base = process.env.GMM_API_BASE_URL;
+  if (!base || !record.architecture_payment_id) return null;
+  const token = await architectureToken();
+  const res = await fetch(base + '/v1/superwoman/inbound-payments/evidence', { method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+    body: JSON.stringify({ payment_id: record.architecture_payment_id,
+      evidence:{ evidence_reference: record.evidence.reference } }) });
+  if (!res.ok) throw new Error('GMM_ARCHITECTURE_EVIDENCE_' + res.status);
+  return res.json();
+}
+function evidenceAuthorized(req, raw) {
+  const secret = process.env.GMM_EVIDENCE_SECRET || process.env.GMM_WORKLOAD_IDENTITY;
+  const sig = String(req.headers['x-gmm-signature'] || '').replace(/^sha256=/,'');
+  if (secret && sig) {
+    const expected = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+    if (tokenMatches(sig, expected)) return true;
+  }
+  const m = /^Bearer\s+(.+)$/.exec(req.headers.authorization || '');
+  return !!(m && process.env.GMM_WORKLOAD_IDENTITY && tokenMatches(m[1].trim(), process.env.GMM_WORKLOAD_IDENTITY));
+}
+async function handleEvidence(req, res, idFromPath) {
+  const raw = await readBody(req);
+  if (!evidenceAuthorized(req, raw)) return sendJson(res, 401, { error: 'UNAUTHORIZED' });
+  let body; try { body = JSON.parse(raw); } catch { return sendJson(res, 400, { error:'INVALID_JSON' }); }
+  const ev = body.evidence && typeof body.evidence === 'object' ? { ...body, ...body.evidence } : body;
+  const id = idFromPath || ev.settlement_id || ev.transfer_id || ev.id || ev.idempotency_key;
+  const record = records.find((r) => r.id === id || r.idempotency_key === id);
+  if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  const reference = String(ev.reference || ev.evidence_reference || ev.settlement_reference || '').trim();
+  const settledAtRaw = ev.settled_at || ev.settledAt;
+  const settledAt = settledAtRaw && !Number.isNaN(Date.parse(settledAtRaw)) ? new Date(settledAtRaw).toISOString() : null;
+  const status = String(ev.status || ev.state || 'delivered').toLowerCase();
+  if (!['delivered','settled','complete','completed','paid','succeeded','success'].includes(status))
+    return sendJson(res, 400, { error:'EVIDENCE_STATUS_NOT_DELIVERED' });
+  if (!reference || reference.length > 256 || !settledAt)
+    return sendJson(res, 400, { error:'EVIDENCE_REFERENCE_AND_SETTLED_AT_REQUIRED' });
+  if (ev.amount_minor !== undefined && ev.amount_minor !== record.amount_minor)
+    return sendJson(res, 409, { error:'EVIDENCE_AMOUNT_MISMATCH' });
+  if (ev.amount_minor === undefined) return sendJson(res, 400, { error:'EVIDENCE_AMOUNT_REQUIRED' });
+  if ((ev.currency || 'USD') !== record.currency) return sendJson(res, 409, { error:'EVIDENCE_CURRENCY_MISMATCH' });
+  const dest = ev.destination && typeof ev.destination === 'object' ? maskDestination(ev.destination) : null;
+  const last4 = ev.card_last4 || ev.destination_last4 || dest?.card_last4 || dest?.bank_last4;
+  const recordLast4 = record.destination?.card_last4 || record.destination?.bank_last4;
+  if (recordLast4 && last4 !== recordLast4) return sendJson(res, 409, { error:'EVIDENCE_DESTINATION_MISMATCH' });
+  if (record.status === 'delivered') {
+    if (record.reference === reference && record.settled_at === settledAt) return sendJson(res, 200, publicRecord(record));
+    return sendJson(res, 409, { error:'EVIDENCE_CONFLICT' });
+  }
+  record.status = 'delivered'; record.reference = reference; record.settled_at = settledAt;
+  record.evidence = { reference, settled_at: settledAt, amount_minor: record.amount_minor,
+    currency: record.currency, destination_last4: recordLast4 || null,
+    source: typeof ev.source === 'string' ? ev.source : 'external-callback',
+    received_at: new Date().toISOString() };
+  record.message = 'Delivered. Settlement evidence received and joined to your GMM record.';
+  try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
+  catch (e) { record.architecture_evidence_error = String(e.message || e); }
+  saveRecords(records);
+  fireStatusCallback(record, record.callback_url);
+  return sendJson(res, 200, publicRecord(record));
+}
 // Endpoint callback slot: station calls back with status (signed HMAC with
 // workload identity) instead of app-only polling; verify path confirms it.
 async function fireStatusCallback(record, callbackUrl) {
@@ -253,6 +321,10 @@ const server = http.createServer(async (req, res) => {
       if (known.some((k) => pathname === '/v1/increase/' + k)) return await handleIncrease(req, res, pathname, url);
       if (req.method !== 'POST') return await handleIncrease(req, res, pathname, url);
     }
+    const evidenceMatch = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/(?:evidence|callback|settlement-evidence)$/.exec(rawPath);
+    if (req.method === 'POST' && evidenceMatch) return await handleEvidence(req, res, decodeURIComponent(evidenceMatch[1]));
+    if (req.method === 'POST' && ['/v1/evidence','/evidence','/v1/evidence-callback','/evidence-callback','/v1/callback','/callback','/v1/settlement-evidence'].includes(pathname))
+      return await handleEvidence(req, res, null);
     // Settlement creation aliases: any plausible Settings transfer path.
     // Includes verify/status paths mistakenly entered as transfer path
     // (with {transfer_id} placeholder or an id segment), root variants.
