@@ -110,7 +110,7 @@ export class TransferService {
       return structuredClone(current);
     });
   }
-  async get(transferId) { return this.store.transfers.has(transferId) ? structuredClone(this.store.transfers.get(transferId)) : (()=>{throw new Error('TRANSFER_NOT_FOUND')})(); }
+  async get(transferId) { return this.store.transact(async tx => { const t = tx.transfers.get(transferId); if (!t) throw new Error('TRANSFER_NOT_FOUND'); return structuredClone(t); }); }
   #assertEvidenceBinding(status, transfer) {
     const expectedSource = this.railIdentity?.providerId;
     const expectedSourceAccount = transfer.institutionSourceAccountId ?? transfer.sourceAccountId;

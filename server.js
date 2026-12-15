@@ -55,7 +55,7 @@ async function forwardToSuperwomanDelivery(record, body = {}) {
   const delivered = await fetch(base + '/api/source/v1/superwoman/payouts/deliver', { method:'POST',
     headers:auth, body: JSON.stringify({ transfer_id: createdJson.transfer_id }) });
   const deliveredJson = await delivered.json().catch(() => ({}));
-  if (!delivered.ok) throw new Error('GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' + (deliveredJson.error || 'UNKNOWN'));
+  if (!delivered.ok) return { transfer_id: createdJson.transfer_id, status: null, provider_reference: null, error: 'GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' + (deliveredJson.error || 'UNKNOWN') };
   return { transfer_id: createdJson.transfer_id, status: deliveredJson.status,
     provider_reference: deliveredJson.provider_reference || null };
 }
@@ -216,7 +216,7 @@ async function handleCreate(req, res) {
     evidence: null,
     created_at: new Date().toISOString(),
   };
-  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered by Superwoman. Evidence joined, internal-external joined.'; } } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
+  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.error) record.superwoman_delivery_error = arch.error; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered by Superwoman. Evidence joined, internal-external joined.'; } } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
   records.push(record);
   saveRecords(records);
   fireStatusCallback(record, body.callback_url);
