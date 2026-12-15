@@ -1,5 +1,6 @@
 export { MemoryLedgerStore, Ledger } from './ledger.js';
 export { ClosedLoopLedger, OMNIBUS_CASH_ACCOUNT_ID, ACCOUNT_PURPOSES } from './closed-loop-ledger.js';
+export { OmnibusOutsideDoor, SUSPENSE_ACCOUNT_ID } from './omnibus-outside-door.js';
 export { validateRailProvisioning, InstitutionRailAdapter } from './rail-adapter.js';
 export { TransferService } from './transfers.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
