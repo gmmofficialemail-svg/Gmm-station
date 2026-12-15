@@ -143,7 +143,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       providerId: 'gmm-internal-rail',
       submit: async (instruction = {}) => {
         if (!sponsor) throw notProvisioned('rail submit');
-        return Object.freeze({ providerReference: 'gmm-rail-' + (instruction.transferId || instruction.idempotencyKey || 'pending'),
+        return Object.freeze({ accepted: true, providerReference: 'gmm-rail-' + (instruction.transferId || instruction.idempotencyKey || 'pending'),
           state: 'processing', source: 'gmm-internal-rail' });
       },
       status: async (providerReference, expected = {}) => { if (!sponsor) throw notProvisioned('rail status'); return Object.freeze({
