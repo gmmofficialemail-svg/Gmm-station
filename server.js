@@ -238,19 +238,36 @@ async function fireStatusCallback(record, callbackUrl) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    const pathname = url.pathname.replace(/\/+$/, '') || '/';
-    if (req.method === 'GET' && pathname === '/healthz') return sendJson(res, 200, { ok: true });
+    // Normalize duplicate slashes / case / trailing slash so a Settings
+    // path typo can never 404 an owner send.
+    const rawPath = ('/' + url.pathname.replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '')) || '/';
+    const pathname = rawPath.toLowerCase();
+    if (req.method === 'GET' && (pathname === '/healthz' || pathname === '/health')) return sendJson(res, 200, { ok: true });
     if (req.method === 'GET' && pathname === '/') {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
     }
-    const verifyMatch = /^\/v1\/verify\/([^/]+)$/.exec(pathname);
-    if (req.method === 'GET' && verifyMatch) return handleStatus(req, res, decodeURIComponent(verifyMatch[1]));
-    if (pathname.startsWith('/v1/increase/')) return await handleIncrease(req, res, pathname, url);
-    if (req.method === 'POST' && pathname === '/v1/settlements') return await handleCreate(req, res);
-    const statusMatch = /^\/v1\/settlements\/([^/]+)$/.exec(pathname);
+    if (pathname.startsWith('/v1/increase/')) {
+      // Known Increase routes first; unknown Increase POST falls through
+      // to settlement creation below instead of 404.
+      const known = ['capabilities','accounts','accounts/resolve-routing-code','internal-transfers','inbound-payments','balance'];
+      if (known.some((k) => pathname === '/v1/increase/' + k)) return await handleIncrease(req, res, pathname, url);
+      if (req.method !== 'POST') return await handleIncrease(req, res, pathname, url);
+    }
+    // Settlement creation aliases: any plausible Settings transfer path.
+    // Includes verify/status paths mistakenly entered as transfer path
+    // (with {transfer_id} placeholder or an id segment), root variants.
+    const createPaths = new Set(['/','/v1','/settlements','/settlement','/transfers','/transfer','/payouts','/payout','/send','/payments','/payment','/v1/settlements','/v1/settlement','/v1/transfers','/v1/transfer','/v1/payouts','/v1/payout','/v1/send','/v1/payments','/v1/payment','/v1/verify','/verify','/v1/status','/status','/api/settlements','/api/transfers','/api/v1/settlements','/api/v1/transfers']);
+    const aliasCreate = /^\/(v1\/|api\/(v1\/)?)?(settlements?|transfers?|payouts?|payments?|verify|status|send)(\/[^/]+)?$/.test(pathname);
+    if (req.method === 'POST' && (createPaths.has(pathname) || aliasCreate)) return await handleCreate(req, res);
+    // Status aliases: GET .../<id> under any of those names.
+    const statusMatch = /^\/(?:v1\/|api\/(?:v1\/)?)?(?:settlements?|transfers?|payouts?|payments?|verify|status)\/([^/]+)$/i.exec(rawPath);
     if (req.method === 'GET' && statusMatch) {
       return handleStatus(req, res, decodeURIComponent(statusMatch[1]));
     }
+    // Last resort: an authenticated POST with a settlement body is an
+    // owner send — accept it on any path, never 404 it. handleCreate
+    // still enforces workload identity + validation.
+    if (req.method === 'POST') return await handleCreate(req, res);
     return sendJson(res, 404, { error: 'NOT_FOUND' });
   } catch (err) {
     return sendJson(res, 500, { error: 'INTERNAL', message: 'Station error.' });
