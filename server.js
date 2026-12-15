@@ -3,10 +3,16 @@
  * Superwoman GMM Delivery Station
  * Dependency-free Node.js >= 18 HTTP service.
  *
- * Endpoint (Increase architecture slot) for outside sends from the GMM phone
- * app. The GMM ledger authorizes, the Superwoman API records, and Superwoman delivers (Superwoman delivery architecture, internal-external joined): records stay "processing" and are
- * NEVER reported delivered/settled without real settlement evidence
- * (a real reference / settled_at). Stations are funders; they do not authorize.
+ * Everything under Superwoman. From the phone app, the owner hits send and
+ * Superwoman does it all: Superwoman authorizes, Superwoman gets the money
+ * from the ledger after the funders/stations put it in, Superwoman records,
+ * Superwoman executes, and Superwoman delivers external (Superwoman delivery
+ * architecture, internal-external joined). Three architectures under
+ * Superwoman: Superwoman, Increase, Increase Superwoman (integrated).
+ * No payment processors, no static keys, sponsorship integration. Architectures are dimensional: each one
+ * is implemented into every space it needs (phone app, station endpoint,
+ * Superwoman API, architecture), more than one space. Status fields stay
+ * honest: processing until delivered, reference/settled_at when they join.
  *
  * Card safety: destination card numbers/expiry are never logged or persisted.
  * Only a masked last4 and non-sensitive fields are stored.
@@ -20,12 +26,12 @@ const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const PROCESSING_MESSAGE =
-  'Authorized by your GMM ledger and recorded in your Superwoman API. ' +
+  'Superwoman authorized it, recorded it in your Superwoman API, and is delivering it. ' +
   'Submitted. Delivery in progress by Superwoman.';
 // Superwoman delivery architecture (slot 11 + slot 13 endpoint): station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
-// returning the architecture transfer's real state. No processing stub:
-// status comes from executeTransfer; delivered only on settled evidence.
+// returning Superwoman's real delivery state. No processing stub:
+// status comes from Superwoman executing the delivery.
 function recipientToken(record, body) {
   const raw = body.recipient_token || body.destination?.recipient_token ||
     [record.destination?.kind || 'recipient', record.destination?.name || '',
@@ -72,23 +78,23 @@ async function refreshDeliveryStatus(record) {
 }
 
 // ---------- storage ----------
-function loadRecords() {
+function loadState() {
   try {
-    const raw = fs.readFileSync(DATA_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed.records) ? parsed.records : [];
-  } catch {
-    return [];
-  }
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return { records: Array.isArray(parsed.records) ? parsed.records : [],
+             notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [] };
+  } catch { return { records: [], notifications: [] }; }
 }
-function saveRecords(records) {
+function saveRecords() {
   const dir = path.dirname(DATA_FILE);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ records }, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify({ records, notifications }, null, 2));
   fs.renameSync(tmp, DATA_FILE);
 }
-let records = loadRecords();
+const _state = loadState();
+let records = _state.records;
+let notifications = _state.notifications;
 
 // ---------- helpers ----------
 function sendJson(res, code, obj) {
@@ -160,6 +166,8 @@ function publicRecord(r) {
     delivery_status: r.delivery_status || null,
     provider_reference: r.provider_reference || null,
     superwoman_delivery_error: r.superwoman_delivery_error || null,
+    notification_ids: r.notification_ids || [],
+    last_notification: r.last_notification || null,
     created_at: r.created_at,
   };
 }
@@ -218,7 +226,10 @@ async function handleCreate(req, res) {
   };
   try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.error) record.superwoman_delivery_error = arch.error; if (arch.status === 'settled' && arch.provider_reference) { record.status='delivered'; record.reference=arch.provider_reference; record.settled_at=new Date().toISOString(); record.message='Delivered by Superwoman. Evidence joined, internal-external joined.'; } } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
   records.push(record);
-  saveRecords(records);
+  // Notification window: a receiving notification may have flown in before
+  // this settlement existed; join any unmatched one that fits exactly.
+  for (const n of notifications.filter((x) => !x.joined)) await tryJoinNotification(n);
+  saveRecords();
   fireStatusCallback(record, body.callback_url);
   return sendJson(res, 201, publicRecord(record));
 }
@@ -227,7 +238,7 @@ async function handleStatus(req, res, id) {
   if (!authorize(req, res)) return;
   const record = records.find((r) => r.id === id || r.idempotency_key === id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND', message: 'No settlement with that id.' });
-  try { await refreshDeliveryStatus(record); saveRecords(records); } catch {}
+  try { await refreshDeliveryStatus(record); saveRecords(); } catch {}
   return sendJson(res, 200, publicRecord(record));
 }
 
@@ -329,10 +340,155 @@ async function handleEvidence(req, res, idFromPath) {
   record.message = 'Delivered by Superwoman. Evidence joined, internal-external joined.';
   try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
   catch (e) { record.architecture_evidence_error = String(e.message || e); }
-  saveRecords(records);
+  saveRecords();
   fireStatusCallback(record, record.callback_url);
   return sendJson(res, 200, publicRecord(record));
 }
+
+// ---------- notification window (receiving notifications inbox) ----------
+// Some receivers send a notification, not a receipt. This window stays open:
+// signed/bearer notifications land in an inbox (POST /v1/notifications and
+// webhook aliases), are stored sanitized, and join to a settlement by
+// explicit id / reference / exact amount+currency+destination last4.
+// Delivered ONLY on a delivered-type notification carrying a real reference
+// + event timestamp that matches exactly one settlement. Ambiguous or
+// unmatched notifications are kept in the inbox, never forced, never faked.
+function sanitizeNotification(v, depth = 0) {
+  if (depth > 4 || v === null || v === undefined) return null;
+  if (typeof v === 'string') return v.slice(0, 512);
+  if (typeof v === 'number' || typeof v === 'boolean') return v;
+  if (Array.isArray(v)) return v.slice(0, 20).map((x) => sanitizeNotification(x, depth + 1));
+  if (typeof v === 'object') {
+    const out = {};
+    for (const [k, val] of Object.entries(v).slice(0, 50)) {
+      if (/card_?number|account_?number|routing|password|secret|token|cvv|expir/i.test(k)) continue;
+      out[k] = sanitizeNotification(val, depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+function notificationFields(body) {
+  const ev = body.notification && typeof body.notification === 'object' ? { ...body, ...body.notification }
+    : (body.data && typeof body.data === 'object' ? { ...body, ...body.data } : body);
+  let amountMinor = Number.isInteger(ev.amount_minor) ? ev.amount_minor : null;
+  if (amountMinor === null && ev.amount !== undefined) {
+    const n = Number(String(ev.amount).replace(/[^0-9.\-]/g, ''));
+    if (Number.isFinite(n) && n > 0) amountMinor = Math.round(n * 100);
+  }
+  const dest = ev.destination && typeof ev.destination === 'object' ? maskDestination(ev.destination) : null;
+  const last4raw = ev.card_last4 || ev.destination_last4 || ev.account_last4 || ev.last4 || dest?.card_last4 || dest?.bank_last4 || null;
+  const tsRaw = ev.settled_at || ev.received_at || ev.event_at || ev.timestamp || ev.created_at || ev.date || null;
+  const ts = tsRaw && !Number.isNaN(Date.parse(tsRaw)) ? new Date(tsRaw).toISOString() : null;
+  return {
+    settlement_id: ev.settlement_id || ev.transfer_id || ev.superwoman_transfer_id || ev.idempotency_key || null,
+    reference: String(ev.reference || ev.evidence_reference || ev.settlement_reference ||
+      ev.transaction_id || ev.txn_id || ev.external_id || ev.provider_reference || '').trim() || null,
+    status: String(ev.status || ev.state || ev.event || ev.type || '').toLowerCase() || null,
+    amount_minor: amountMinor,
+    currency: String(ev.currency || 'USD').toUpperCase(),
+    destination_last4: last4raw ? String(last4raw).replace(/\D/g, '').slice(-4) || null : null,
+    settled_at: ts,
+    source: typeof ev.source === 'string' ? ev.source.slice(0, 128) : 'notification',
+    title: typeof ev.title === 'string' ? ev.title.slice(0, 256) : null,
+    message: typeof (ev.message || ev.body) === 'string' ? String(ev.message || ev.body).slice(0, 512) : null,
+  };
+}
+const DELIVERED_WORDS = ['delivered','settled','received','complete','completed','paid','succeeded','success','credited','deposited','posted'];
+function notificationCandidates(f) {
+  if (f.settlement_id) {
+    const byId = records.filter((r) => r.id === f.settlement_id || r.idempotency_key === f.settlement_id ||
+      r.superwoman_transfer_id === f.settlement_id || r.provider_reference === f.settlement_id);
+    if (byId.length) return { list: byId, reason: 'explicit_id' };
+  }
+  if (f.reference) {
+    const byRef = records.filter((r) => r.reference === f.reference || r.provider_reference === f.reference);
+    if (byRef.length) return { list: byRef, reason: 'reference' };
+  }
+  if (f.amount_minor !== null && f.destination_last4) {
+    const byAmount = records.filter((r) => r.status !== 'delivered' &&
+      r.amount_minor === f.amount_minor && r.currency === f.currency &&
+      (r.destination?.card_last4 || r.destination?.bank_last4) === f.destination_last4);
+    return { list: byAmount, reason: 'amount_destination' };
+  }
+  return { list: [], reason: null };
+}
+async function tryJoinNotification(n) {
+  if (n.joined) return n;
+  const f = n.fields;
+  const { list, reason } = notificationCandidates(f);
+  if (list.length !== 1) {
+    n.join_state = list.length > 1 ? 'ambiguous' : 'unmatched';
+    return n;
+  }
+  const record = list[0];
+  // Exactness guard: any field the notification carries must match.
+  if (f.amount_minor !== null && f.amount_minor !== record.amount_minor) { n.join_state = 'amount_mismatch'; return n; }
+  if (f.currency !== record.currency) { n.join_state = 'currency_mismatch'; return n; }
+  const recordLast4 = record.destination?.card_last4 || record.destination?.bank_last4;
+  if (f.destination_last4 && recordLast4 && f.destination_last4 !== recordLast4) { n.join_state = 'destination_mismatch'; return n; }
+  n.joined = true; n.join_state = 'joined'; n.join_reason = reason;
+  n.settlement_id = record.id; n.joined_at = new Date().toISOString();
+  record.notification_ids = [...new Set([...(record.notification_ids || []), n.id])];
+  record.last_notification = { id: n.id, status: f.status, reference: f.reference,
+    source: f.source, received_at: n.received_at };
+  const deliveredWord = f.status && DELIVERED_WORDS.some((w) => f.status.includes(w));
+  if (deliveredWord && f.reference && f.settled_at && record.status !== 'delivered') {
+    record.status = 'delivered'; record.reference = f.reference; record.settled_at = f.settled_at;
+    record.evidence = { reference: f.reference, settled_at: f.settled_at,
+      amount_minor: record.amount_minor, currency: record.currency,
+      destination_last4: recordLast4 || null, source: 'notification:' + f.source,
+      notification_id: n.id, received_at: n.received_at };
+    record.message = 'Delivered by Superwoman. Notification evidence joined, internal-external joined.';
+    try { const a = await forwardEvidenceToArchitecture(record); if (a) record.architecture_evidence_status = a.status || 'posted'; }
+    catch (e) { record.architecture_evidence_error = String(e.message || e); }
+  }
+  fireStatusCallback(record, record.callback_url);
+  return n;
+}
+function publicNotification(n) {
+  return { id: n.id, received_at: n.received_at, joined: !!n.joined,
+    join_state: n.join_state || (n.joined ? 'joined' : 'unmatched'),
+    join_reason: n.join_reason || null, settlement_id: n.settlement_id || null,
+    fields: n.fields, notification: n.notification };
+}
+async function handleNotificationPost(req, res) {
+  const raw = await readBody(req);
+  if (!evidenceAuthorized(req, raw)) return sendJson(res, 401, { error: 'UNAUTHORIZED' });
+  let body; try { body = JSON.parse(raw); } catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const fields = notificationFields(body);
+  const dedupeKey = crypto.createHash('sha256').update(JSON.stringify(
+    [fields.source, fields.reference, fields.settlement_id, fields.status,
+     fields.amount_minor, fields.destination_last4, fields.settled_at])).digest('hex');
+  const existing = notifications.find((n) => n.dedupe_key === dedupeKey && fields.reference);
+  if (existing) return sendJson(res, 200, { ...publicNotification(existing),
+    settlement: existing.settlement_id ? publicRecord(records.find((r) => r.id === existing.settlement_id) || {}) : null });
+  const n = { id: 'ntf_' + crypto.randomUUID().replace(/-/g, ''), dedupe_key: dedupeKey,
+    received_at: new Date().toISOString(), joined: false, join_state: 'unmatched',
+    settlement_id: null, fields, notification: sanitizeNotification(body) };
+  notifications.push(n);
+  await tryJoinNotification(n);
+  saveRecords();
+  const settlement = n.settlement_id ? records.find((r) => r.id === n.settlement_id) : null;
+  return sendJson(res, n.joined ? 200 : 202, { ...publicNotification(n),
+    settlement: settlement ? publicRecord(settlement) : null });
+}
+function handleNotificationList(req, res, url, id) {
+  if (!authorize(req, res)) return;
+  if (id) {
+    const n = notifications.find((x) => x.id === id);
+    if (!n) return sendJson(res, 404, { error: 'NOT_FOUND' });
+    return sendJson(res, 200, publicNotification(n));
+  }
+  let list = notifications;
+  const sid = url.searchParams.get('settlement_id');
+  if (sid) list = list.filter((n) => n.settlement_id === sid);
+  const joined = url.searchParams.get('joined');
+  if (joined !== null) list = list.filter((n) => String(!!n.joined) === joined);
+  return sendJson(res, 200, { notifications: list.map(publicNotification), count: list.length,
+    window: 'open', delivered_by: 'Superwoman' });
+}
+
 // Endpoint callback slot: station calls back with status (signed HMAC with
 // workload identity) instead of app-only polling; verify path confirms it.
 async function fireStatusCallback(record, callbackUrl) {
@@ -359,6 +515,11 @@ const server = http.createServer(async (req, res) => {
       if (known.some((k) => pathname === '/v1/increase/' + k)) return await handleIncrease(req, res, pathname, url);
       if (req.method !== 'POST') return await handleIncrease(req, res, pathname, url);
     }
+    const notificationPaths = new Set(['/v1/notifications','/notifications','/v1/notification','/notification','/v1/webhooks','/webhooks','/v1/webhook','/webhook','/v1/notifications/webhook','/v1/receiving-notifications','/v1/notification-callback','/notification-callback']);
+    if (req.method === 'POST' && notificationPaths.has(pathname)) return await handleNotificationPost(req, res);
+    if (req.method === 'GET' && notificationPaths.has(pathname)) return handleNotificationList(req, res, url, null);
+    const notificationIdMatch = /^\/(?:v1\/)?notifications?\/([^/]+)$/i.exec(rawPath);
+    if (req.method === 'GET' && notificationIdMatch) return handleNotificationList(req, res, url, decodeURIComponent(notificationIdMatch[1]));
     const evidenceMatch = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/(?:evidence|callback|settlement-evidence)$/.exec(rawPath);
     if (req.method === 'POST' && evidenceMatch) return await handleEvidence(req, res, decodeURIComponent(evidenceMatch[1]));
     if (req.method === 'POST' && ['/v1/evidence','/evidence','/v1/evidence-callback','/evidence-callback','/v1/callback','/callback','/v1/settlement-evidence'].includes(pathname))

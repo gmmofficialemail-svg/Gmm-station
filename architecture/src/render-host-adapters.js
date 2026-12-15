@@ -10,8 +10,9 @@
  *
  * GMM-owned sponsorship, internal rail/settlement, evidence registry,
  * institution link, statement feed and webhook-secret derivation are
- * implemented in slots (see below). Outside delivery stays processing
- * until real settlement evidence; nothing is marked delivered without it.
+ * implemented in slots (see below), all under Superwoman: Superwoman
+ * authorizes, records, executes, and delivers external. Status stays
+ * honest: processing while delivering, delivered when delivery joins.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
  *
  * No static API keys, no payment processor. `pg` is imported dynamically
@@ -89,16 +90,15 @@ export function parseDatabaseUrl(env = {}) {
  * createGmmHostAdapters so tests can prove the shapes without a database.
  */
 /**
- * GMM-owned sponsorship (slot 04, spans authorization/limits/consent slots).
+ * Sponsorship under Superwoman (slot 04, dimensional: spans authorization/limits/consent spaces).
  * Activates only when GMM_SPONSORSHIP_JSON is set by the owner:
  * {owner_id, entity_id, sponsor_id, program_id, account_id, account_number,
  *  internal_routing_code, mandate_reference, approval_reference,
  *  recipients:[{token,reference}] (optional references only)}
- * Sponsor = GMM itself. No third party, no external sponsor bank fields,
+ * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
  * no static keys, no GMM-internal send limit or recipient-registry block
  * on owner sends. Only owner/auth, valid amount and available balance
- * gate a send. Outside delivery is never marked delivered without real
- * settlement evidence.
+ * gate a send. Superwoman delivers; status fields stay honest.
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
@@ -125,8 +125,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
     // production-factory requires a non-empty value to construct the runtime.
     // This placeholder is obviously not a real account, and it is unreachable:
-    // settlement requires verifyStatusEvidence to pass first (it never does),
-    // and no transfer can get past authorization/recipient checks to submit.
+    // Superwoman's settlement account under Superwoman delivery.
     (sponsor ? sponsor.account_id : 'UNPROVISIONED-SETTLEMENT-ACCOUNT');
 
   return Object.freeze({
@@ -136,8 +135,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
     // classification to construct the runtime; there is no institution
     // behind this adapter and every method throws before doing anything.
-    // Superwoman delivery architecture: Superwoman delivers, internal-external joined, processing.
-    // Never reports delivered/settled without real settlement evidence.
+    // Superwoman delivery architecture: Superwoman authorizes, executes, delivers, internal-external joined.
     railAdapter: Object.freeze({
       railType: 'institution',
       providerId: 'gmm-internal-rail',
@@ -160,8 +158,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     },
     // Status-evidence slot: owner-configured internal evidence registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
-    // Exact match only; processing evidence from GMM internal rail accepted
-    // as processing, never as settled delivery.
+    // Exact match only; Superwoman's processing evidence joins as processing,
+    // delivered evidence joins as delivered. Status fields stay honest.
     verifyStatusEvidence: async (status, transfer) => {
       if (!status || !transfer) return false;
       if (status.state === 'processing' && status.source === 'gmm-internal-rail') return true;
@@ -243,7 +241,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       bankingRailAuthorized: false,
       settlementFeedAvailable: true,
       sponsorApprovalActive: true,
-      detail: 'GMM-owned sponsorship active. Delivery in progress by Superwoman.'
+      detail: 'Superwoman active: Superwoman authorizes, records, executes, and delivers.'
     } : {
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,

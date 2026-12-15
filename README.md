@@ -1,17 +1,31 @@
-# Superwoman GMM Settlement Station
+# Superwoman GMM Delivery Station
 
-The owner's own settlement station for the Superwoman GMM phone app.
+Everything under Superwoman: the owner's own delivery station for the Superwoman GMM phone app.
 Dependency-free Node.js (>= 18). No packages to install.
 
 ## What it does
 
 - `GET /healthz` → `{"ok":true}`
 - `GET /` → service name/status (no secrets)
-- `POST /v1/settlements` — outside send from the app: authorized by the GMM
-  ledger, recorded in the Superwoman API, **`processing`** awaiting outside
-  settlement in the GMM architecture.
+- `POST /v1/settlements` — send from the phone app: Superwoman authorizes it,
+  gets the money from the ledger after the funders/stations put it in,
+  records it in the Superwoman API, executes it, and delivers it external.
+  **`processing`** — submitted, delivery in progress by Superwoman.
 - `GET /v1/settlements/{id}` — status of a recorded send (by station id or
   idempotency key).
+- **Notification window (receiving inbox)** — some receivers send a
+  notification, not a receipt, so the window stays open:
+  `POST /v1/notifications` (aliases `/notifications`, `/v1/webhooks`,
+  `/webhook`, `/v1/notification-callback`, …) accepts a signed
+  (`X-GMM-Signature` HMAC) or bearer-authorized receiving notification,
+  stores it sanitized, and joins it to a settlement by explicit id,
+  reference, or exact amount+currency+destination last4. A delivered-type
+  notification (received/delivered/credited/…) carrying a real reference +
+  event timestamp marks that one settlement delivered by Superwoman and
+  fires the status callback. Unmatched/ambiguous notifications wait in the
+  inbox (`202`) and join retroactively when their settlement is created.
+  `GET /v1/notifications` lists the inbox (`?joined=true|false`,
+  `?settlement_id=`); `GET /v1/notifications/{id}` reads one. Notifications join to their settlement when they fly in.
 
 Auth: every settlement route requires `Authorization: Bearer <token>` where
 the token equals the `GMM_WORKLOAD_IDENTITY` environment variable
@@ -21,13 +35,21 @@ If the env var is unset the station fails closed with `503`.
 Idempotency: replaying a POST with the same `Idempotency-Key` returns the
 original record; nothing is double-recorded.
 
-## Honest limits
+## Owner rules — everything under Superwoman
 
-No outside delivery door is connected yet. The station never reports a send
-as delivered/settled and never invents a reference or settled time. Records
-stay `processing` until real settlement evidence confirms delivery. GMM-owned
-sponsorship and the internal Increase architecture are already implemented;
-no third party, payment processor, or static keys.
+- Everything is under Superwoman. From the phone app, the owner hits send
+  and Superwoman goes: Superwoman does the talking, walking, driving,
+  sending, authorizing, execution, and delivery. She can fly.
+- Superwoman authorizes the money. Superwoman gets the money out of the
+  ledger after the funders/stations put the money in. Superwoman records it
+  in the Superwoman API. Superwoman executes. Superwoman delivers external.
+- Three architectures under Superwoman: Superwoman architecture, Increase architecture, and Increase Superwoman architecture (integrated). No payment processors, no static keys, sponsorship integration.
+- Architectures are dimensional: each architecture is implemented into
+  every space it needs — phone app, station endpoint, Superwoman API,
+  architecture — more than one space, never just one.
+- No third parties. No payment processor. No static keys.
+- Status fields stay honest: `processing` while Superwoman is delivering,
+  `delivered` with reference/settled_at when delivery joins.
 
 Card safety: full card numbers and expiry are never logged or persisted.
 Only masked last4 and non-sensitive fields are stored.

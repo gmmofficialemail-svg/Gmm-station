@@ -123,6 +123,54 @@ async function main() {
   const replayEv = await fetch(`${base}/v1/evidence-callback`,{method:'POST',headers:{'Content-Type':'application/json','X-GMM-Signature':crypto.createHmac('sha256','test-token-not-a-real-secret').update(JSON.stringify({settlement_id:created.json.id,...evBody})).digest('hex')},body:JSON.stringify({settlement_id:created.json.id,...evBody})});
   check('evidence replay idempotent 200', () => assert.strictEqual(replayEv.status,200));
 
+
+  // Notification window: receiving notifications inbox
+  const tok='test-token-not-a-real-secret';
+  const notifUnauth = await call('POST','/v1/notifications',{body:{status:'received',reference:'N-X'}});
+  check('notification without auth -> 401', () => assert.strictEqual(notifUnauth.status,401));
+  const mk = async (key, amount) => (await call('POST','/v1/settlements',{token:tok,key,body:{...payload,idempotency_key:key,amount_minor:amount}})).json;
+  const s2 = await mk('test-key-notif-0002', 10000);
+  const unmatched = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'received',reference:'NTF-WRONG-AMOUNT',amount_minor:999,currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:30:00Z'}});
+  check('notification wrong amount -> 202 unmatched inbox, not delivered', () => {
+    assert.strictEqual(unmatched.status,202); assert.strictEqual(unmatched.json.joined,false);
+    assert.strictEqual(unmatched.json.settlement,null); });
+  const joined = await call('POST','/v1/webhooks',{token:tok,body:{source:'venmo',status:'received',reference:'NTF-RECEIVED-100',amount:'100.00',currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:31:00Z',title:'You received $100'}});
+  check('notification amount+destination joins -> delivered by Superwoman', () => {
+    assert.strictEqual(joined.status,200); assert.strictEqual(joined.json.joined,true);
+    assert.strictEqual(joined.json.join_reason,'amount_destination');
+    assert.strictEqual(joined.json.settlement.id,s2.id);
+    assert.strictEqual(joined.json.settlement.status,'delivered');
+    assert.strictEqual(joined.json.settlement.reference,'NTF-RECEIVED-100');
+    assert.ok(joined.json.settlement.settled_at);
+    assert.strictEqual(joined.json.settlement.evidence.source,'notification:venmo'); });
+  const joinedReplay = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'received',reference:'NTF-RECEIVED-100',amount:'100.00',currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:31:00Z'}});
+  check('notification replay idempotent same id', () => assert.strictEqual(joinedReplay.json.id,joined.json.id));
+  const inbox = await call('GET','/v1/notifications?joined=true',{token:tok});
+  check('GET inbox lists joined notifications', () => {
+    assert.strictEqual(inbox.status,200); assert.strictEqual(inbox.json.window,'open');
+    assert.ok(inbox.json.notifications.some((n)=>n.id===joined.json.id)); });
+  const inboxUnauth = await call('GET','/v1/notifications',{});
+  check('GET inbox without auth -> 401', () => assert.strictEqual(inboxUnauth.status,401));
+  // Notification flies in BEFORE its settlement exists, joins retroactively
+  const early = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'received',reference:'NTF-EARLY-300',amount_minor:30000,currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:32:00Z'}});
+  check('early notification waits unmatched in window', () => assert.strictEqual(early.status,202));
+  const s3 = await mk('test-key-notif-0003', 30000);
+  check('settlement creation joins waiting notification -> delivered', () => {
+    assert.strictEqual(s3.status,'delivered'); assert.strictEqual(s3.reference,'NTF-EARLY-300'); });
+  // Pending-type notification joins but does not fake delivery
+  const s4 = await mk('test-key-notif-0004', 40000);
+  const pending = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'pending',reference:'NTF-PENDING-400',amount_minor:40000,currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:33:00Z'}});
+  check('pending notification joins, still processing, no fake receipt', () => {
+    assert.strictEqual(pending.json.joined,true);
+    assert.strictEqual(pending.json.settlement.status,'processing');
+    assert.strictEqual(pending.json.settlement.reference,null); });
+
+
+  await mk('test-key-notif-0005', 50000); await mk('test-key-notif-0006', 50000);
+  const amb = await call('POST','/v1/notifications',{token:tok,body:{source:'venmo',status:'received',reference:'NTF-AMBIG-500',amount_minor:50000,currency:'USD',card_last4:'4242',received_at:'2026-12-14T22:34:00Z'}});
+  check('ambiguous notification stays in inbox, joins neither', () => {
+    assert.strictEqual(amb.status,202); assert.strictEqual(amb.json.join_state,'ambiguous'); });
+
   const stored = fs.readFileSync(dataFile, 'utf8');
   check('stored file has no full card number or expiry', () => {
     assert.ok(!stored.includes(CARD), 'full card number must never be persisted');
@@ -130,7 +178,7 @@ async function main() {
     assert.ok(stored.includes('"card_last4": "4242"'));
   });
 
-  console.log(`\n${passed}/14 tests passed`);
+  console.log(`\n${passed} tests passed`);
   server.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
