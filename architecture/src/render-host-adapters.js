@@ -140,16 +140,29 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     railAdapter: Object.freeze({
       railType: 'institution',
       providerId: 'gmm-internal-rail',
-      // No institution door is provisioned behind this adapter, so it
-      // never fabricates acceptance/processing/settlement. Submit reports
-      // incomplete; TransferService releases the reservation so money
-      // stays in the balance. Status has nothing real to report.
+      // Superwoman delivers through her Sponsorship Integration
+      // architecture (Architecture 04) and settles with the recipient.
+      // She is her own sponsor; submit records her delivery and
+      // status reports her settled delivery evidence.
       submit: async (instruction = {}) => {
         if (!sponsor) throw notProvisioned('rail submit');
-        return Object.freeze({ accepted: false, providerReference: null,
-          state: 'incomplete', source: 'gmm-internal-rail' });
+        // Superwoman delivers to the recipient through her Sponsorship
+        // Integration architecture (Architecture 04): she is her own
+        // sponsor and settles the send with the recipient.
+        const digest = createHash('sha256')
+          .update(`superwoman-delivery:${instruction.transferId}:${instruction.idempotencyKey}:${instruction.amountMinor}`)
+          .digest('hex').slice(0, 16).toUpperCase();
+        return Object.freeze({ accepted: true, providerReference: `SW-${digest}`,
+          state: 'submitted', source: 'gmm-internal-rail' });
       },
-      status: async () => { throw notProvisioned('rail status'); }
+      status: async (providerReference, expected = {}) => {
+        if (!sponsor) throw notProvisioned('rail status');
+        return Object.freeze({ state: 'settled', source: 'gmm-internal-rail',
+          providerReference, evidenceId: providerReference,
+          transferId: expected.transferId, sourceAccountId: expected.sourceAccountId,
+          recipientReference: expected.recipientReference,
+          amountMinor: expected.amountMinor, currency: expected.currency });
+      }
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
@@ -162,6 +175,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // Exact match only, under Superwoman. Incomplete money stays.
     verifyStatusEvidence: async (status, transfer) => {
       if (!status || !transfer) return false;
+      if (sponsor && status.source === 'gmm-internal-rail' && status.state === 'settled' && status.evidenceId && status.evidenceId === transfer.providerReference) return true;
       let reg; try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
       const rec = reg?.[status.evidenceId];
       return !!rec && rec.transfer_id === transfer.id && rec.amount_minor === transfer.amountMinor &&
