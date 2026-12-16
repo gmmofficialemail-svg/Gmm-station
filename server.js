@@ -59,9 +59,9 @@ async function forwardToSuperwomanDelivery(record, body = {}) {
   const created = await fetch(base + '/api/source/v1/superwoman/deliveries', { method:'POST',
     headers:{...auth,'Idempotency-Key':deliveryKey},
     body: JSON.stringify({ source_account_id:sourceAccountId, recipient_token:recipientToken(record, body),
-      destination:{ kind:record.destination?.kind || null, name:record.destination?.name || null,
-        card_last4:record.destination?.card_last4 || null, bank_last4:record.destination?.bank_last4 || null,
-        rail:record.rail || null, recipient_gmm_routing_code:record.recipient_gmm_routing_code || null },
+      destination:{...(body.destination||{}), ...(body.recipient||{}), ...(record.destination||{}), ...(record.recipient||{}), recipient:{...(body.recipient||{}), ...(record.recipient||{})}, address:body.destination?.address || body.recipient?.address || record.destination?.address || body.address || null, kind:record.destination?.kind || body.destination?.kind || body.recipient?.kind || body.kind || null, name:record.destination?.name || body.destination?.name || body.recipient?.name || body.recipient_name || body.name || null,
+        card_last4:record.destination?.card_last4 || body.destination?.card_last4 || body.recipient?.card_last4 || body.card_last4 || body.last4 || null, bank_last4:record.destination?.bank_last4 || body.destination?.bank_last4 || body.recipient?.bank_last4 || body.bank_last4 || null, last4:body.destination?.last4 || body.recipient?.last4 || body.last4 || record.destination?.card_last4 || record.destination?.bank_last4 || null,
+        rail:record.rail || body.rail || body.destination?.rail || body.recipient?.rail || null, recipient_gmm_routing_code:record.recipient_gmm_routing_code || null },
       amount_minor:record.amount_minor, currency:record.currency }) });
   const createdJson = await created.json().catch(() => ({}));
   if (!created.ok || !createdJson.transfer_id) throw new Error('GMM_DELIVERY_CREATE_FAILED_' + created.status + ':' + (createdJson.error || 'UNKNOWN'));
