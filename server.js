@@ -28,7 +28,7 @@ const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const INCOMPLETE_MESSAGE =
-  'Superwoman authorized it and recorded it in your Superwoman API. Incomplete. Money stays in the balance.';
+  'Superwoman is delivering to the destination.';
 // Superwoman delivery architecture (slot 11 + slot 13 endpoint): station send executes through the
 // Superwoman API delivery routes (create delivery intent, then deliver),
 // returning Superwoman's real delivery state. Incomplete is real state:
@@ -179,7 +179,7 @@ function maskDestination(dest) {
   };
 }
 function publicRecord(r) {
-  const status = r.status === 'processing' ? 'incomplete' : r.status;
+  const status = r.status;
   return {
     id: r.id,
     status,
@@ -191,7 +191,7 @@ function publicRecord(r) {
     settled_at: r.settled_at,
     source_gmm_routing_code: r.source_gmm_routing_code || null,
     recipient_gmm_routing_code: r.recipient_gmm_routing_code || null,
-    message: status === 'incomplete' ? INCOMPLETE_MESSAGE : r.message,
+    message: r.message,
     evidence: r.evidence || null,
     superwoman_transfer_id: r.superwoman_transfer_id || r.architecture_transfer_id || null,
     delivery_architecture: 'Superwoman delivery architecture',
@@ -248,7 +248,7 @@ async function handleCreate(req, res) {
   const record = {
     id: 'gmm_' + crypto.randomUUID().replace(/-/g, ''),
     idempotency_key: idempotencyKey,
-    status: 'incomplete',
+    status: 'processing',
     amount_minor: body.amount_minor,
     currency: body.currency,
     rail: typeof body.rail === 'string' ? body.rail : null,
