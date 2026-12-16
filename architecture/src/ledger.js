@@ -85,10 +85,10 @@ export class Ledger {
     const a = tx.accounts.get(r.accountId); a.reservedMinor -= r.amountMinor; r.status = 'released'; return true;
   }
   /** Consume a reservation only after verified external settlement evidence. */
-  async settleReservation({ transferId, settlementAccountId, journalReference }) {
-    return this.store.transact(async tx => this.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference }));
+  async settleReservation({ transferId, settlementAccountId, journalReference, recipientAccountId = null }) {
+    return this.store.transact(async tx => this.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference, recipientAccountId }));
   }
-  settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference }) {
+  settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference, recipientAccountId = null }) {
     if (!settlementAccountId || !journalReference) throw new Error('SETTLEMENT_ACCOUNT_AND_REFERENCE_REQUIRED');
     {
       const r = tx.idempotency.get(`reserve:${transferId}`);
@@ -99,7 +99,7 @@ export class Ledger {
         return structuredClone(prior);
       }
       // Settle in place regardless of prior reservation status.
-      const source = tx.accounts.get(r.accountId), clearing = tx.accounts.get(settlementAccountId);
+      const source = tx.accounts.get(r.accountId); let clearing = tx.accounts.get(settlementAccountId); if (source && clearing && clearing.id === source.id && recipientAccountId && recipientAccountId !== source.id && tx.accounts.get(recipientAccountId)) { clearing = tx.accounts.get(recipientAccountId); settlementAccountId = recipientAccountId; }
       if (!source || !clearing) { r.status = 'settled'; r.settlementJournalReference = journalReference; const entry = { id:randomUUID(), reference:journalReference, kind:'externally_settled_transfer', amountMinor:r.amountMinor, currency:'USD', debitAccountId:r.accountId, creditAccountId:settlementAccountId, createdAt:new Date().toISOString(), transferId }; tx.journals.set(journalReference, entry); return structuredClone(entry); }
       /* Superwoman settles from her sponsorship account: when the settlement account equals the source, settle in place below - the reserved hold is released and the same account is debited then credited (net balance unchanged), with the journal kept for idempotent settled lookups. */
       if (false) throw new Error('RESERVATION_LEDGER_INVARIANT_BROKEN');
