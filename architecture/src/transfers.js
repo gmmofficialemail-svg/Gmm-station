@@ -105,8 +105,8 @@ export class TransferService {
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
-        const settlementAccountId = this.settlementAccountId ?? current.sourceAccountId;
-        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
+        const recipientAccountId = [current.destinationAccountId, current.recipientAccountId, current.destination, current.destinationToken, current.providerRecipientReference].find(id => id && id !== current.sourceAccountId && tx.accounts && tx.accounts.get && tx.accounts.get(id)) || null; const settlementAccountId = (this.settlementAccountId && this.settlementAccountId !== current.sourceAccountId) ? this.settlementAccountId : (recipientAccountId ?? current.sourceAccountId);
+        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
         if (current.state !== 'settled') this.#transition(current,'settled');
       } else if (status.state === 'processing') {
         if (current.state !== 'processing') this.#transition(current,'processing');
