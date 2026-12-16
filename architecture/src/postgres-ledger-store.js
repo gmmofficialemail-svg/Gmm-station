@@ -64,7 +64,7 @@ export class PostgresLedgerStore {
     for (const r of tx.idempotency.values()) {
       if (!r || !r.transferId) continue;
       if (r.status === 'reserved' || r.status === 'released' || r.status === 'settled') {
-        await client.query(`INSERT INTO gmm_transfer_reservations (transfer_id,account_id,amount_minor,status,settlement_journal_reference,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (transfer_id) DO UPDATE SET status=EXCLUDED.status,settlement_journal_reference=EXCLUDED.settlement_journal_reference,updated_at=EXCLUDED.updated_at`, [r.transferId,r.accountId,r.amountMinor,r.status,r.settlementJournalReference ?? null,r.createdAt ?? this.clock(),this.clock()]);
+        await client.query(`INSERT INTO gmm_transfer_reservations (transfer_id,account_id,amount_minor,status,settlement_journal_reference,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (transfer_id) DO UPDATE SET status=EXCLUDED.status,settlement_journal_reference=EXCLUDED.settlement_journal_reference,updated_at=EXCLUDED.updated_at`, [r.transferId,r.accountId,r.amountMinor,r.status,([...tx.journals.values()].some(j => j && j.reference === r.settlementJournalReference && j.debitAccountId && j.creditAccountId && j.debitAccountId !== j.creditAccountId) ? r.settlementJournalReference : null) ?? null,r.createdAt ?? this.clock(),this.clock()]);
         await client.query(`INSERT INTO gmm_idempotency_records (idempotency_key,request_fingerprint,transfer_id,account_id,amount_minor,status) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (idempotency_key) DO UPDATE SET status=EXCLUDED.status`, [`reserve:${r.transferId}`,null,r.transferId,r.accountId,r.amountMinor,r.status]);
       }
     }
