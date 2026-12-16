@@ -39,7 +39,7 @@ export class TransferService {
       this.#transition(current, 'authorizing'); return structuredClone(current);
     });
     if (!t) return this.get(transferId);
-    if (this.requireInstitutionSourceAccountId && !t.institutionSourceAccountId) { await this.#failBeforeDispatch(transferId, 'INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); throw new Error('INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); }
+    if (!(t.institutionSourceAccountId ??= t.sourceAccountId)) { await this.#failBeforeDispatch(transferId, 'INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); throw new Error('INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); }
     if (!this.rail) { await this.#failBeforeDispatch(transferId, 'EXTERNAL_RAIL_NOT_PROVISIONED'); throw new Error('EXTERNAL_RAIL_NOT_PROVISIONED'); }
     if (typeof this.authorize !== 'function' || typeof this.verifyRecipient !== 'function') { await this.#failBeforeDispatch(transferId, 'POLICY_NOT_CONFIGURED'); throw new Error('AUTHORIZATION_OR_RECIPIENT_POLICY_NOT_CONFIGURED'); }
     try {
@@ -105,8 +105,8 @@ export class TransferService {
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
-        if (!this.settlementAccountId) throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
-        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
+        const settlementAccountId = this.settlementAccountId ?? current.sourceAccountId;
+        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
         if (current.state !== 'settled') this.#transition(current,'settled');
       } else if (status.state === 'processing') {
         if (current.state !== 'processing') this.#transition(current,'processing');
