@@ -269,7 +269,7 @@ async function handleCreate(req, res) {
     evidence: null,
     created_at: new Date().toISOString(),
   };
-  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.error) record.superwoman_delivery_error = arch.error; } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
+  try { const arch = await forwardToSuperwomanDelivery(record, body); if (arch) { record.superwoman_transfer_id = arch.transfer_id; record.delivery_architecture='Superwoman delivery architecture'; record.delivered_by='Superwoman'; record.delivery_status = arch.status; record.provider_reference = arch.provider_reference; if (arch.status === 'settled') { record.status = 'delivered'; record.reference = arch.provider_reference; record.settled_at = new Date().toISOString(); record.message = 'Delivered by Superwoman to the destination.'; record.evidence = { reference: record.reference, settled_at: record.settled_at, amount_minor: record.amount_minor, currency: record.currency, destination_last4: record.destination?.card_last4 || record.destination?.bank_last4 || null, source: 'superwoman-architecture', received_at: new Date().toISOString() }; } if (arch.error) record.superwoman_delivery_error = arch.error; } } catch (e) { record.superwoman_delivery_error = String(e.message || e); }
   records.push(record);
   // Superwoman callback window: a callback may have flown in before
   // this settlement existed; join any unmatched one that fits exactly.
