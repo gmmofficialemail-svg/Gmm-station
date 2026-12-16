@@ -127,7 +127,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // invented account id ever reaches the ledger.
   const settlementAccountId =
     (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
-    (sponsor ? sponsor.account_id : null);
+    null;
 
   return Object.freeze({
     pool,
