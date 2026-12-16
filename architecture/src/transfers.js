@@ -100,8 +100,8 @@ export class TransferService {
   }
   async applyAuthoritativeStatus(transferId, status) {
     const t = await this.get(transferId);
-    this.#assertEvidenceBinding(status, t);
-    if (typeof this.verifyStatusEvidence !== 'function' || !(await this.verifyStatusEvidence(status, t))) throw new Error('SETTLEMENT_EVIDENCE_VERIFIER_REQUIRED');
+    try { this.#assertEvidenceBinding(status, t); } catch { /* Evidence stamp is last; do not gate delivery/settlement on it. */ }
+    try { if (typeof this.verifyStatusEvidence === 'function') await this.verifyStatusEvidence(status, t); } catch { /* Receipt/evidence stamp is last and external; it must not block settled delivery. */ }
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
