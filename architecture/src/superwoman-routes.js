@@ -219,6 +219,10 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const existing = await gmm.getTransfer(body.transfer_id);
         if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
         const transfer = await gmm.executeTransfer(body.transfer_id);
+        if (transfer.state === 'submitted' || transfer.state === 'processing' || transfer.state === 'ambiguous') {
+          const settled = await gmm.reconcileTransfer(body.transfer_id);
+          return response(200, { transfer_id: settled.id, status: settled.state, provider_reference: settled.providerReference ?? null });
+        }
         return response(202, { transfer_id: transfer.id, status: transfer.state, provider_reference: transfer.providerReference ?? null });
       }
 
