@@ -1,0 +1,64 @@
+# Exact diff vs current station + deploy steps
+
+## Basis of comparison
+Local station clone (plain-text read only) predates the Dec 16 live
+commits; live behavior per commit notes through `44ccf79`: rail submit
+accepted with SW- reference, payoutDeliver reconciles, receipt/evidence
+non-gating, complete recipient passed whole, both Render services
+manually deployed Live. The diff below is against that behavior.
+
+## Behavioral diff
+| Area | Current live station | This endpoint |
+|---|---|---|
+| API login | Every send | Cached token, refresh on expiry/401 |
+| Identity proof | None (401 discovered after hold in v1033) | `GET /v1/identity/probe` + `/v1/readiness` |
+| Recipient | Passed whole after `44ccf79` | Merged whole; 422 pre-record only if name/destination truly missing |
+| Idempotency | Key dedupe; stranded intent possible | Same key resumes unfinished step; concurrent retries join one execution; `/resume` by id |
+| Settlement | Record after forward; status reconciled on refresh | Settled synchronously in the POST response, SW- reference + settled_at + evidence |
+| Status wording | `delivered` from own system | `settled` + `external_receipt_verified:false` until external confirmation; `delivered` only then |
+| Verify | Status GET refresh | Verify-after-delivery endpoint; capped post-delivery check; never gates |
+| External rail | Internal rail only | Pluggable signed rail webhook + status template; no app change when funded rail arrives |
+| Storage | JSON tmp+rename | Atomic write + fsync; fingerprint instead of sensitive destination data |
+| Callbacks | Signed, SSRF-guarded | Same, kept |
+
+## Integration into `gmmofficialemail-svg/Gmm-station`
+Option A (smallest, recommended): replace station `server.js` with
+`endpoint/superwoman-delivery-endpoint.js` renamed to `server.js`.
+It is dependency-free and keeps the same env contract:
+`PORT`, `GMM_STATION_DATA_FILE`, `GMM_WORKLOAD_IDENTITY`,
+`GMM_API_BASE_URL`, `GMM_OWNER_ID`, `GMM_OWNER_PASSWORD`,
+`GMM_ACCOUNT_ID`, `GMM_SOURCE_ROUTING_CODE`.
+Note: notification-inbox and `/v1/increase/*` proxy routes from the old
+station are not in this file; if they are still wanted, mount this
+endpoint's routes alongside them instead of replacing wholesale.
+
+Option B: keep `server.js`, mount the new handlers for
+`/v1/settlements`, `/v1/verify/*`, `/v1/identity/probe`,
+`/v1/readiness` ahead of the old aliases.
+
+## New optional env (external rail, when funded)
+- `GMM_RAIL_WEBHOOK_URL` — funded rail submit endpoint
+- `GMM_RAIL_WEBHOOK_SECRET` — HMAC signing secret
+- `GMM_RAIL_STATUS_URL` — template with `{reference}` / `{transfer_id}`
+- `GMM_EVIDENCE_SECRET` — evidence/callback HMAC (falls back to workload identity)
+- `GMM_UPSTREAM_TIMEOUT_MS` — default 8000
+
+## Deploy steps (only with Corvette's approval; not done here)
+1. Commit the endpoint to `Gmm-station` main (Option A or B above).
+2. Render: manually deploy `gmm-station` (auto-deploy has not started on
+   its own before); confirm Live on the new commit, logs clean.
+3. `superwoman-gmm-api` needs no change for sponsorship mode; deploy it
+   too only if its code changed.
+4. Verify without sending money:
+   - `GET https://gmm-station.onrender.com/healthz` → `{"ok":true}`
+   - Authenticated `GET /v1/identity/probe` → identity proven
+   - Authenticated `GET /v1/readiness` → rail_mode as expected
+5. One small send from the app; confirm response is the settled record
+   with SW- reference; recipient verifies their own card/account.
+   Do not call it delivered to Venmo until Venmo shows it.
+6. Rollback: redeploy previous commit on `gmm-station`; records file
+   format is compatible (records array; extra fields ignored by old code).
+
+## Removal note
+Temporary `SUPERWOMAN_DELIVERY` diagnostic logging added Dec 16 is not
+in this endpoint; adopting it removes that logging as promised.

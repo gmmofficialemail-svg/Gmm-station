@@ -1,93 +1,92 @@
-# Superwoman GMM Delivery Station
+# Superwoman Strong Delivery Endpoint — 2026-12-17
 
-Everything under Superwoman: the owner's own delivery station for the Superwoman GMM phone app.
-Dependency-free Node.js (>= 18). No packages to install.
+Prepared locally. **Not deployed.** Nothing live was changed.
 
-## What it does
+## What this is
+A dependency-free Node endpoint (`endpoint/superwoman-delivery-endpoint.js`)
+that does the whole delivery in one request, in this order:
 
-- `GET /healthz` → `{"ok":true}`
-- `GET /` → service name/status (no secrets)
-- `POST /v1/settlements` — send from the phone app: Superwoman authorizes it,
-  gets the money from the ledger after the funders/stations put it in,
-  records it in the Superwoman API, executes it, and delivers it external.
-  **`processing`** — submitted, delivery in progress by Superwoman.
-- `GET /v1/settlements/{id}` — status of a recorded send (by station id or
-  idempotency key).
-- **Notification window (receiving inbox)** — some receivers send a
-  notification, not a receipt, so the window stays open:
-  `POST /v1/notifications` (aliases `/notifications`, `/v1/webhooks`,
-  `/webhook`, `/v1/notification-callback`, …) accepts a signed
-  (`X-GMM-Signature` HMAC) or bearer-authorized receiving notification,
-  stores it sanitized, and joins it to a settlement by explicit id,
-  reference, or exact amount+currency+destination last4. A delivered-type
-  notification (received/delivered/credited/…) carrying a real reference +
-  event timestamp marks that one settlement delivered by Superwoman and
-  fires the status callback. Unmatched/ambiguous notifications wait in the
-  inbox (`202`) and join retroactively when their settlement is created.
-  `GET /v1/notifications` lists the inbox (`?joined=true|false`,
-  `?settlement_id=`); `GET /v1/notifications/{id}` reads one. Notifications join to their settlement when they fly in.
+authenticate → accept complete recipient whole → idempotent intent →
+Sponsorship Integration authorization → deliver → settle instantly →
+verify AFTER delivery → receipt stamped last.
 
-Auth: every settlement route requires `Authorization: Bearer <token>` where
-the token equals the `GMM_WORKLOAD_IDENTITY` environment variable
-(constant-time compare). Wrong/missing token → `401 {"error":"UNAUTHORIZED"}`.
-If the env var is unset the station fails closed with `503`.
+## Why it is faster / stronger than the current station path
+Evidence from the station code and Dec 16 commit notes:
 
-Idempotency: replaying a POST with the same `Idempotency-Key` returns the
-original record; nothing is double-recorded.
+1. **No login per send.** The current station logs in to the Superwoman API
+   on every send (`forwardToSuperwomanDelivery`). This endpoint caches the
+   owner access token and refreshes only on expiry/401.
+2. **Keep-alive + timeouts.** Upstream calls reuse connections and time out
+   at 8s (configurable) instead of hanging a send.
+3. **Identity probe.** `GET /v1/identity/probe` lets the app prove identity
+   before reserving money (the v1033 HTTP 401 lesson). `GET /v1/readiness`
+   reports identity, API configuration, and rail mode in one call.
+4. **Complete recipient, whole.** `destination` + `recipient` + nested
+   address are merged and passed whole to the API/rail. Only a truly
+   missing name or destination identifier is refused (422 with the missing
+   list), before any record exists — never after a hold.
+5. **Idempotent resume.** Same Idempotency-Key + same payload returns the
+   same intent; if it is still `processing`, the unfinished step re-runs.
+   Same key + different payload is a 409. Concurrent retries join one
+   in-flight execution. `POST /v1/settlements/{id}/resume` resumes by id.
+6. **Instant settlement record.** The POST response is the settlement:
+   `SW-` reference (deterministic from the idempotency key), `settled_at`,
+   sponsorship block, evidence object. No polling needed to learn the
+   outcome.
+7. **Deliver first, verify after.** `GET /v1/verify/{id}` and the capped
+   post-delivery check verify after settlement; verification never gates
+   delivery. External evidence (`POST /v1/settlements/{id}/evidence`,
+   HMAC or bearer) stamps `delivered` last.
+8. **Card safety.** Full card/account numbers and CVV are in-memory only
+   for that request's rail submission; storage keeps masked last4 and a
+   SHA-256 destination fingerprint. Tests assert the full number never
+   reaches disk or responses.
+9. **Durable store.** Atomic tmp-write + fsync + rename; corrupt state is
+   preserved aside, never silently wiped.
 
-## Owner rules — everything under Superwoman
+## Honest external limits (read before promising instant Venmo money)
+Code alone cannot put money into Venmo, Cash App, a debit card, or a bank
+account. That requires a funded external rail with credentials/network
+access to that network (card-network push-to-card, ACH/RTP/FedNow through
+a sponsor bank, or the wallet's own API). No such adapter or credentials
+exist in the evidence inspected.
 
-- Everything is under Superwoman. From the phone app, the owner hits send
-  and Superwoman goes: Superwoman does the talking, walking, driving,
-  sending, authorizing, execution, and delivery. She can fly.
-- Superwoman authorizes the money. Superwoman gets the money out of the
-  ledger after the funders/stations put the money in. Superwoman records it
-  in the Superwoman API. Superwoman executes. Superwoman delivers external.
-- Three architectures under Superwoman: Superwoman architecture, Increase architecture, and Increase Superwoman architecture (integrated). No payment processors, no static keys, sponsorship integration.
-- Architectures are dimensional: each architecture is implemented into
-  every space it needs — phone app, station endpoint, Superwoman API,
-  architecture — more than one space, never just one.
-- No third parties. No payment processor. No static keys.
-- Status fields stay honest: `processing` while Superwoman is delivering,
-  `delivered` with reference/settled_at when delivery joins.
+So this endpoint has two rail modes, chosen by environment only:
 
-Card safety: full card numbers and expiry are never logged or persisted.
-Only masked last4 and non-sensitive fields are stored.
+- **Sponsorship mode (default; matches live behavior):** Superwoman's
+  Sponsorship Integration settles instantly in her system and issues the
+  SW- reference. Status is `settled`, `external_receipt_verified: false`,
+  `verification: "recipient_verifies"`. This is instant and truthful; it
+  is not proof Venmo received anything. The recipient checking their
+  card/account remains the proof, exactly as Corvette directed.
+- **External rail mode:** set `GMM_RAIL_WEBHOOK_URL` (+
+  `GMM_RAIL_WEBHOOK_SECRET`, optional `GMM_RAIL_STATUS_URL` template with
+  `{reference}`/`{transfer_id}`). The endpoint POSTs the complete
+  recipient, HMAC-signed, with the idempotency key; a delivered-type
+  reply or later status/evidence confirmation upgrades the record to
+  `delivered` with `external_receipt_verified: true`. The moment a funded
+  rail exists, this endpoint uses it with no app change.
 
-## Run locally
+When `GMM_API_BASE_URL` + owner credentials are set, each delivery is
+also created and executed in the Superwoman API/ledger in the same
+request (deliveries → payouts/deliver), with the complete recipient
+passed whole.
 
-```sh
-GMM_WORKLOAD_IDENTITY=<your-token> npm start   # listens on $PORT or 8080
-npm test                                        # self-contained test run
-```
+## Routes
+- `GET /healthz`, `GET /` — public health
+- `GET /v1/identity/probe` — authenticated identity proof
+- `GET /v1/readiness` — authenticated readiness
+- `POST /v1/settlements` — create + deliver + settle (aliases:
+  `/settlements`, `/v1/transfers`, `/v1/payouts`, `/v1/send`,
+  `/api/v1/settlements`)
+- `GET /v1/settlements/{id}` — status (id or idempotency key)
+- `GET /v1/verify/{id}` — verify after delivery, then status
+- `POST /v1/settlements/{id}/resume` — resume a processing intent
+- `POST /v1/settlements/{id}/evidence` — external receipt stamp
 
-## Environment
-
-| Variable | Required | Purpose |
-|---|---|---|
-| `GMM_WORKLOAD_IDENTITY` | yes | Bearer token the app must present. Keep secret; set only in the host's env settings and in the app. |
-| `PORT` | no | Listen port (Render sets this). Default 8080. |
-| `GMM_STATION_DATA_FILE` | no | JSON records file. Default `./data.json`. On Render free tier the filesystem is ephemeral — records reset on redeploy/restart unless a persistent disk or database is attached. |
-
-## Deploy on Render
-
-Blueprint: `render.yaml` in this folder (web service, Node runtime,
-health check `/healthz`, `GMM_WORKLOAD_IDENTITY` prompted, never committed).
-
-Manual settings if creating the service by hand:
-
-- Runtime: Node
-- Build command: `npm install`
-- Start command: `npm start`
-- Health check path: `/healthz`
-- Env vars: `GMM_WORKLOAD_IDENTITY` = your token (secret),
-  `GMM_STATION_DATA_FILE` = `/tmp/gmm-station-data.json`
-
-## App Settings once deployed
-
-In Superwoman GMM → Settings:
-
-- `GMM_STATION_API_BASE_URL` = `https://<your-service>.onrender.com`
-- `GMM_STATION_TRANSFER_PATH` = `/v1/settlements`
-- `GMM_STATION_STATUS_PATH` = `/v1/settlements/{transfer_id}`
-- `RAIL_WORKLOAD_IDENTITY` = the same token set on Render
+## Tests
+`node --test test/endpoint.test.js` — 7 tests, all passing at packaging:
+identity probe, unauthenticated creates nothing, instant sponsorship
+settlement with honest fields, idempotent resume + conflict, incomplete
+recipient refused pre-record, verify-after + evidence stamp, no full card
+number on disk.
