@@ -134,3 +134,63 @@ real evidence exists (`GMM_CARD_ISSUER_NAME`, `GMM_CARD_ISSUER_PROGRAM_ID`,
 `GMM_CARD_LEDGER_SYNC_VERIFIED`). Secret values are never returned; full
 PAN/security code are never read or stored. With no such evidence the
 status is NOT_ACTIVE and every gate is listed unmet.
+
+## Upgrade architectures (station side)
+Four upgrade architectures join the existing 17 (21 total, registry at
+authenticated `GET /v1/architectures`, detail + component status in
+`GET /v1/readiness` as `architectures_detail` / `component_status`;
+`architectures: 17` is kept for compatibility):
+`FULL_SERVICE_BANKING_OPERATING_PLATFORM`, `OUTBOUND_MONEY_MOVEMENT_ENGINE`,
+`OUTBOUND_TRANSFER_RELIABILITY`, `REAL_WORLD_MONEY_INFRASTRUCTURE`.
+Status is derived from real configuration — machinery that runs on the
+station is active; issuer/sponsor/custody/funded-rail dependencies are
+named as external gates, never reported active on code alone. The ledger
+records money; it does not create money (`ledger_creates_money: false`).
+
+Banking families (authenticated; bare, `/v1`, `/api/v1`, and
+`/api/v1/banking` prefixes): customers (+verify), accounts (seeded
+checking + 15 stations, balance `null`/`app_ledger` — the station does not
+invent app balances; created accounts carry their recorded balance),
+cards (+activate: debit record activates, credit is 409 until every
+credit gate is met; +transactions), transfers (POST delegates to the
+settlement create machinery), deposits (recorded
+`pending_verification`, never fake-available), recipients (+verify:
+`format_valid` vs `provider_verified`), sponsors, funding, credit
+facilities, settlements list, reconciliation (+`POST /reconciliation/run`),
+compliance, admin, health. Collections persist in the state file masked
+only; PAN/CVV/password/secret fields are stripped and never stored.
+
+Outbound engine (`/api/v1/outbound`, authenticated except health and the
+HMAC provider webhook): transfers, debit-card-payouts, bank-payouts,
+wires, merchant-payouts (all delegate to the same idempotent create with
+rail/destination-kind defaults and kind-mismatch 422), list/get,
+`POST transfers/{id}/cancel` (only processing + not yet submitted
+outside, else 409), recipients + verify, limits/fees from
+`GMM_OUTBOUND_LIMIT_MINOR` / `GMM_OUTBOUND_FEE_BPS` /
+`GMM_OUTBOUND_FEE_FLAT_MINOR` (unconfigured limits say so; `fee_minor`
+is computed and disclosed on every record, 0 when unconfigured),
+`POST webhooks/provider` (HMAC `GMM_RAIL_WEBHOOK_SECRET` or
+`GMM_EVIDENCE_SECRET`; delivered requires reference + amount match +
+prior outgoing submission).
+
+Reliability: transient network/429/5xx failures retry up to
+`GMM_DELIVERY_MAX_ATTEMPTS` (default 3) with the same idempotency key and
+small backoff; a configured alternate rail
+(`GMM_RAIL_WEBHOOK_URL_2` / `GMM_RAIL_WEBHOOK_SECRET_2`) takes over after
+primary transient failure; fastest configured rail is selected and
+reported (`rail_selected`, `provider`); stale processing records carry
+`stale` / `resumable` / `next_action` (threshold
+`GMM_STALE_PROCESSING_MS`); reconciliation verifies processing/settled
+records. Records also carry `fee_minor` and `money_state`
+(authorized/reserved/submitted/settled/reconciled/returned/reversed).
+
+Real-world money: `GET /api/v1/money/sources|custody|availability|states`
+(authenticated) report sponsor/bank/issuer/processor/funding refs from
+server env with verified flags only when evidence env is set. General
+per-IP rate limiting (`GMM_RATE_LIMIT_PER_MIN`, default 600) and
+structured `{error, code}` errors apply station-wide.
+
+External dependencies still required for real money movement: a funded
+rail webhook or Superwoman API owner credentials, issuer/sponsor-bank
+evidence for the credit card, custody verification refs, and provider
+verifiers (KYC/recipient/deposit) — all env-gated, none faked.

@@ -62,3 +62,19 @@ Option B: keep `server.js`, mount the new handlers for
 ## Removal note
 Temporary `SUPERWOMAN_DELIVERY` diagnostic logging added Dec 16 is not
 in this endpoint; adopting it removes that logging as promised.
+
+## Upgrade-architecture env (all optional, server-side only)
+- Outbound: `GMM_OUTBOUND_LIMIT_MINOR`, `GMM_OUTBOUND_FEE_BPS`,
+  `GMM_OUTBOUND_FEE_FLAT_MINOR`, `GMM_RAIL_WEBHOOK_URL_2`,
+  `GMM_RAIL_WEBHOOK_SECRET_2`, `GMM_RAIL_EXPECTED_MS`,
+  `GMM_RAIL_2_EXPECTED_MS`, `GMM_API_EXPECTED_MS`,
+  `GMM_DELIVERY_MAX_ATTEMPTS` (default 3), `GMM_RETRY_BACKOFF_MS`,
+  `GMM_STALE_PROCESSING_MS`, `GMM_RATE_LIMIT_PER_MIN` (default 600).
+- Money/custody refs (names/refs + verified flags, set only with real
+  evidence): `GMM_SPONSOR_NAME/REF/VERIFIED`,
+  `GMM_CUSTODIAL_BANK_NAME/REF/VERIFIED`,
+  `GMM_SPONSOR_BANK_NAME/REF/VERIFIED`, `GMM_PROCESSOR_NAME/REF/VERIFIED`,
+  `GMM_RAIL_PROVIDER_REF`.
+- Provider verifiers: `GMM_KYC_VERIFIER_CONFIGURED`,
+  `GMM_RECIPIENT_VERIFIER_CONFIGURED`, `GMM_DEPOSIT_VERIFIER_CONFIGURED`
+  (verification still requires an evidence ref per request).
