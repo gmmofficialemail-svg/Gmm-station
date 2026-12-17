@@ -533,6 +533,108 @@ async function fireStatusCallback(record) {
   } catch {}
 }
 
+
+// ---------- sponsor-funded virtual credit card readiness ----------
+// $150,000.00 requested allocation / credit limit through the existing Sponsorship
+// Integration architecture. Registry values come ONLY from server-side
+// environment configuration set after real issuer/sponsor evidence exists;
+// nothing is invented here. Full PAN and security code are never read,
+// stored, returned, or logged by this station: issuer credentials stay
+// with the issuer, and only masked last4/expiry/cardholder may be shown
+// after issuer-confirmed activation. Status is ACTIVE only when every
+// gate below is met; this code cannot activate a card by itself.
+function envTrue(env, name) { return String(env[name] || '').trim().toLowerCase() === 'true'; }
+function envText(env, name) { const v = String(env[name] || '').trim(); return v || null; }
+function envMinor(env, name) {
+  const v = String(env[name] || '').trim();
+  if (!/^\d+$/.test(v)) return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : null;
+}
+function creditCardReadiness(env = process.env) {
+  const requested = Math.max(envMinor(env, 'GMM_SPONSOR_CREDIT_REQUESTED_MINOR') || 0, 15000000);
+  const approvedLimit = envMinor(env, 'GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR');
+  const availableCredit = envMinor(env, 'GMM_CARD_AVAILABLE_CREDIT_MINOR');
+  const issuerName = envText(env, 'GMM_CARD_ISSUER_NAME');
+  const issuerProgramId = envText(env, 'GMM_CARD_ISSUER_PROGRAM_ID');
+  const cardNetwork = envText(env, 'GMM_CARD_NETWORK');
+  const issuerApiBase = envText(env, 'GMM_CARD_ISSUER_API_BASE_URL');
+  const issuerApiHttps = !!(issuerApiBase && issuerApiBase.startsWith('https://') && isPublicHttpsUrl(issuerApiBase));
+  const last4Raw = digits(env.GMM_CARD_LAST4);
+  const last4 = /^\d{4}$/.test(last4Raw) ? last4Raw : null;
+  const expiry = envText(env, 'GMM_CARD_EXPIRY');
+  const cardholder = envText(env, 'GMM_CARDHOLDER_NAME');
+  const gates = [
+    { id: 'issuer_program_approved',
+      label: 'Authorized issuing bank has approved the card program',
+      met: !!(issuerName && issuerProgramId && cardNetwork && envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED')) },
+    { id: 'sponsor_credit_approved',
+      label: 'Sponsorship Integration has approved the $150,000.00 allocation / credit limit',
+      met: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') && approvedLimit !== null && approvedLimit >= requested) },
+    { id: 'funding_verified',
+      label: 'Verified funding or credit facility is in place',
+      met: !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') && envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF')) },
+    { id: 'issuer_api_contract_verified',
+      label: 'Issuer API contract and credential reference are verified server-side',
+      met: !!(issuerApiHttps && envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF') &&
+        envTrue(env, 'GMM_CARD_ISSUER_CONTRACT_VERIFIED')) },
+    { id: 'real_card_issued',
+      label: 'Issuer has issued a real virtual credit card',
+      met: !!(envText(env, 'GMM_CARD_ISSUER_CARD_ID') && last4 && expiry && cardholder) },
+    { id: 'issuer_activation_confirmed',
+      label: 'Issuer has confirmed activation',
+      met: envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED') },
+    { id: 'google_wallet_provisioned',
+      label: 'Google Wallet provisioning is confirmed by the issuer',
+      met: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
+        envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') &&
+        envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')) },
+    { id: 'external_bank_linked_verified',
+      label: 'External bank account linking is verified',
+      met: !!(envTrue(env, 'GMM_EXTERNAL_BANK_LINKED') &&
+        envTrue(env, 'GMM_EXTERNAL_BANK_VERIFIED') &&
+        envText(env, 'GMM_EXTERNAL_BANK_LINK_REF')) },
+    { id: 'authorization_settlement_verified',
+      label: 'Real merchant authorization and settlement are verified',
+      met: !!(envTrue(env, 'GMM_CARD_AUTH_SETTLEMENT_VERIFIED') &&
+        envText(env, 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF')) },
+    { id: 'available_credit_synchronized',
+      label: 'Issuer available credit is synchronized with the GMM ledger',
+      met: !!(availableCredit !== null && envTrue(env, 'GMM_CARD_LEDGER_SYNC_VERIFIED') &&
+        (approvedLimit === null || availableCredit <= approvedLimit)) },
+  ];
+  const active = gates.every((g) => g.met);
+  const displayAllowed = !!(active && last4 && expiry && cardholder);
+  return {
+    system: 'SUPERWOMAN_REAL_SPONSOR_FUNDED_CREDIT_CARD',
+    status: active ? 'ACTIVE' : 'NOT_ACTIVE',
+    active,
+    requested_amount_minor: requested,
+    currency: 'USD',
+    funding_source: 'EXISTING_SPONSORSHIP_INTEGRATION',
+    // Config registry: names/refs only, never secret values.
+    issuer_name: issuerName,
+    issuer_program_configured: !!issuerProgramId,
+    card_network: cardNetwork,
+    issuer_api_base_url: issuerApiHttps ? issuerApiBase.replace(/\/+$/, '') : null,
+    issuer_credential_ref_configured: !!envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF'),
+    google_wallet_token_ref_configured: !!envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'),
+    external_bank_link_ref_configured: !!envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'),
+    approved_limit_minor: approvedLimit,
+    available_credit_minor: gates.find((g) => g.id === 'available_credit_synchronized').met
+      ? availableCredit : null,
+    gates,
+    unmet_requirements: gates.filter((g) => !g.met).map((g) => g.id),
+    card_display: {
+      display_allowed: displayAllowed,
+      last4: displayAllowed ? last4 : null,
+      expiry: displayAllowed ? expiry : null,
+      cardholder_name: displayAllowed ? cardholder : null,
+      full_credentials_on_station: false,
+    },
+  };
+}
+
 // ---------- routes ----------
 async function handleCreate(req, res) {
   if (!authorize(req, res)) return;
@@ -725,8 +827,21 @@ const server = http.createServer(async (req, res) => {
           (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD && SUPERWOMAN_API_BASE_URL.startsWith('https://'))),
         architectures: 17,
         stations: 15,
+        credit_card: creditCardReadiness(),
         records: records.length,
       });
+    }
+
+    if (req.method === 'GET' && pathname === '/v1/credit-card/readiness') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { credit_card: creditCardReadiness() });
+    }
+    if (req.method === 'POST' && pathname === '/v1/credit-card/activation-check') {
+      if (!authorize(req, res)) return;
+      // Evaluation only: activation itself is the issuer's act. Until every
+      // gate is met this answers 409 with each unmet requirement named.
+      const readiness = creditCardReadiness();
+      return sendJson(res, readiness.active ? 200 : 409, { credit_card: readiness });
     }
     const createPaths = new Set(['/v1/settlements', '/settlements', '/v1/transfers',
       '/v1/payouts', '/v1/send', '/api/v1/settlements']);
@@ -755,4 +870,4 @@ if (require.main === module) {
     }
   });
 }
-module.exports = { server, _records: () => records };
+module.exports = { server, _records: () => records, creditCardReadiness };

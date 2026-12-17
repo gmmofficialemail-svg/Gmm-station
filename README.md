@@ -107,3 +107,30 @@ number on disk.
   server-side env only, never in the APK. The $1,500 live acceptance gate
   stays BLOCK_TEST until external bank/rail authorization, a funded
   provider, and recipient-side receipt are verified; no simulated success.
+
+## Sponsor-funded virtual credit card readiness
+
+`GET /v1/credit-card/readiness` (authenticated) and
+`POST /v1/credit-card/activation-check` (authenticated, evaluation only;
+409 until active) report the $150,000.00 Sponsorship Integration allocation / credit limit
+and ten activation gates: issuer program approval, sponsor credit
+approval, verified funding facility, verified issuer API contract +
+credential reference, real issuer card issued, issuer activation
+confirmation, Google Wallet provisioning, verified external-bank linking,
+verified merchant authorization/settlement, and available-credit ledger
+synchronization. Registry values come only from server-side env set after
+real evidence exists (`GMM_CARD_ISSUER_NAME`, `GMM_CARD_ISSUER_PROGRAM_ID`,
+`GMM_CARD_NETWORK`, `GMM_CARD_ISSUER_PROGRAM_APPROVED`,
+`GMM_SPONSOR_CREDIT_APPROVED`, `GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR`,
+`GMM_SPONSOR_FUNDING_VERIFIED`, `GMM_SPONSOR_FUNDING_FACILITY_REF`,
+`GMM_CARD_ISSUER_API_BASE_URL`, `GMM_CARD_ISSUER_CREDENTIAL_REF`,
+`GMM_CARD_ISSUER_CONTRACT_VERIFIED`, `GMM_CARD_ISSUER_CARD_ID`,
+`GMM_CARD_LAST4`, `GMM_CARD_EXPIRY`, `GMM_CARDHOLDER_NAME`,
+`GMM_CARD_ISSUER_ACTIVATION_CONFIRMED`, `GMM_GOOGLE_WALLET_PROVISIONED`,
+`GMM_GOOGLE_WALLET_TOKEN_REF`, `GMM_EXTERNAL_BANK_LINKED`,
+`GMM_EXTERNAL_BANK_VERIFIED`, `GMM_EXTERNAL_BANK_LINK_REF`,
+`GMM_CARD_AUTH_SETTLEMENT_VERIFIED`,
+`GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF`, `GMM_CARD_AVAILABLE_CREDIT_MINOR`,
+`GMM_CARD_LEDGER_SYNC_VERIFIED`). Secret values are never returned; full
+PAN/security code are never read or stored. With no such evidence the
+status is NOT_ACTIVE and every gate is listed unmet.
