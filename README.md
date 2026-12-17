@@ -53,7 +53,7 @@ exist in the evidence inspected.
 
 So this endpoint has two rail modes, chosen by environment only:
 
-- **Sponsorship mode (default; matches live behavior):** Superwoman's
+- **Sponsorship Integration (outgoing path required; no silent internal settle; matches live behavior):** Superwoman's
   Sponsorship Integration settles instantly in her system and issues the
   SW- reference. Status is `settled`, `external_receipt_verified: false`,
   `verification: "recipient_verifies"`. This is instant and truthful; it
@@ -90,3 +90,20 @@ identity probe, unauthenticated creates nothing, instant sponsorship
 settlement with honest fields, idempotent resume + conflict, incomplete
 recipient refused pre-record, verify-after + evidence stamp, no full card
 number on disk.
+
+## Recovered production configuration (verified 2026-12-17)
+- Station: `https://gmm-station.onrender.com` (`/healthz` → 200 `{"ok":true}`;
+  unauthenticated `/v1/readiness` → 401).
+- Superwoman API: `https://superwoman-gmm-api.onrender.com` — this is the
+  default `GMM_API_BASE_URL` in code; the env var may override it.
+  Unauthenticated probes: `/` and `/healthz` → 404 `ROUTE_NOT_FOUND`;
+  `/api/source/v1/superwoman/deliveries`,
+  `/api/source/v1/superwoman/payouts/deliver`, and
+  `/api/source/v1/superwoman/settlement-gateway/transfers` → 401
+  `OWNER_AUTHENTICATION_REQUIRED`, proving the routes exist behind owner auth.
+- `https://superwoman-gmm.onrender.com` → 404 `x-render-routing: no-server`.
+  That host does not exist as a service and is never configured.
+- Owner credentials (`GMM_OWNER_ID` / `GMM_OWNER_PASSWORD`) remain
+  server-side env only, never in the APK. The $1,500 live acceptance gate
+  stays BLOCK_TEST until external bank/rail authorization, a funded
+  provider, and recipient-side receipt are verified; no simulated success.
