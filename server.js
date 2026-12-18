@@ -602,6 +602,19 @@ function creditCardReadiness(env = process.env) {
     issuer_api_base_url: issuerApiHttps ? issuerApiBase.replace(/\/+$/, '') : null,
     issuer_credential_ref_configured: !!envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF'),
     google_wallet_token_ref_configured: !!envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'),
+    issuer_card_ref_configured: !!envText(env, 'GMM_CARD_ISSUER_CARD_ID'),
+    credential_verified: !!(envTrue(env, 'GMM_CARD_CREDENTIAL_VERIFIED') &&
+      envText(env, 'GMM_CARD_VERIFICATION_REF')),
+    activation_confirmed: envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED'),
+    tokenization_status: (envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
+      envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') &&
+      envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')) ? 'provisioned'
+      : (envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') ? 'issuer_pending' : 'not_started'),
+    google_wallet_provisioned: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
+      envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') &&
+      envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')),
+    verification_ref: envText(env, 'GMM_CARD_VERIFICATION_REF'),
+    verified_at: envText(env, 'GMM_CARD_VERIFIED_AT'),
     external_bank_link_ref_configured: !!envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'),
     approved_limit_minor: approvedLimit,
     available_credit_minor: gates.find((g) => g.id === 'available_credit_synchronized').met
@@ -615,6 +628,91 @@ function creditCardReadiness(env = process.env) {
       cardholder_name: displayAllowed ? cardholder : null,
       full_credentials_on_station: false,
     },
+  };
+}
+
+
+// ---------- wallet compatibility / card linking evidence ----------
+// Evidence registry only: issuer names, networks, non-secret references and
+// verification flags from server-side environment configuration. Full PAN,
+// security code, and Google Wallet tokens are never read, stored, returned,
+// or logged. A card is provisioned/instant-use ready only when issuer
+// credentials are verified, activation is confirmed, and issuer
+// tokenization into Google Wallet is evidenced. Nothing here creates
+// credentials, tokens, or an active claim.
+function walletCardEvidence(env, prefix, kind) {
+  const issuerName = envText(env, prefix + '_ISSUER_NAME');
+  const programId = envText(env, prefix + '_ISSUER_PROGRAM_ID');
+  const cardNetwork = envText(env, prefix + '_NETWORK');
+  const cardRef = envText(env, prefix + '_ISSUER_CARD_ID');
+  const last4Raw = digits(env[prefix + '_LAST4']);
+  const last4 = /^\d{4}$/.test(last4Raw) ? last4Raw : null;
+  const expiry = envText(env, prefix + '_EXPIRY');
+  const cardholder = envText(env, prefix + '_CARDHOLDER_NAME');
+  const verificationRef = envText(env, prefix + '_VERIFICATION_REF');
+  const credentialVerified = !!(envTrue(env, prefix + '_CREDENTIAL_VERIFIED') && verificationRef);
+  const activationConfirmed = envTrue(env, prefix + '_ISSUER_ACTIVATION_CONFIRMED');
+  const tokenRefConfigured = !!envText(env, prefix + '_GOOGLE_WALLET_TOKEN_REF') ||
+    (kind === 'sponsor_credit' && !!envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'));
+  const issuerVerified = !!(credentialVerified && activationConfirmed && cardRef &&
+    issuerName && programId && cardNetwork && verificationRef);
+  const googleWalletProvisioned = !!(issuerVerified &&
+    (envTrue(env, prefix + '_GOOGLE_WALLET_PROVISIONED') ||
+      (kind === 'sponsor_credit' && envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED'))) &&
+    tokenRefConfigured);
+  const displayAllowed = !!(issuerVerified && last4 && expiry && cardholder);
+  return {
+    card_kind: kind,
+    issuer_name: issuerName,
+    issuer_program_configured: !!programId,
+    card_network: cardNetwork,
+    issuer_card_ref_configured: !!cardRef,
+    credential_verified: credentialVerified,
+    activation_confirmed: activationConfirmed,
+    issuer_verified: issuerVerified,
+    tokenization_status: googleWalletProvisioned ? 'provisioned'
+      : (issuerVerified && tokenRefConfigured) ? 'tokenized'
+      : issuerVerified ? 'issuer_pending' : 'not_started',
+    google_wallet_provisioned: googleWalletProvisioned,
+    google_wallet_token_ref_configured: tokenRefConfigured,
+    instant_use_ready: googleWalletProvisioned,
+    verification_ref: verificationRef,
+    verified_at: envText(env, prefix + '_VERIFIED_AT'),
+    card_display: {
+      display_allowed: displayAllowed,
+      last4: displayAllowed ? last4 : null,
+      expiry: displayAllowed ? expiry : null,
+      cardholder_name: displayAllowed ? cardholder : null,
+      full_credentials_on_station: false,
+    },
+  };
+}
+function walletReadiness(env = process.env) {
+  const debit = walletCardEvidence(env, 'GMM_DEBIT_CARD', 'virtual_debit');
+  const creditEvidence = walletCardEvidence(env, 'GMM_CARD', 'sponsor_credit');
+  const credit = creditCardReadiness(env);
+  // Sponsor credit also needs every $150,000 activation gate; wallet
+  // evidence alone never makes it active or instant-use ready.
+  const creditProvisioned = !!(credit.active && creditEvidence.google_wallet_provisioned);
+  const sponsorCredit = {
+    ...creditEvidence,
+    credit_status: credit.status,
+    google_wallet_provisioned: creditProvisioned,
+    tokenization_status: creditProvisioned ? 'provisioned'
+      : creditEvidence.tokenization_status === 'provisioned' ? 'issuer_pending'
+      : creditEvidence.tokenization_status,
+    instant_use_ready: creditProvisioned,
+  };
+  return {
+    system: 'SUPERWOMAN_WALLET_COMPATIBILITY',
+    google_wallet: {
+      provisioning_requires_issuer_tokenization: true,
+      instant_use_requires_issuer_verification: true,
+      credentials_generated_by_station: false,
+      tokens_stored_by_station: false,
+    },
+    virtual_debit: debit,
+    sponsor_credit: sponsorCredit,
   };
 }
 
@@ -1573,10 +1671,15 @@ const server = http.createServer(async (req, res) => {
         banking: bankingSummary(),
         stations: 15,
         credit_card: creditCardReadiness(),
+        wallet: walletReadiness(),
         records: records.length,
       });
     }
 
+    if (req.method === 'GET' && pathname === '/v1/wallet/readiness') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { wallet: walletReadiness() });
+    }
     if (req.method === 'GET' && pathname === '/v1/credit-card/readiness') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { credit_card: creditCardReadiness() });
@@ -1617,6 +1720,6 @@ if (require.main === module) {
   });
 }
 module.exports = { server, _records: () => records, _collections: () => collections,
-  creditCardReadiness, architectureRegistry, moneyStateFor, selectFastestRail,
+  creditCardReadiness, walletReadiness, architectureRegistry, moneyStateFor, selectFastestRail,
   configuredRails, outboundConfig, computeFeeMinor, retryTransient, isTransientError,
   moneySources, moneyInfrastructure, seededAccounts };

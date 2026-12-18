@@ -194,3 +194,16 @@ External dependencies still required for real money movement: a funded
 rail webhook or Superwoman API owner credentials, issuer/sponsor-bank
 evidence for the credit card, custody verification refs, and provider
 verifiers (KYC/recipient/deposit) — all env-gated, none faked.
+
+## Wallet compatibility and card linking evidence
+
+`GET /v1/wallet/readiness` (authenticated; also included as `wallet` in
+`GET /v1/readiness`) reports virtual-debit and sponsor-credit issuer
+evidence from server-side environment configuration only: issuer/program/
+network names, non-secret card and verification references, credential
+verification, activation confirmation, tokenization status, Google Wallet
+provisioning, and masked display fields. A card is provisioned/instant-use
+ready only with verified credentials, confirmed activation, and issuer
+tokenization evidence; sponsor credit additionally requires every
+$150,000 activation gate. Full PAN, security code, and wallet tokens are
+never read, stored, returned, or logged, and no credentials are generated.
