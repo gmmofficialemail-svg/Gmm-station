@@ -207,6 +207,29 @@ test('sponsor credit card: NOT_ACTIVE with every gate unmet, no credentials show
   assert.equal((await check.json()).credit_card.status, 'NOT_ACTIVE');
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.credit_card.status, 'NOT_ACTIVE');
+  // Sponsor gates are named with evidence state; CVV is not issued and
+  // no credential value is ever returned.
+  assert.equal(cc.sponsor_gates.length, 10);
+  assert.equal(cc.sponsor_gates_met, 0);
+  assert.equal(cc.sponsor_gates_total, 10);
+  assert.ok(cc.sponsor_gates.every((g) => g.architecture === 'Sponsorship Integration'));
+  assert.ok(cc.sponsor_gates.every((g) => g.evidence.ref_configured === false));
+  assert.ok(cc.sponsor_gates.every((g) => g.evidence.externally_verified === false));
+  assert.equal(cc.cvv_status, 'cvv_not_issued');
+  assert.equal(cc.cvv_ready, false);
+  assert.equal(cc.credential_readiness.cvv_on_station, false);
+  assert.equal(cc.credential_readiness.cvv_generated_by_station, false);
+  assert.equal(cc.credential_readiness.reveal_channel, 'issuer_secure_channel_only');
+  assert.ok(cc.credential_readiness.unmet_before_cvv.includes('real_card_issued'));
+  assert.ok(cc.credential_readiness.unmet_before_cvv.includes('issuer_activation_confirmed'));
+  assert.ok(!('cvv' in cc) && !('security_code' in cc));
+  const gatesRes = await fetch(base + '/v1/credit-card/sponsor-gates', { headers: auth });
+  assert.equal(gatesRes.status, 200);
+  assert.equal((await gatesRes.json()).sponsor_gates.length, 10);
+  const credCheck = await fetch(base + '/v1/credit-card/credential-check',
+    { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(credCheck.status, 409);
+  assert.equal((await credCheck.json()).credential_readiness.cvv_status, 'cvv_not_issued');
 });
 
 test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
@@ -273,6 +296,26 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(cc.activation_status, 'activated_issuer_evidence');
   assert.equal(cc.available_credit_status, 'credited_issuer_synchronized');
   assert.equal(cc.credited_available_credit_minor, 15000000);
+  // Fully gated: CVV ready but issuer-held only; evidence ref values and
+  // any CVV value stay out of the answer.
+  assert.equal(cc.cvv_status, 'cvv_ready_issuer_held');
+  assert.equal(cc.cvv_ready, true);
+  assert.equal(cc.sponsor_gates_met, 10);
+  assert.ok(cc.sponsor_gates.every((g) => g.evidence.ref_valid_and_distinct));
+  assert.deepEqual(cc.credential_readiness.unmet_before_cvv, []);
+  const serialized = JSON.stringify(cc);
+  for (const secret of ['approval-1', 'funding-evidence-1', 'issuance-evidence-1',
+    'verify-card-1', 'token-1', 'vault-ref-1']) {
+    assert.ok(!serialized.includes(secret), secret);
+  }
+  // Issued but not activated: CVV exists with issuer, not yet usable.
+  assert.equal(pending.cvv_status, 'cvv_issued_pending_activation');
+  assert.equal(pending.cvv_ready, false);
+  assert.deepEqual(pending.credential_readiness.unmet_before_cvv,
+    ['issuer_activation_confirmed']);
+  // Sponsor approval skipped: no issuance/activation/CVV claim survives.
+  assert.equal(skipped.cvv_status, 'cvv_not_issued');
+  assert.equal(skipped.cvv_ready, false);
 });
 
 test('upgrade architectures: 4 new + existing 17 in registry and readiness', async () => {

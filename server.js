@@ -1069,11 +1069,50 @@ function creditCardReadiness(env = process.env) {
     ['authorization_settlement_verified', 'Real merchant authorization and settlement are verified'],
     ['available_credit_synchronized', 'Issuer available credit is synchronized with the GMM ledger'],
   ];
+  // Sponsor-gate evidence record (Sponsorship Integration architecture):
+  // each gate names its architecture, the evidence required, and whether
+  // a valid, distinct evidence reference is configured server-side.
+  // Reference VALUES are never returned (only configured/valid booleans
+  // and the env var name to set from real confirmation), and evidence is
+  // self-attested pending external verification, never externally verified.
+  const gateEvidence = {
+    issuer_program_approved: ['program', 'GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF',
+      'Issuer name/program id/network + program-approved flag + program evidence ref.'],
+    sponsor_credit_approved: ['sponsor', 'GMM_SPONSOR_CREDIT_APPROVAL_REF',
+      'Sponsorship Integration approval flag + approval ref + approved limit exactly 15000000 minor.'],
+    funding_verified: ['funding', 'GMM_SPONSOR_FUNDING_EVIDENCE_REF',
+      'Sponsorship funding facility ref + funding-verified flag + funding evidence ref.'],
+    issuer_api_contract_verified: ['contract', 'GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF',
+      'Public-HTTPS issuer API base + server-side credential ref + contract-verified flag + contract evidence ref.'],
+    real_card_issued: ['issuance', 'GMM_CARD_ISSUANCE_EVIDENCE_REF',
+      'Issuer card id + masked last4/expiry/cardholder + issuance evidence ref. Full PAN/CVV are never supplied to the station.'],
+    issuer_activation_confirmed: ['activation', 'GMM_CARD_VERIFICATION_REF',
+      'Issuer activation-confirmed + credential-verified flags + verification ref + non-future verified-at.'],
+    google_wallet_provisioned: ['wallet', 'GMM_GOOGLE_WALLET_TOKEN_REF',
+      'Issuer Google Wallet provisioning flag + token ref (token itself never stored).'],
+    external_bank_linked_verified: ['bank', 'GMM_EXTERNAL_BANK_LINK_REF',
+      'External bank linked + verified flags + bank link ref.'],
+    authorization_settlement_verified: ['settlement', 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF',
+      'Real merchant authorization/settlement verified flag + settlement evidence ref.'],
+    available_credit_synchronized: ['sync', 'GMM_CARD_LEDGER_SYNC_EVIDENCE_REF',
+      'Issuer available credit (<= $150,000.00) + ledger-sync verified flag + sync evidence ref.'],
+  };
   let priorMet = true;
-  const gates = order.map(([id, label]) => {
+  const gates = order.map(([id, label], idx) => {
     const met = !!(priorMet && raw[id]);
     priorMet = met;
-    return { id, label, met };
+    const [refKey, envName, required] = gateEvidence[id];
+    return { id, label, met,
+      architecture: 'Sponsorship Integration',
+      sequence: idx + 1,
+      evidence: {
+        ref_configured: !!refs[refKey],
+        ref_valid_and_distinct: !!refOk[refKey],
+        source_env: envName,
+        required_evidence: required,
+        externally_verified: false,
+        evidence_basis: met ? 'self_attested_pending_external_verification' : 'pending',
+      } };
   });
   const met = Object.fromEntries(gates.map((g) => [g.id, g.met]));
   const active = gates.every((g) => g.met);
@@ -1087,6 +1126,36 @@ function creditCardReadiness(env = process.env) {
     : met.issuer_program_approved ? 'issuer_program_approved_pending_sponsor_approval'
     : 'requested_pending_issuer_program';
   const nextGate = gates.find((g) => !g.met);
+  // CVV / credential readiness, truthfully: a security code exists only
+  // once the issuer has issued the card, and it is usable only once the
+  // issuer confirms activation + credential verification. The CVV itself
+  // is issuer-held: it is never generated, read, stored, returned, or
+  // logged by Superwoman, and no sponsor gate can invent one. Reveal, when
+  // ready, happens only through the issuer's secure channel.
+  const cvvReady = !!(met.real_card_issued && met.issuer_activation_confirmed);
+  const cvvStatus = cvvReady ? 'cvv_ready_issuer_held'
+    : met.real_card_issued ? 'cvv_issued_pending_activation'
+    : 'cvv_not_issued';
+  const gatesBeforeCvv = gates.slice(0,
+    gates.findIndex((g) => g.id === 'issuer_activation_confirmed') + 1);
+  const credentialReadiness = {
+    architecture: 'Sponsorship Integration',
+    status: cvvStatus,
+    cvv_status: cvvStatus,
+    cvv_ready: cvvReady,
+    cvv_ready_issuer_held: cvvReady,
+    credential_verified: !!met.issuer_activation_confirmed,
+    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'not_issued',
+    activation_status: met.issuer_activation_confirmed ? 'activated_issuer_evidence' : 'not_activated',
+    next_required_gate: nextGate ? nextGate.id : null,
+    unmet_before_cvv: gatesBeforeCvv.filter((g) => !g.met).map((g) => g.id),
+    reveal_channel: 'issuer_secure_channel_only',
+    cvv_generated_by_station: false,
+    cvv_on_station: false,
+    cvv_stored: false,
+    full_pan_on_station: false,
+    externally_verified: false,
+  };
   return {
     system: 'SUPERWOMAN_REAL_SPONSOR_FUNDED_CREDIT_CARD',
     ...evidenceBasis(gates.some((g) => g.met)),
@@ -1112,7 +1181,7 @@ function creditCardReadiness(env = process.env) {
     tokenization_status: met.google_wallet_provisioned ? 'provisioned'
       : (envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') ? 'issuer_pending' : 'not_started'),
     google_wallet_provisioned: !!met.google_wallet_provisioned,
-    verification_ref: met.issuer_activation_confirmed ? refs.activation : null,
+    verification_ref_configured: !!refs.activation,
     verified_at: verifiedAtValid ? verifiedAt : null,
     external_bank_link_ref_configured: !!envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'),
     approved_limit_minor: met.sponsor_credit_approved ? approvedLimit : null,
@@ -1122,6 +1191,13 @@ function creditCardReadiness(env = process.env) {
     available_credit_minor: active ? availableCredit : null,
     credited_available_credit_minor: active ? availableCredit : null,
     gates,
+    sponsor_gates: gates,
+    sponsor_gates_met: gates.filter((g) => g.met).length,
+    sponsor_gates_total: gates.length,
+    credential_readiness: credentialReadiness,
+    cvv_status: cvvStatus,
+    cvv_ready: cvvReady,
+    security_code_status: cvvStatus,
     unmet_requirements: gates.filter((g) => !g.met).map((g) => g.id),
     card_display: {
       display_allowed: displayAllowed,
@@ -1660,7 +1736,7 @@ function verificationRegistry(env = process.env) {
     item('sponsor_credit_150k', 'credit', 'SPONSORSHIP_INTEGRATION',
       credit.active ? selfAttested : pending,
       ['credit_use', 'credit_google_wallet'], credit.unmet_requirements,
-      'All 10 issuer/sponsor/funding/activation/Wallet/bank/settlement/sync gates with evidence refs.'),
+      'All 10 Sponsorship Integration sponsor gates (program/sponsor/funding/contract/issuance/activation/Wallet/bank/settlement/sync) with distinct evidence refs; CVV issuer-held only, never generated/stored/returned.'),
     item('sponsor_credit_google_wallet', 'google_pay', 'FULL_SERVICE_BANKING_OPERATING_PLATFORM',
       wallet.sponsor_credit.google_wallet_provisioned ? selfAttested : pending,
       ['credit_instant_use'],
@@ -3081,6 +3157,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && ['/v1/credit-card/readiness', '/v1/credit-card'].includes(pathname)) {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { credit_card: creditCardReadiness() });
+    }
+    if (req.method === 'GET' && pathname === '/v1/credit-card/sponsor-gates') {
+      if (!authorize(req, res)) return;
+      const readiness = creditCardReadiness();
+      return sendJson(res, 200, { credit_card: readiness,
+        sponsor_gates: readiness.sponsor_gates,
+        credential_readiness: readiness.credential_readiness });
+    }
+    if (req.method === 'POST' && pathname === '/v1/credit-card/credential-check') {
+      if (!authorize(req, res)) return;
+      // Evaluation only: reports CVV readiness (issuer-held) and names the
+      // sponsor gates still blocking it. It never returns a CVV value.
+      const readiness = creditCardReadiness();
+      return sendJson(res, readiness.cvv_ready ? 200 : 409,
+        { credit_card: readiness, credential_readiness: readiness.credential_readiness });
     }
     if (req.method === 'POST' && ['/v1/credit-card/activation-check', '/v1/credit-card/issuance-check', '/v1/credit-card/available-credit-check'].includes(pathname)) {
       if (!authorize(req, res)) return;

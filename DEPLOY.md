@@ -142,3 +142,14 @@ HTTPS), `GMM_CARD_ISSUER_CREDENTIAL_REF`, `GMM_CARD_ISSUER_CONTRACT_VERIFIED`,
 Available credit is credited/reported only when every gate is met.
 Full PAN/security code are never stored or returned. Evidence remains
 self-attested pending external verification.
+
+Sponsor-gate evidence is reported per gate at
+`GET /v1/credit-card/sponsor-gates` (architecture, sequence, required
+evidence, evidence-ref configured/valid-and-distinct booleans, source env
+name; ref values never returned). CVV readiness is reported in
+`credential_readiness` and checked at `POST /v1/credit-card/credential-check`
+(409 until issued + issuer-activated): `cvv_not_issued` →
+`cvv_issued_pending_activation` → `cvv_ready_issuer_held`. The CVV is
+issuer-held only — never generated, stored, returned, or logged by the
+station; reveal is through the issuer's secure channel only. Do not set
+any CVV/PAN env value; none is read.

@@ -45,7 +45,12 @@ Operations: station_backup, outside_certification.
   GMM_INCREASE_EVIDENCE_REF; plus identity verification ref + verified-at.
 - Debit/credit/Wallet: issuer program/card/activation/credential evidence,
   Google Wallet tokenization token refs (tokens never stored), credit
-  sponsor approval/funding/bank/settlement/sync evidence. See DEPLOY.md.
+  sponsor approval/funding/bank/settlement/sync evidence. Sponsor gates
+  are reported per gate with evidence configured/valid-distinct state
+  (ref values never returned); CVV readiness is issuer-held only
+  (cvv_not_issued / cvv_issued_pending_activation /
+  cvv_ready_issuer_held), never generated, stored, or returned. See
+  DEPLOY.md.
 - Identity rotation: GMM_WORKLOAD_IDENTITY_ROTATED_VERIFIED,
   GMM_WORKLOAD_IDENTITY_ROTATION_REF.
 - Backup: GMM_STATION_BACKUP_VERIFIED, GMM_STATION_BACKUP_EVIDENCE_REF.
