@@ -31,6 +31,8 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const dns = require('node:dns').promises;
+const net = require('node:net');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
@@ -67,6 +69,7 @@ function loadState() {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
+      processedEvents: Array.isArray(parsed.processed_events) ? parsed.processed_events.slice(-5000) : [],
       accountIdentity: (parsed.account_identity && typeof parsed.account_identity === 'object')
         ? parsed.account_identity : null };
   } catch (e) {
@@ -75,13 +78,14 @@ function loadState() {
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
     return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [] },
-      accountIdentity: null };
+      processedEvents: [], accountIdentity: null };
   }
 }
 const loadedState = loadState();
 let records = loadedState.records;
 let collections = loadedState.collections;
 let accountIdentityRegistry = loadedState.accountIdentity;
+let processedEvents = loadedState.processedEvents || [];
 // Synchronous atomic save before any success response: a crash/restart must
 // not lose a settlement the app was told about. Full card/account values are
 // never in records, so this file holds masked destinations only.
@@ -90,7 +94,7 @@ function saveRecords() {
   const tmp = DATA_FILE + '.tmp-' + process.pid;
   const fd = fs.openSync(tmp, 'w');
   try {
-    fs.writeSync(fd, JSON.stringify({ records, collections, account_identity: accountIdentityRegistry }, null, 2));
+    fs.writeSync(fd, JSON.stringify({ records, collections, account_identity: accountIdentityRegistry, processed_events: processedEvents.slice(-5000) }, null, 2));
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, DATA_FILE);
@@ -98,14 +102,30 @@ function saveRecords() {
 }
 
 // ---------- helpers ----------
-function sendJson(res, code, obj) {
+function sendJson(res, code, obj, extraHeaders = {}) {
   if (obj && obj.error && !obj.code) obj = { ...obj, code: obj.error };
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' });
+    'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    ...extraHeaders });
   res.end(body);
+}
+function clientIp(req) {
+  if (String(process.env.GMM_TRUST_PROXY || '').trim().toLowerCase() === 'true') {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (xff && net.isIP(xff)) return xff;
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+function pruneRateMap(map, now, windowMs = 60_000, maxEntries = 10000) {
+  for (const [k, v] of map) {
+    const recent = v.filter((t) => now - t < windowMs);
+    if (!recent.length) map.delete(k); else if (recent.length !== v.length) map.set(k, recent);
+  }
+  while (map.size > maxEntries) map.delete(map.keys().next().value);
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -127,11 +147,13 @@ function tokenMatches(provided, expected) {
 }
 const authFailures = new Map();
 function authorize(req, res) {
-  const ip = req.socket?.remoteAddress || 'unknown';
+  const ip = clientIp(req);
   const now = Date.now();
   const recent = (authFailures.get(ip) || []).filter((t) => now - t < 60_000);
-  if (authFailures.size > 10000) authFailures.clear();
-  if (recent.length >= 30) { sendJson(res, 429, { error: 'RATE_LIMITED' }); return false; }
+  if (authFailures.size > 10000) pruneRateMap(authFailures, now);
+  if (recent.length >= 30) {
+    sendJson(res, 429, { error: 'RATE_LIMITED' }, { 'Retry-After': '60' }); return false;
+  }
   const expected = process.env.GMM_WORKLOAD_IDENTITY;
   if (!expected) {
     sendJson(res, 503, { error: 'STATION_NOT_CONFIGURED',
@@ -147,15 +169,108 @@ function authorize(req, res) {
   return true;
 }
 const digits = (v) => String(v || '').replace(/\D/g, '');
+function sanitizeLast4(value) {
+  const v = String(value || '').trim();
+  return /^\d{4}$/.test(v) ? v : null;
+}
+function luhnValid(value) {
+  const d = digits(value);
+  if (!/^\d{13,19}$/.test(d)) return false;
+  let sum = 0; let alt = false;
+  for (let i = d.length - 1; i >= 0; i--) {
+    let n = d.charCodeAt(i) - 48;
+    if (alt) { n *= 2; if (n > 9) n -= 9; }
+    sum += n; alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+function cardExpiryValid(dest, now = new Date()) {
+  let month = Number(dest.expiration_month || dest.expiry_month || 0);
+  let year = Number(dest.expiration_year || dest.expiry_year || 0);
+  const text = String(dest.card_expiry || dest.expiry || '').trim();
+  if ((!month || !year) && text) {
+    const m = /^(\d{1,2})\s*[/-]\s*(\d{2}|\d{4})$/.exec(text);
+    if (!m) return false;
+    month = Number(m[1]); year = Number(m[2]); if (year < 100) year += 2000;
+  }
+  if (!(month >= 1 && month <= 12) || !(year >= 2000)) return false;
+  const endOfMonth = Date.UTC(year, month, 1) - 1;
+  const maxFuture = Date.UTC(now.getUTCFullYear() + 20, now.getUTCMonth(), now.getUTCDate());
+  return endOfMonth >= now.getTime() && endOfMonth <= maxFuture;
+}
+function expiryTextValid(text, now = new Date()) { return cardExpiryValid({ card_expiry: text }, now); }
+function emailValid(value) {
+  const v = String(value || '').trim();
+  return v.length >= 3 && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
+}
+function normalizeKind(kind) {
+  const k = String(kind || '').trim().toLowerCase();
+  if (['debit_card', 'debit', 'card'].includes(k)) return 'card';
+  return k;
+}
+const RECIPIENT_KINDS = ['card', 'bank', 'venmo', 'western_union', 'moneygram', 'cash_app', 'onepay'];
+const SELF_ATTESTED = 'self_attested_env_pending_external_verification';
+function evidenceBasis(hasEvidence) {
+  return { evidence_basis: hasEvidence ? SELF_ATTESTED : 'none', externally_verified: false };
+}
+function validEvidenceRef(value) {
+  const v = String(value || '').trim();
+  return v.length >= 4 && v.length <= 200 && !/\s/.test(v);
+}
+function destinationLast4Of(dest) {
+  if (!dest || typeof dest !== 'object') return null;
+  return sanitizeLast4(dest.card_last4) || sanitizeLast4(dest.bank_last4) ||
+    sanitizeLast4(dest.handle_last4) || null;
+}
+function providerReferenceOf(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const k of ['provider_reference', 'external_reference', 'rail_reference',
+      'network_reference', 'trace_number', 'reference']) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim() && !/^SW-/i.test(v.trim())) return v.trim();
+  }
+  return null;
+}
+function boundProviderEvidence(record, obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const ref = providerReferenceOf(obj);
+  if (!ref) return null;
+  if (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor !== record.amount_minor) return null;
+  if (String(obj.currency || '') !== 'USD' || record.currency !== 'USD') return null;
+  const expectedLast4 = destinationLast4Of(record.destination);
+  const gotLast4 = sanitizeLast4(obj.destination_last4 || obj.card_last4 || obj.bank_last4 || obj.handle_last4);
+  if (!expectedLast4 || gotLast4 !== expectedLast4) return null;
+  const expectedKind = normalizeKind(record.destination?.kind);
+  const gotKind = normalizeKind(obj.destination_kind || obj.kind);
+  if (!expectedKind || gotKind !== expectedKind) return null;
+  return { provider_reference: ref, amount_minor: obj.amount_minor, currency: 'USD',
+    destination_last4: gotLast4, destination_kind: gotKind };
+}
+function stampDelivered(record, bound, status) {
+  record.provider_reference = bound.provider_reference;
+  record.reference = bound.provider_reference;
+  record.external_receipt_verified = true;
+  record.status = 'delivered';
+  record.delivery_status = status || 'delivered';
+  record.settled_at = record.settled_at || new Date().toISOString();
+  record.message = 'Delivered by Superwoman to the destination.';
+  record.evidence = { reference: bound.provider_reference,
+    provider_reference: bound.provider_reference, settled_at: record.settled_at,
+    amount_minor: record.amount_minor, currency: record.currency,
+    destination_last4: bound.destination_last4, destination_kind: bound.destination_kind,
+    source: 'bound_provider_evidence', external_receipt_verified: true,
+    received_at: new Date().toISOString() };
+  record.updated_at = new Date().toISOString();
+}
 function maskDestination(dest) {
   if (!dest || typeof dest !== 'object') return { kind: 'unknown' };
   const card = digits(dest.card_number);
   const acct = digits(dest.account_number);
   return {
-    kind: dest.kind || dest.type || (card ? 'debit_card' : 'unknown'),
+    kind: normalizeKind(dest.kind || dest.type || (card ? 'card' : 'unknown')) || 'unknown',
     name: dest.name || dest.recipient_name || dest.full_name || null,
-    card_last4: card ? card.slice(-4) : (dest.card_last4 || null),
-    bank_last4: acct ? acct.slice(-4) : (dest.bank_last4 || null),
+    card_last4: card.length >= 4 ? card.slice(-4) : sanitizeLast4(dest.card_last4),
+    bank_last4: acct.length >= 4 ? acct.slice(-4) : sanitizeLast4(dest.bank_last4),
     rail: dest.rail || null,
     handle_last4: (dest.handle || dest.recipient_handle) ? String(dest.handle || dest.recipient_handle).slice(-4) : null,
     city: dest.address?.city || dest.city || null,
@@ -196,6 +311,8 @@ function publicRecord(r) {
     sponsorship: r.sponsorship || null,
     delivery_status: r.delivery_status || null,
     provider_reference: r.provider_reference || null,
+    destination_last4: destinationLast4Of(r.destination),
+    destination_kind: normalizeKind(r.destination?.kind) || null,
     external_receipt_verified: !!r.external_receipt_verified,
     verification: r.external_receipt_verified ? 'external_confirmed' : 'recipient_verifies',
     evidence: r.evidence || null,
@@ -234,34 +351,66 @@ function mergeRecipient(body) {
 }
 function recipientProblems(dest) {
   const problems = [];
-  const kind = String(dest.kind || dest.type || dest.rail || '').toLowerCase();
-  if (!dest.name && !dest.full_name && !dest.recipient_name) problems.push('recipient_name');
+  if (!dest || typeof dest !== 'object') return ['recipient'];
+  const kind = normalizeKind(dest.kind || dest.type || dest.rail || '');
+  const name = String(dest.name || dest.full_name || dest.recipient_name || '').trim();
+  if (name.length < 2 || name.length > 120) problems.push('recipient_name');
   const address = dest.address || {};
-  if (!(address.street || dest.street || dest.street_address)) problems.push('street_address');
-  if (!(address.city || dest.city)) problems.push('city');
-  if (!(address.state || dest.state)) problems.push('state');
-  if (!(address.postal_code || address.zip || dest.postal_code || dest.zip)) problems.push('postal_code');
-  if (!(address.country || dest.country)) problems.push('country');
-  if (digits(dest.phone).length < 7) problems.push('phone');
-  if (!String(dest.email || '').includes('@')) problems.push('email');
-  if (kind === 'card' || kind === 'debit_card' || kind === 'debit') {
-    if (digits(dest.card_number).length < 12) problems.push('card_number');
-    if (!(dest.expiration_month || dest.card_expiry || dest.expiry)) problems.push('card_expiry');
-    if (!(dest.cardholder_name || dest.name || dest.recipient_name)) problems.push('cardholder_name');
-    if (!(dest.billing_postal_code || dest.billing_zip || address.postal_code || address.zip)) problems.push('billing_postal_code');
-  } else if (kind === 'bank') {
-    if (digits(dest.routing_number).length !== 9) problems.push('routing_number');
-    if (digits(dest.account_number).length < 4) problems.push('account_number');
-  } else if (kind === 'venmo') {
-    const hasAccount = digits(dest.routing_number).length === 9 && digits(dest.account_number).length >= 4;
-    const hasHandle = !!(dest.handle || dest.recipient_handle || dest.email || dest.phone);
-    if (!hasAccount && !hasHandle) problems.push('venmo_handle_or_account');
-  } else if (['western_union','moneygram','cash_app','onepay'].includes(kind)) {
-    if (!(dest.handle || dest.recipient_handle || dest.account_number || dest.email || dest.phone)) problems.push('recipient_handle');
+  const street = String(address.street || dest.street || dest.street_address || '').trim();
+  const city = String(address.city || dest.city || '').trim();
+  const state = String(address.state || dest.state || '').trim();
+  const postal = String(address.postal_code || address.zip || dest.postal_code || dest.zip || '').trim();
+  const country = String(address.country || dest.country || '').trim();
+  if (street.length < 3 || street.length > 200) problems.push('street_address');
+  if (city.length < 2 || city.length > 100) problems.push('city');
+  if (!/^[A-Za-z]{2}$/.test(country)) problems.push('country');
+  const isUs = country.toUpperCase() === 'US';
+  if (isUs) {
+    if (!/^[A-Za-z]{2}$/.test(state)) problems.push('state');
+    if (!/^\d{5}(-\d{4})?$/.test(postal)) problems.push('postal_code');
   } else {
-    const hasDestination = digits(dest.card_number).length >= 12 ||
-      digits(dest.account_number).length >= 4 || dest.handle || dest.recipient_handle;
-    if (!hasDestination) problems.push('destination_identifier');
+    if (!state) problems.push('state');
+    if (!postal) problems.push('postal_code');
+  }
+  const phoneDigits = digits(dest.phone);
+  if (phoneDigits.length < 7 || phoneDigits.length > 15) problems.push('phone');
+  if (!emailValid(dest.email)) problems.push('email');
+  if (!RECIPIENT_KINDS.includes(kind)) { problems.push('destination_kind'); return problems; }
+  const cardDigits = digits(dest.card_number);
+  const routingDigits = digits(dest.routing_number);
+  const accountDigits = digits(dest.account_number);
+  const handle = String(dest.handle || dest.recipient_handle || '').trim();
+  const hasCardFields = !!(cardDigits || dest.expiration_month || dest.expiration_year ||
+    dest.card_expiry || dest.expiry || dest.cardholder_name || dest.security_code || dest.cvv);
+  const hasBankFields = !!(routingDigits || accountDigits);
+  if (kind === 'card') {
+    if (hasBankFields || handle) problems.push('destination_kind_fields_mismatch');
+    if (!luhnValid(cardDigits)) problems.push('card_number');
+    if (!cardExpiryValid(dest)) problems.push('card_expiry');
+    if (!String(dest.cardholder_name || name).trim()) problems.push('cardholder_name');
+    const billing = String(dest.billing_postal_code || dest.billing_zip || postal).trim();
+    if (isUs && !/^\d{5}(-\d{4})?$/.test(billing)) problems.push('billing_postal_code');
+    else if (!billing) problems.push('billing_postal_code');
+  } else if (kind === 'bank' || kind === 'venmo') {
+    if (hasCardFields) problems.push('destination_kind_fields_mismatch');
+    const hasRouting = routingDigits.length > 0;
+    const hasAccount = accountDigits.length > 0;
+    if (kind === 'bank' || hasRouting || hasAccount) {
+      if (hasRouting !== hasAccount) problems.push('routing_account_pair');
+      else {
+        if (!abaRoutingValid(routingDigits)) problems.push('routing_number');
+        if (accountDigits.length < 4 || accountDigits.length > 17) problems.push('account_number');
+        const acctType = String(dest.account_type || 'checking').toLowerCase();
+        if (!['checking', 'savings'].includes(acctType)) problems.push('account_type');
+      }
+    } else if (!handle && !emailValid(dest.email) && phoneDigits.length < 7) {
+      problems.push('venmo_handle_or_account');
+    }
+    if (handle && (handle.length < 2 || handle.length > 64)) problems.push('recipient_handle');
+  } else {
+    if (hasCardFields || routingDigits) problems.push('destination_kind_fields_mismatch');
+    const ref = handle || String(dest.account_number || '').trim();
+    if (ref.length < 2 || ref.length > 64) problems.push('recipient_handle');
   }
   return problems;
 }
@@ -269,7 +418,8 @@ function recipientProblems(dest) {
 // ---------- Superwoman API token cache (no login per send) ----------
 let tokenCache = { token: null, expiresAt: 0 };
 async function architectureToken(forceRefresh = false) {
-  if (!SUPERWOMAN_API_BASE_URL.startsWith('https://')) throw new Error('GMM_API_BASE_URL_MUST_BE_HTTPS');
+  if (!isPublicHttpsUrl(SUPERWOMAN_API_BASE_URL)) throw new Error('GMM_API_BASE_URL_NOT_PUBLIC_HTTPS');
+  await assertPublicHttpsUrl(SUPERWOMAN_API_BASE_URL);
   const now = Date.now();
   if (!forceRefresh && tokenCache.token && tokenCache.expiresAt > now + 30_000) {
     return tokenCache.token;
@@ -280,9 +430,14 @@ async function architectureToken(forceRefresh = false) {
     body: JSON.stringify({ owner_id: process.env.GMM_OWNER_ID,
       password: process.env.GMM_OWNER_PASSWORD }) });
   if (!login.ok) throw new Error('GMM_API_LOGIN_FAILED_' + login.status);
-  const j = await login.json();
-  const ttlMs = Number(j.expires_in || 900) * 1000;
-  tokenCache = { token: j.access_token, expiresAt: now + ttlMs };
+  const j = await login.json().catch(() => ({}));
+  const token = typeof j.access_token === 'string' ? j.access_token.trim() : '';
+  if (token.length < 8 || token.length > 4096 || /\s/.test(token)) {
+    throw new Error('GMM_API_TOKEN_INVALID');
+  }
+  const ttlSeconds = Math.min(3600, Math.max(60,
+    Number.isFinite(Number(j.expires_in)) ? Number(j.expires_in) : 900));
+  tokenCache = { token, expiresAt: now + ttlSeconds * 1000 };
   return tokenCache.token;
 }
 async function apiFetch(pathname, opts = {}, retryAuth = true) {
@@ -361,14 +516,27 @@ async function submitDelivery(record, recipientWhole) {
     if (!sourceAccountId) throw new Error('GMM_SOURCE_ACCOUNT_REQUIRED');
     const deliveryKey = crypto.createHash('sha256')
       .update('delivery:' + record.idempotency_key).digest('hex');
-    const created = await apiFetch(SUPERWOMAN_API_ENDPOINTS.deliveries, {
+    if (record.stage_api_create_unknown && !record.superwoman_transfer_id) {
+      record.status = 'processing'; record.reconciliation_required = true;
+      record.delivery_status = 'outcome_unknown_reconcile';
+      record.message = 'The outgoing submission outcome is unknown; reconcile before any resend so this cannot double-pay.';
+      record.updated_at = new Date().toISOString();
+      return record;
+    }
+    let created;
+    try {
+      created = await apiFetch(SUPERWOMAN_API_ENDPOINTS.deliveries, {
       method: 'POST', headers: { 'Idempotency-Key': deliveryKey },
       body: JSON.stringify({
         source_account_id: sourceAccountId,
         recipient_token: destinationFingerprint(recipientWhole, record.rail, record.source_gmm_routing_code).slice(0, 32),
-        destination: recipientWhole, // complete recipient, whole
-        recipient: recipientWhole,
+        destination: recipientWhole, // complete recipient, whole, once only
         rail: record.rail, amount_minor: record.amount_minor, currency: record.currency }) });
+    } catch (e) {
+      record.stage_api_create_unknown = true; record.reconciliation_required = true;
+      saveRecords();
+      throw new Error('GMM_API_OUTCOME_UNKNOWN:' + String(e.message || e));
+    }
     const createdJson = await created.json().catch(() => ({}));
     if (!created.ok || !createdJson.transfer_id) {
       throw new Error('GMM_DELIVERY_CREATE_FAILED_' + created.status + ':' +
@@ -377,25 +545,43 @@ async function submitDelivery(record, recipientWhole) {
     record.superwoman_transfer_id = createdJson.transfer_id;
     record.stage_api_created = true; saveRecords();
     const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key).digest('hex');
-    const delivered = record.stage_api_delivered ? null : await apiFetch(SUPERWOMAN_API_ENDPOINTS.payoutDeliver, {
-      method: 'POST', headers: { 'Idempotency-Key': deliverKey },
-      body: JSON.stringify({ transfer_id: createdJson.transfer_id }) });
+    let delivered = null;
+    if (!record.stage_api_delivered) {
+      try {
+        delivered = await apiFetch(SUPERWOMAN_API_ENDPOINTS.payoutDeliver, {
+          method: 'POST', headers: { 'Idempotency-Key': deliverKey },
+          body: JSON.stringify({ transfer_id: createdJson.transfer_id }) });
+      } catch (e) {
+        record.reconciliation_required = true; saveRecords();
+        throw new Error('GMM_API_OUTCOME_UNKNOWN:' + String(e.message || e));
+      }
+    }
     const deliveredJson = delivered ? await delivered.json().catch(() => ({})) : {};
     if (delivered && !delivered.ok) {
       throw new Error('GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' +
         (deliveredJson.error || 'UNKNOWN'));
     }
     record.delivery_status = deliveredJson.status || (record.delivery_status !== 'submitting' ? record.delivery_status : 'submitted');
-    record.provider_reference = deliveredJson.provider_reference || record.provider_reference;
     record.stage_api_delivered = true; saveRecords();
-    if (!['delivered','paid','credited','completed','received','settled'].includes(String(record.delivery_status).toLowerCase())) {
+    const apiStatus = String(record.delivery_status).toLowerCase();
+    if (['delivered','paid','credited','completed','received','settled'].includes(apiStatus)) {
+      const bound = boundProviderEvidence(record, deliveredJson);
+      if (!bound) {
+        record.status = 'processing'; record.reconciliation_required = true;
+        record.message = 'Superwoman API reported ' + apiStatus +
+          ' without bound provider evidence (provider reference, amount, currency, destination). Receipt is not verified; reconcile before calling this delivered.';
+        record.updated_at = new Date().toISOString();
+        saveRecords();
+        return record;
+      }
+      record.bound_evidence = bound;
+      if (apiStatus !== 'settled') stampDelivered(record, bound, apiStatus);
+      else record.provider_reference = bound.provider_reference;
+    } else {
       record.status = 'processing';
       record.message = 'Superwoman API accepted the send; settlement is still in progress.';
       record.updated_at = new Date().toISOString();
       return record;
-    }
-    if (['delivered','paid','credited','completed','received'].includes(String(record.delivery_status).toLowerCase())) {
-      record.external_receipt_verified = true;
     }
   }
 
@@ -404,22 +590,27 @@ async function submitDelivery(record, recipientWhole) {
     if (railOutcome === 'processing') return record;
   }
 
-  record.sponsorship = { ...sponsorshipBlock(record), authorized: true, authorization_status: 'accepted_by_outgoing_path', authorized_at: new Date().toISOString() };
-  // Settle. Receipt is stamped after this, never before.
-  if (!process.env.GMM_RAIL_WEBHOOK_URL && !record.stage_api_delivered) {
-    record.delivery_status = record.delivery_status || 'sponsorship_settled';
+  if (!record.bound_evidence && !record.external_receipt_verified) {
+    record.status = 'processing';
+    record.message = 'Outgoing submission is in progress; settlement is not confirmed yet.';
+    record.updated_at = new Date().toISOString();
+    saveRecords();
+    return record;
   }
-  record.reference = record.rail_reference || record.provider_reference || swReference(record);
-  record.settled_at = new Date().toISOString();
+  record.sponsorship = { ...sponsorshipBlock(record), authorized: true, authorization_status: 'accepted_by_outgoing_path', authorized_at: new Date().toISOString() };
+  const bound = record.bound_evidence;
+  record.reference = bound.provider_reference;
+  record.provider_reference = bound.provider_reference;
+  record.settled_at = record.settled_at || new Date().toISOString();
   record.status = record.external_receipt_verified ? 'delivered' : 'settled';
   record.message = record.external_receipt_verified
     ? 'Delivered by Superwoman to the destination.'
-    : 'Settled by Superwoman through Sponsorship Integration. Recipient verifies receipt on their account or card.';
+    : 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
   record.evidence = {
-    reference: record.reference, settled_at: record.settled_at,
-    amount_minor: record.amount_minor, currency: record.currency,
-    destination_last4: record.destination.card_last4 || record.destination.bank_last4 || null,
-    source: 'superwoman-sponsorship-integration',
+    reference: bound.provider_reference, provider_reference: bound.provider_reference,
+    settled_at: record.settled_at, amount_minor: record.amount_minor,
+    currency: record.currency, destination_last4: bound.destination_last4,
+    destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
     external_receipt_verified: !!record.external_receipt_verified,
     received_at: new Date().toISOString() };
   record.updated_at = new Date().toISOString();
@@ -438,19 +629,18 @@ async function verifyAfterDelivery(record) {
             encodeURIComponent(record.reference || ''))
             .replace('{transfer_id}', encodeURIComponent(record.id))
         : null);
-    if (statusUrl && isPublicHttpsUrl(statusUrl)) {
+    if (statusUrl && isPublicHttpsUrl(statusUrl) && await assertPublicHttpsUrl(statusUrl).then(() => true).catch(() => false)) {
       const res = await fetchKeepAlive(statusUrl, { headers: {
         ...(process.env.GMM_RAIL_WEBHOOK_SECRET
           ? { 'X-GMM-Signature': crypto.createHmac('sha256',
               process.env.GMM_RAIL_WEBHOOK_SECRET).update(record.id).digest('hex') }
           : {}) } });
       const j = await res.json().catch(() => ({}));
-      if (res.ok && ['delivered', 'paid', 'credited', 'completed', 'received']
-          .includes(String(j.status || '').toLowerCase())) {
-        record.external_receipt_verified = true;
-        record.status = 'delivered';
-        record.message = 'Delivered by Superwoman to the destination.';
-        if (record.evidence) record.evidence.external_receipt_verified = true;
+      const st = String(j.status || '').toLowerCase();
+      if (res.ok && ['delivered', 'paid', 'credited', 'completed', 'received'].includes(st)) {
+        const bound = boundProviderEvidence(record, j);
+        if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
+        else record.reconciliation_required = true;
       }
     } else if (record.superwoman_transfer_id) {
       const res = await apiFetch(
@@ -458,14 +648,13 @@ async function verifyAfterDelivery(record) {
         encodeURIComponent(record.superwoman_transfer_id));
       const j = await res.json().catch(() => ({}));
       if (res.ok && j.status) {
-        record.delivery_status = j.status;
-        if (j.provider_reference) record.provider_reference = j.provider_reference;
-        if (['delivered','paid','credited','completed','received'].includes(String(j.status).toLowerCase())) {
-          record.external_receipt_verified = true;
-          record.status = 'delivered';
-          record.reference = record.provider_reference || record.reference;
-          record.message = 'Delivered by Superwoman to the destination.';
-          if (record.evidence) record.evidence.external_receipt_verified = true;
+        const st = String(j.status).toLowerCase();
+        if (['delivered','paid','credited','completed','received'].includes(st)) {
+          const bound = boundProviderEvidence(record, j);
+          if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
+          else { record.delivery_status = j.status; record.reconciliation_required = true; }
+        } else {
+          record.delivery_status = j.status;
         }
       }
     }
@@ -486,7 +675,9 @@ function executeOnce(record, recipientWhole) {
       record.status = 'processing'; // resumable, never stranded, never re-created
       record.delivery_status = 'resume_pending';
       record.last_error = String(e.message || e);
-      record.message = /OUTGOING_PATH_NOT_CONFIGURED|NOT_SECURELY_CONFIGURED|SOURCE_ROUTING|SOURCE_ACCOUNT/.test(record.last_error) ? 'Outgoing path is not configured on her station yet. No money left the ledger; this send resumes once it is configured.' : 'Superwoman is delivering to the destination. Retry with the same key resumes this send.';
+      record.message = /OUTCOME_UNKNOWN|UNBOUND/.test(record.last_error)
+        ? 'The outgoing submission outcome is unknown or unbound; reconcile with the provider before any resend so this cannot double-pay or be called delivered without proof.'
+        : /OUTGOING_PATH_NOT_CONFIGURED|NOT_SECURELY_CONFIGURED|SOURCE_ROUTING|SOURCE_ACCOUNT/.test(record.last_error) ? 'Outgoing path is not configured on her station yet. No money left the ledger; this send resumes once it is configured.' : 'Superwoman is delivering to the destination. Retry with the same key resumes this send.';
       record.updated_at = new Date().toISOString();
     }
     saveRecords();
@@ -498,20 +689,61 @@ function executeOnce(record, recipientWhole) {
   return p;
 }
 
+function isPrivateOrReservedIp(ip) {
+  const v = String(ip || '').trim().toLowerCase();
+  if (net.isIPv4(v)) {
+    const [a, b] = v.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 88 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0);
+  }
+  if (net.isIPv6(v)) {
+    if (v === '::1' || v === '::') return true;
+    if (/^fe[89ab]/.test(v)) return true;
+    if (/^f[cd]/.test(v)) return true;
+    if (v.startsWith('ff')) return true;
+    if (v.startsWith('2001:db8')) return true;
+    const mapped = /::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+    if (mapped) return isPrivateOrReservedIp(mapped[1]);
+    return false;
+  }
+  return true;
+}
 function isPublicHttpsUrl(value) {
   let u; try { u = new URL(value); } catch { return false; }
   if (u.protocol !== 'https:') return false;
-  const host = u.hostname.toLowerCase();
-  return !(host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
-    /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '::1' || host.startsWith('169.254.'));
+  if (u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') ||
+      host.endsWith('.local') || host.endsWith('.internal') ||
+      host === 'metadata.google.internal') return false;
+  if (net.isIP(host)) return !isPrivateOrReservedIp(host);
+  if (!host.includes('.')) return false;
+  return true;
+}
+async function assertPublicHttpsUrl(value) {
+  if (!isPublicHttpsUrl(value)) throw new Error('URL_NOT_PUBLIC_HTTPS');
+  const host = new URL(value).hostname.toLowerCase();
+  if (net.isIP(host)) return true;
+  let answers;
+  try { answers = await dns.lookup(host, { all: true }); }
+  catch { throw new Error('URL_DNS_LOOKUP_FAILED'); }
+  if (!answers.length || answers.some((a) => isPrivateOrReservedIp(a.address))) {
+    throw new Error('URL_RESOLVES_TO_PRIVATE_ADDRESS');
+  }
+  return true;
 }
 
 // ---------- signed status callback (SSRF-guarded) ----------
 async function fireStatusCallback(record) {
   const callbackUrl = record.callback_url;
   if (!callbackUrl || !process.env.GMM_WORKLOAD_IDENTITY) return;
-  if (!isPublicHttpsUrl(callbackUrl)) return;
+  try { await assertPublicHttpsUrl(callbackUrl); } catch { return; }
   const payload = JSON.stringify(publicRecord(record));
   const signature = crypto.createHmac('sha256', process.env.GMM_WORKLOAD_IDENTITY)
     .update(payload).digest('hex');
@@ -541,7 +773,7 @@ function envMinor(env, name) {
   return Number.isSafeInteger(n) ? n : null;
 }
 function creditCardReadiness(env = process.env) {
-  const requested = Math.max(envMinor(env, 'GMM_SPONSOR_CREDIT_REQUESTED_MINOR') || 0, 15000000);
+  const requested = 15000000; // fixed $150,000.00; env cannot inflate it
   const approvedLimit = envMinor(env, 'GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR');
   const availableCredit = envMinor(env, 'GMM_CARD_AVAILABLE_CREDIT_MINOR');
   const issuerName = envText(env, 'GMM_CARD_ISSUER_NAME');
@@ -559,7 +791,9 @@ function creditCardReadiness(env = process.env) {
       met: !!(issuerName && issuerProgramId && cardNetwork && envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED')) },
     { id: 'sponsor_credit_approved',
       label: 'Sponsorship Integration has approved the $150,000.00 allocation / credit limit',
-      met: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') && approvedLimit !== null && approvedLimit >= requested) },
+      met: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') &&
+        validEvidenceRef(envText(env, 'GMM_SPONSOR_CREDIT_APPROVAL_REF')) &&
+        approvedLimit !== null && approvedLimit >= requested) },
     { id: 'funding_verified',
       label: 'Verified funding or credit facility is in place',
       met: !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') && envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF')) },
@@ -569,10 +803,13 @@ function creditCardReadiness(env = process.env) {
         envTrue(env, 'GMM_CARD_ISSUER_CONTRACT_VERIFIED')) },
     { id: 'real_card_issued',
       label: 'Issuer has issued a real virtual credit card',
-      met: !!(envText(env, 'GMM_CARD_ISSUER_CARD_ID') && last4 && expiry && cardholder) },
+      met: !!(envText(env, 'GMM_CARD_ISSUER_CARD_ID') && last4 &&
+        expiryTextValid(expiry) && cardholder) },
     { id: 'issuer_activation_confirmed',
       label: 'Issuer has confirmed activation',
-      met: envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED') },
+      met: !!(envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED') &&
+        validEvidenceRef(envText(env, 'GMM_CARD_VERIFICATION_REF')) &&
+        envText(env, 'GMM_CARD_ISSUER_CARD_ID')) },
     { id: 'google_wallet_provisioned',
       label: 'Google Wallet provisioning is confirmed by the issuer',
       met: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
@@ -589,13 +826,16 @@ function creditCardReadiness(env = process.env) {
         envText(env, 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF')) },
     { id: 'available_credit_synchronized',
       label: 'Issuer available credit is synchronized with the GMM ledger',
-      met: !!(availableCredit !== null && envTrue(env, 'GMM_CARD_LEDGER_SYNC_VERIFIED') &&
-        (approvedLimit === null || availableCredit <= approvedLimit)) },
+      met: !!(availableCredit !== null && approvedLimit !== null &&
+        availableCredit <= approvedLimit &&
+        envTrue(env, 'GMM_CARD_LEDGER_SYNC_VERIFIED') &&
+        validEvidenceRef(envText(env, 'GMM_CARD_LEDGER_SYNC_EVIDENCE_REF'))) },
   ];
   const active = gates.every((g) => g.met);
-  const displayAllowed = !!(active && last4 && expiry && cardholder);
+  const displayAllowed = !!(active && last4 && expiryTextValid(expiry) && cardholder);
   return {
     system: 'SUPERWOMAN_REAL_SPONSOR_FUNDED_CREDIT_CARD',
+    ...evidenceBasis(active),
     status: active ? 'ACTIVE' : 'NOT_ACTIVE',
     active,
     requested_amount_minor: requested,
@@ -660,14 +900,18 @@ function walletCardEvidence(env, prefix, kind) {
   const activationConfirmed = envTrue(env, prefix + '_ISSUER_ACTIVATION_CONFIRMED');
   const tokenRefConfigured = !!envText(env, prefix + '_GOOGLE_WALLET_TOKEN_REF') ||
     (kind === 'sponsor_credit' && !!envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'));
+  const verifiedAt = envText(env, prefix + '_VERIFIED_AT');
   const issuerVerified = !!(credentialVerified && activationConfirmed && cardRef &&
-    issuerName && programId && cardNetwork && verificationRef);
+    issuerName && programId && cardNetwork && validEvidenceRef(verificationRef) &&
+    last4 && expiryTextValid(expiry) && cardholder &&
+    verifiedAt && Number.isFinite(Date.parse(verifiedAt)));
   const googleWalletProvisioned = !!(issuerVerified &&
     (envTrue(env, prefix + '_GOOGLE_WALLET_PROVISIONED') ||
       (kind === 'sponsor_credit' && envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED'))) &&
     tokenRefConfigured);
-  const displayAllowed = !!(issuerVerified && last4 && expiry && cardholder);
+  const displayAllowed = !!(issuerVerified && last4 && expiryTextValid(expiry) && cardholder);
   return {
+    ...evidenceBasis(issuerVerified),
     card_kind: kind,
     issuer_name: issuerName,
     issuer_program_configured: !!programId,
@@ -746,15 +990,23 @@ function abaRoutingValid(value) {
 }
 function accountIdentityReadiness(env = process.env, registered = accountIdentityRegistry) {
   const abaRaw = digits(env.GMM_EXTERNAL_ABA_ROUTING_NUMBER);
-  const abaVerified = !!(envTrue(env, 'GMM_EXTERNAL_ABA_VERIFIED') && abaRoutingValid(abaRaw));
+  const identityEvidenceRef = envText(env, 'GMM_ACCOUNT_IDENTITY_VERIFICATION_REF');
+  const identityVerifiedAt = envText(env, 'GMM_ACCOUNT_IDENTITY_VERIFIED_AT');
+  const identityEvidence = validEvidenceRef(identityEvidenceRef) &&
+    !!identityVerifiedAt && Number.isFinite(Date.parse(identityVerifiedAt));
+  const abaVerified = !!(envTrue(env, 'GMM_EXTERNAL_ABA_VERIFIED') &&
+    abaRoutingValid(abaRaw) && identityEvidence);
   const increaseRefConfigured = !!envText(env, 'GMM_INCREASE_ACCOUNT_REF');
-  const increaseVerified = !!(envTrue(env, 'GMM_INCREASE_EXTERNAL_VERIFIED') && increaseRefConfigured);
+  const increaseVerified = !!(envTrue(env, 'GMM_INCREASE_EXTERNAL_VERIFIED') &&
+    increaseRefConfigured && identityEvidence);
   const sponsorName = envText(env, 'GMM_SPONSOR_NAME');
   const sponsorRefConfigured = !!envText(env, 'GMM_SPONSOR_REF');
-  const sponsorVerified = !!(envTrue(env, 'GMM_SPONSOR_VERIFIED') && sponsorRefConfigured);
+  const sponsorVerified = !!(envTrue(env, 'GMM_SPONSOR_VERIFIED') &&
+    sponsorRefConfigured && validEvidenceRef(envText(env, 'GMM_SPONSOR_EVIDENCE_REF')));
   const reg = registered && typeof registered === 'object' ? registered : null;
   return {
     system: 'SUPERWOMAN_ARCHITECTURE_ACCOUNT_IDENTITY',
+    ...evidenceBasis(abaVerified || increaseVerified || sponsorVerified),
     architecture_issued: true,
     issued_by: ACCOUNT_IDENTITY_ISSUERS,
     internal_verification_status: reg ? 'verified' : 'awaiting_app_registration',
@@ -781,7 +1033,7 @@ function accountIdentityReadiness(env = process.env, registered = accountIdentit
   };
 }
 function registerAccountIdentity(body) {
-  const accountLast4 = digits(body?.account_last4).slice(-4);
+  const accountLast4 = sanitizeLast4(body?.account_last4);
   const routingCode = String(body?.routing_code || '').trim().toUpperCase();
   const verificationRef = String(body?.verification_ref || '').trim();
   const issuedBy = Array.isArray(body?.issued_by) ? body.issued_by.map(String) : [];
@@ -793,8 +1045,14 @@ function registerAccountIdentity(body) {
     if (!issuedBy.includes(issuer)) missing.push('issued_by:' + issuer);
   }
   if (missing.length) return { error: 'ACCOUNT_IDENTITY_INCOMPLETE', missing };
-  const now = new Date().toISOString();
   const prior = accountIdentityRegistry;
+  if (prior && (prior.account_last4 !== accountLast4 ||
+      prior.routing_code !== routingCode ||
+      prior.verification_ref !== verificationRef)) {
+    return { error: 'ACCOUNT_IDENTITY_ALREADY_REGISTERED',
+      message: 'A different account identity is already registered; rotation requires operator verification.' };
+  }
+  const now = new Date().toISOString();
   accountIdentityRegistry = {
     account_holder: String(body.account_holder || 'Corvette').slice(0, 80),
     account_type: String(body.account_type || 'Checking').slice(0, 40),
@@ -840,9 +1098,10 @@ const EXISTING_ARCHITECTURES = [
   ['SUPERWOMAN_ANDROID_DASHBOARD_AND_UI_INTEGRATION', 'Superwoman Android dashboard and UI integration'],
 ];
 function outgoingConfigured(env = process.env) {
-  return !!((env.GMM_RAIL_WEBHOOK_URL && String(env.GMM_RAIL_WEBHOOK_URL).startsWith('https://') &&
+  return !!((env.GMM_RAIL_WEBHOOK_URL && isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) &&
       env.GMM_RAIL_WEBHOOK_SECRET) ||
-    (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD));
+    (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD &&
+      isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL)));
 }
 function architectureRegistry(env = process.env) {
   const outgoing = outgoingConfigured(env);
@@ -850,25 +1109,25 @@ function architectureRegistry(env = process.env) {
   const custodyVerified = moneySources(env).some((m) => m.verified);
   const upgrade = [
     { id: 'FULL_SERVICE_BANKING_OPERATING_PLATFORM', name: 'Full-Service Banking Operating Platform',
-      group: 'upgrade', status: credit.active ? 'active' : 'active_machinery_external_gates_pending',
+      group: 'upgrade', status: credit.active ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_external_gates_pending',
       components: ['customers', 'accounts', 'cards', 'transfers', 'deposits', 'recipients',
         'sponsors', 'funding', 'credit_facilities', 'settlements', 'reconciliation',
         'compliance', 'admin', 'health'],
       external_dependencies: credit.active ? [] : credit.unmet_requirements },
     { id: 'OUTBOUND_MONEY_MOVEMENT_ENGINE', name: 'Outbound Money Movement Engine',
-      group: 'upgrade', status: outgoing ? 'active' : 'active_machinery_awaiting_funded_outgoing_path',
+      group: 'upgrade', status: outgoing ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_awaiting_funded_outgoing_path',
       components: ['transfers', 'debit_card_payouts', 'bank_payouts', 'wires',
         'merchant_payouts', 'recipients', 'recipient_verification', 'limits', 'fees',
         'provider_webhooks', 'cancel', 'health'],
       external_dependencies: outgoing ? [] : ['funded_rail_webhook_or_superwoman_api_owner_credentials'] },
     { id: 'OUTBOUND_TRANSFER_RELIABILITY', name: 'Outbound Transfer Reliability',
-      group: 'upgrade', status: 'active',
+      group: 'upgrade', status: 'implemented_machinery',
       components: ['idempotent_resume', 'transient_retry_same_idempotency_key',
         'alternate_provider_failover', 'fastest_rail_selection', 'stale_detection',
         'status_reconciliation', 'no_silent_failure'],
       external_dependencies: env.GMM_RAIL_WEBHOOK_URL_2 ? [] : ['alternate_provider_not_configured'] },
     { id: 'REAL_WORLD_MONEY_INFRASTRUCTURE', name: 'Real-World Money Infrastructure',
-      group: 'upgrade', status: custodyVerified ? 'active' : 'active_machinery_awaiting_custody_evidence',
+      group: 'upgrade', status: custodyVerified ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_awaiting_custody_evidence',
       components: ['money_sources', 'custody_registry', 'availability', 'money_states',
         'sponsor_bank_issuer_processor_refs'],
       external_dependencies: custodyVerified ? [] : ['verified_sponsor_bank_issuer_or_processor_custody_evidence'],
@@ -885,12 +1144,15 @@ function architectureRegistry(env = process.env) {
   const existing = EXISTING_ARCHITECTURES.map(([id, name], i) => ({
     id, name, group: 'existing_17', number: i + 1,
     status: (id === 'SPONSORSHIP_INTEGRATION' || id === 'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY')
-      ? (outgoing ? 'active' : 'active_machinery_awaiting_funded_outgoing_path') : 'active',
+      ? (outgoing ? 'configured_self_attested_pending_external_verification'
+          : 'implemented_machinery_awaiting_funded_outgoing_path')
+      : 'implemented_machinery',
+    ...evidenceBasis(false),
     components: identityComponents[id] || [],
     external_dependencies: id === 'GMM_OWNED_INCREASE_CAPABILITY'
       ? identity.external_confirmation_pending : [],
   }));
-  return [...upgrade, ...existing];
+  return [...upgrade.map((a) => ({ ...evidenceBasis(a.status.startsWith('configured')), ...a })), ...existing];
 }
 function componentStatus(env = process.env) {
   const out = {};
@@ -904,22 +1166,23 @@ function componentStatus(env = process.env) {
 // ---------- real-world money: sources, custody, states ----------
 function moneySources(env = process.env) {
   const defs = [
-    ['sponsor', 'GMM_SPONSOR_NAME', 'GMM_SPONSOR_REF', 'GMM_SPONSOR_VERIFIED'],
-    ['custodial_bank', 'GMM_CUSTODIAL_BANK_NAME', 'GMM_CUSTODIAL_BANK_REF', 'GMM_CUSTODIAL_BANK_VERIFIED'],
-    ['sponsor_bank', 'GMM_SPONSOR_BANK_NAME', 'GMM_SPONSOR_BANK_REF', 'GMM_SPONSOR_BANK_VERIFIED'],
-    ['card_issuer', 'GMM_CARD_ISSUER_NAME', 'GMM_CARD_ISSUER_PROGRAM_ID', 'GMM_CARD_ISSUER_PROGRAM_APPROVED'],
-    ['processor', 'GMM_PROCESSOR_NAME', 'GMM_PROCESSOR_REF', 'GMM_PROCESSOR_VERIFIED'],
-    ['funding_facility', null, 'GMM_SPONSOR_FUNDING_FACILITY_REF', 'GMM_SPONSOR_FUNDING_VERIFIED'],
-    ['external_rail', null, 'GMM_RAIL_PROVIDER_REF', null],
+    ['sponsor', 'GMM_SPONSOR_NAME', 'GMM_SPONSOR_REF', 'GMM_SPONSOR_VERIFIED', 'GMM_SPONSOR_EVIDENCE_REF'],
+    ['custodial_bank', 'GMM_CUSTODIAL_BANK_NAME', 'GMM_CUSTODIAL_BANK_REF', 'GMM_CUSTODIAL_BANK_VERIFIED', 'GMM_CUSTODIAL_BANK_EVIDENCE_REF'],
+    ['sponsor_bank', 'GMM_SPONSOR_BANK_NAME', 'GMM_SPONSOR_BANK_REF', 'GMM_SPONSOR_BANK_VERIFIED', 'GMM_SPONSOR_BANK_EVIDENCE_REF'],
+    ['card_issuer', 'GMM_CARD_ISSUER_NAME', 'GMM_CARD_ISSUER_PROGRAM_ID', 'GMM_CARD_ISSUER_PROGRAM_APPROVED', 'GMM_CARD_VERIFICATION_REF'],
+    ['processor', 'GMM_PROCESSOR_NAME', 'GMM_PROCESSOR_REF', 'GMM_PROCESSOR_VERIFIED', 'GMM_PROCESSOR_EVIDENCE_REF'],
+    ['funding_facility', null, 'GMM_SPONSOR_FUNDING_FACILITY_REF', 'GMM_SPONSOR_FUNDING_VERIFIED', 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'],
+    ['external_rail', null, 'GMM_RAIL_PROVIDER_REF', null, 'GMM_RAIL_PROVIDER_EVIDENCE_REF'],
   ];
-  return defs.map(([kind, nameEnv, refEnv, verifiedEnv]) => {
+  return defs.map(([kind, nameEnv, refEnv, verifiedEnv, evidenceEnv]) => {
     const ref = envText(env, refEnv) ||
       (kind === 'external_rail' && env.GMM_RAIL_WEBHOOK_URL ? 'configured_rail_webhook' : null);
+    const verified = !!(ref && verifiedEnv && envTrue(env, verifiedEnv) &&
+      validEvidenceRef(envText(env, evidenceEnv)));
     return { kind, name: nameEnv ? envText(env, nameEnv) : null,
-      ref_configured: !!ref, // ref value itself is not echoed for custody refs
-      verified: !!(ref && verifiedEnv && envTrue(env, verifiedEnv)),
-      status: ref ? ((verifiedEnv && envTrue(env, verifiedEnv)) ? 'verified' : 'configured_unverified')
-        : 'not_configured' };
+      ref_configured: !!ref, verified, ...evidenceBasis(verified),
+      status: verified ? 'verified_self_attested_pending_external_verification'
+        : ref ? 'configured_unverified' : 'not_configured' };
   });
 }
 const MONEY_STATES = ['authorized', 'reserved', 'submitted', 'settled',
@@ -936,12 +1199,19 @@ function moneyStateFor(r) {
   if (r.sponsorship && r.sponsorship.authorized) return 'authorized';
   return 'reserved';
 }
+function collectCycleStatus(env = process.env) {
+  return { owner: 'app', station_collects: false,
+    cycle: 'collect_90_minutes_rest_90_minutes_repeat',
+    status: 'app_side_cycle_station_reports_balances_only',
+    earning_rate_configured: false,
+    note: 'No per-cycle earning rate is configured on the station; sweeps move station balances only.' };
+}
 function moneyInfrastructure(env = process.env) {
   const sources = moneySources(env);
   const counts = {};
   for (const st of MONEY_STATES) counts[st] = 0;
   for (const r of records) counts[moneyStateFor(r)]++;
-  return { ledger_creates_money: false,
+  return { ledger_creates_money: false, collect_cycle: collectCycleStatus(env),
     sources, custody_verified: sources.some((m) => m.verified),
     outgoing_configured: outgoingConfigured(env),
     credit_card_status: creditCardReadiness(env).status,
@@ -950,28 +1220,38 @@ function moneyInfrastructure(env = process.env) {
 
 // ---------- outbound config: limits, fees, rails ----------
 function outboundConfig(env = process.env) {
-  const max = envMinor(env, 'GMM_OUTBOUND_LIMIT_MINOR');
-  const feeBps = envMinor(env, 'GMM_OUTBOUND_FEE_BPS');
-  const feeFlat = envMinor(env, 'GMM_OUTBOUND_FEE_FLAT_MINOR');
+  const maxRaw = envMinor(env, 'GMM_OUTBOUND_LIMIT_MINOR');
+  const max = maxRaw !== null && maxRaw > 0 ? maxRaw : null;
+  const feeBpsRaw = envMinor(env, 'GMM_OUTBOUND_FEE_BPS');
+  const feeFlatRaw = envMinor(env, 'GMM_OUTBOUND_FEE_FLAT_MINOR');
+  const feeBps = feeBpsRaw !== null && feeBpsRaw <= 10000 ? feeBpsRaw : null;
+  const feeFlat = feeFlatRaw !== null && feeFlatRaw <= 100000000 ? feeFlatRaw : null;
+  const feesConfigured = feeBps !== null || feeFlat !== null;
   return {
-    limits: { configured: max !== null, max_amount_minor: max, currency: 'USD' },
-    fees: { configured: feeBps !== null || feeFlat !== null,
-      fee_bps: feeBps || 0, fee_flat_minor: feeFlat || 0, currency: 'USD',
-      disclosure: (feeBps || feeFlat) ? 'fee_minor is computed and disclosed on every record'
-        : 'no fee configured; fee_minor is 0 and disclosed as 0' },
+    limits: { configured: max !== null, max_amount_minor: max, currency: 'USD',
+      status: max !== null ? 'configured_by_operator' : 'unconfigured_no_station_limit',
+      evidence_basis: max !== null ? SELF_ATTESTED : 'none', externally_verified: false },
+    fees: { configured: feesConfigured, fee_bps: feeBps || 0,
+      fee_flat_minor: feeFlat || 0, currency: 'USD',
+      status: feesConfigured ? 'configured_by_operator_not_provider_schedule' : 'unconfigured',
+      evidence_basis: feesConfigured ? SELF_ATTESTED : 'none', externally_verified: false,
+      disclosure: feesConfigured
+        ? 'Operator-configured fee_minor is computed and disclosed on every record; this is not a provider fee schedule.'
+        : 'No fee configured; fee_minor is 0 and disclosed as 0. Unconfigured does not mean a provider charges no fee.' },
   };
 }
 function computeFeeMinor(amountMinor, env = process.env) {
   const { fees } = outboundConfig(env);
-  return Math.floor(amountMinor * fees.fee_bps / 10000) + fees.fee_flat_minor;
+  const fee = Math.floor(amountMinor * fees.fee_bps / 10000) + fees.fee_flat_minor;
+  return Math.min(Math.max(fee, 0), amountMinor);
 }
 function configuredRails(env = process.env) {
   const rails = [];
   if (env.GMM_RAIL_WEBHOOK_URL) rails.push({ id: 'primary_rail', provider: 'funded_rail_webhook',
-    configured: String(env.GMM_RAIL_WEBHOOK_URL).startsWith('https://') && !!env.GMM_RAIL_WEBHOOK_SECRET,
+    configured: isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) && !!env.GMM_RAIL_WEBHOOK_SECRET,
     expected_ms: envMinor(env, 'GMM_RAIL_EXPECTED_MS') || 1000 });
   if (env.GMM_RAIL_WEBHOOK_URL_2) rails.push({ id: 'alternate_rail', provider: 'funded_rail_webhook_2',
-    configured: String(env.GMM_RAIL_WEBHOOK_URL_2).startsWith('https://') &&
+    configured: isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL_2) &&
       !!(env.GMM_RAIL_WEBHOOK_SECRET_2 || env.GMM_RAIL_WEBHOOK_SECRET),
     expected_ms: envMinor(env, 'GMM_RAIL_2_EXPECTED_MS') || 1500 });
   if (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD) rails.push({ id: 'superwoman_api',
@@ -993,8 +1273,12 @@ function deliveryMaxAttempts(env = process.env) {
 }
 function isTransientError(e) {
   const m = String((e && e.message) || e || '');
-  if (/OUTGOING_PATH_NOT_CONFIGURED|NOT_SECURELY_CONFIGURED|SOURCE_ROUTING|SOURCE_ACCOUNT|_40[0134]\b|_422\b/.test(m)) return false;
-  return /fetch failed|network|ECONN|ETIMEDOUT|EAI_AGAIN|timeout|aborted|_429\b|_5\d\d\b|TRANSIENT/i.test(m);
+  if (/OUTCOME_UNKNOWN|OUTGOING_PATH_NOT_CONFIGURED|NOT_SECURELY_CONFIGURED|SOURCE_ROUTING|SOURCE_ACCOUNT|_40[0134]\b|_422\b/.test(m)) return false;
+  return /ECONNREFUSED|EAI_AGAIN|ENOTFOUND|DEFINITE_NON_ACCEPTANCE/i.test(m);
+}
+function isDefiniteNonAcceptance(e) {
+  const m = String((e && e.message) || e || '');
+  return /ECONNREFUSED|EAI_AGAIN|ENOTFOUND|DEFINITE_NON_ACCEPTANCE|GMM_RAIL_REJECTED_4/.test(m);
 }
 async function retryTransient(fn, maxAttempts = 3, isTransient = isTransientError) {
   let last;
@@ -1020,6 +1304,7 @@ function nextActionFor(r) {
   if (r.status === 'settled') return 'recipient_verifies_receipt';
   if (r.status === 'cancelled') return 'none_cancelled_before_submission';
   if (r.status === 'returned' || r.status === 'reversed' || r.status === 'failed') return 'review_returned_funds';
+  if (r.reconciliation_required) return 'reconcile_with_provider_do_not_resend';
   if (isStaleRecord(r)) return 'resume_with_same_idempotency_key_or_reconcile';
   if (r.last_error && /OUTGOING_PATH_NOT_CONFIGURED/.test(r.last_error)) {
     return 'configure_funded_outgoing_path_then_resume_same_key';
@@ -1027,6 +1312,7 @@ function nextActionFor(r) {
   return 'resume_with_same_idempotency_key';
 }
 async function submitToRail(record, recipientWhole, url, secret, provider) {
+  await assertPublicHttpsUrl(url);
   const payload = JSON.stringify({
     idempotency_key: record.idempotency_key,
     amount_minor: record.amount_minor, currency: record.currency,
@@ -1036,48 +1322,86 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
   const headers = { 'Content-Type': 'application/json',
     'Idempotency-Key': record.idempotency_key,
     'X-GMM-Signature': crypto.createHmac('sha256', secret).update(payload).digest('hex') };
+  record.stage_rail_submitting = true; record.rail_attempt_provider = provider;
+  saveRecords();
   let res;
   try {
     res = await fetchKeepAlive(url, { method: 'POST', headers, body: payload });
-  } catch (e) { throw new Error('GMM_RAIL_NETWORK_TRANSIENT:' + String(e.message || e)); }
+  } catch (e) {
+    record.stage_rail_submitting = false;
+    const cause = String(e.cause?.code || e.code || e.message || e);
+    if (/ECONNREFUSED|EAI_AGAIN|ENOTFOUND/.test(cause)) {
+      saveRecords();
+      throw new Error('GMM_RAIL_DEFINITE_NON_ACCEPTANCE:' + cause);
+    }
+    record.stage_rail_submission_unknown = true;
+    record.reconciliation_required = true; saveRecords();
+    throw new Error('GMM_RAIL_OUTCOME_UNKNOWN:' + cause);
+  }
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error('GMM_RAIL_SUBMIT_FAILED_' + res.status + ':' + (j.error || 'UNKNOWN'));
-  record.rail_reference = j.reference || j.provider_reference || null;
-  record.rail_status_url = j.status_url || null;
-  record.delivery_status = j.status || 'accepted';
+  record.stage_rail_submitting = false;
+  if (!res.ok) {
+    saveRecords();
+    if (res.status >= 400 && res.status < 500 &&
+        ![408, 409, 425, 429].includes(res.status)) {
+      throw new Error('GMM_RAIL_REJECTED_' + res.status + ':' + (j.error || 'UNKNOWN'));
+    }
+    record.stage_rail_submission_unknown = true;
+    record.reconciliation_required = true; saveRecords();
+    throw new Error('GMM_RAIL_OUTCOME_UNKNOWN_HTTP_' + res.status);
+  }
+  const status = String(j.status || 'accepted').toLowerCase();
+  record.delivery_status = status;
   record.provider = provider;
   record.rail_selected = provider === 'funded_rail_webhook_2' ? 'alternate_rail' : 'primary_rail';
-  record.stage_rail_submitted = true; saveRecords();
-  if (['delivered', 'paid', 'credited', 'completed', 'received'].includes(
-      String(j.status || '').toLowerCase())) {
-    record.external_receipt_verified = true;
+  record.stage_rail_submitted = true;
+  if (j.status_url && isPublicHttpsUrl(j.status_url)) record.rail_status_url = j.status_url;
+  if (['delivered', 'paid', 'credited', 'completed', 'received', 'settled'].includes(status)) {
+    const bound = boundProviderEvidence(record, j);
+    if (!bound) {
+      record.reconciliation_required = true; saveRecords();
+      throw new Error('GMM_RAIL_UNBOUND_' + status.toUpperCase() + '_RECONCILE');
+    }
+    record.bound_evidence = bound;
+    record.rail_reference = bound.provider_reference;
+    if (status !== 'settled') stampDelivered(record, bound, status);
+    else record.provider_reference = bound.provider_reference;
+  } else {
+    const ref = providerReferenceOf(j);
+    if (ref) { record.rail_reference = ref; record.provider_reference = ref; }
   }
+  saveRecords();
 }
 async function submitRailWithReliability(record, recipientWhole) {
   const url = process.env.GMM_RAIL_WEBHOOK_URL;
   const secret = process.env.GMM_RAIL_WEBHOOK_SECRET;
   if (!url.startsWith('https://') || !secret) throw new Error('GMM_RAIL_NOT_SECURELY_CONFIGURED');
-  if (record.stage_rail_submitted && record.rail_reference) {
+  if (record.stage_rail_submission_unknown || record.stage_rail_submitting) {
+    record.status = 'processing'; record.reconciliation_required = true;
+    record.delivery_status = 'outcome_unknown_reconcile';
+    record.message = 'The outgoing submission outcome is unknown; reconcile before any resend so this cannot double-pay.';
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return 'processing';
+  }
+  if (record.stage_rail_submitted && (record.rail_reference || record.bound_evidence)) {
     record.delivery_status = (record.delivery_status && record.delivery_status !== 'submitting')
       ? record.delivery_status : 'accepted';
-  } else {
+  } else if (!record.stage_rail_submitted) {
     try {
-      // Same idempotency key on every retry: the rail dedupes, no double pay.
       await retryTransient(
         () => submitToRail(record, recipientWhole, url, secret, 'funded_rail_webhook'),
         deliveryMaxAttempts(), isTransientError);
     } catch (e) {
       const url2 = process.env.GMM_RAIL_WEBHOOK_URL_2;
       const secret2 = process.env.GMM_RAIL_WEBHOOK_SECRET_2 || secret;
-      if (!isTransientError(e) || !url2 || !String(url2).startsWith('https://')) throw e;
-      record.last_error = 'PRIMARY_RAIL_TRANSIENT_FAILED_FAILING_OVER:' + String(e.message || e);
+      if (!isDefiniteNonAcceptance(e) || !url2 || !String(url2).startsWith('https://')) throw e;
+      record.last_error = 'PRIMARY_RAIL_DEFINITELY_REJECTED_FAILING_OVER:' + String(e.message || e);
       await retryTransient(
         () => submitToRail(record, recipientWhole, url2, secret2, 'funded_rail_webhook_2'),
         deliveryMaxAttempts(), isTransientError);
     }
   }
-  if (!record.external_receipt_verified &&
-      !['settled'].includes(String(record.delivery_status).toLowerCase())) {
+  if (!record.bound_evidence && !record.external_receipt_verified) {
     record.status = 'processing';
     record.reference = record.rail_reference || record.reference;
     record.message = 'Funded rail accepted the send; settlement is still in progress.';
@@ -1091,27 +1415,37 @@ async function submitRailWithReliability(record, recipientWhole) {
 const generalHits = new Map();
 function generalRateLimited(req) {
   const limit = envMinor(process.env, 'GMM_RATE_LIMIT_PER_MIN') || 600;
-  const ip = req.socket?.remoteAddress || 'unknown';
+  const ip = clientIp(req);
   const now = Date.now();
-  if (generalHits.size > 10000) generalHits.clear();
+  if (generalHits.size > 10000) pruneRateMap(generalHits, now);
   const recent = (generalHits.get(ip) || []).filter((t) => now - t < 60_000);
   recent.push(now); generalHits.set(ip, recent);
   return recent.length > limit;
 }
 
 // ---------- banking collections (masked only; no PAN/CVV ever stored) ----------
-function stripSecrets(value) {
-  if (Array.isArray(value)) return value.map(stripSecrets);
+const COLLECTION_ALLOWLIST = new Set(['id','type','kind','name','full_name','email',
+  'phone_last4','status','provider_verified','format_valid','missing','created_at',
+  'updated_at','customer_id','account_id','balance_minor','balance_source','currency',
+  'seeded','card_last4','bank_last4','handle_last4','source_last4','expiry',
+  'cardholder_name','issuer_activation_confirmed','amount_minor','source_kind',
+  'available','destination','evidence_basis','externally_verified']);
+function sanitizeCollectionRecord(value) {
+  if (Array.isArray(value)) return value.map(sanitizeCollectionRecord);
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (/cvv|cvc|password|secret|token|full_pan|card_number|account_number|routing_number|ssn|pin_code/i.test(k)) continue;
-      out[k] = stripSecrets(v);
+      if (!COLLECTION_ALLOWLIST.has(k)) continue;
+      if (/_last4$/.test(k)) { out[k] = sanitizeLast4(v); continue; }
+      if (k === 'destination' && v && typeof v === 'object') { out[k] = maskDestination(v); continue; }
+      if (typeof v === 'string') { out[k] = v.slice(0, 300); continue; }
+      out[k] = sanitizeCollectionRecord(v);
     }
     return out;
   }
   return value;
 }
+function stripSecrets(value) { return sanitizeCollectionRecord(value); }
 function newId(prefix) { return prefix + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24); }
 function seededAccounts() {
   const out = [{ id: 'checking', type: 'checking', name: 'GMM Ledger Account (Checking)',
@@ -1228,8 +1562,8 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         requiredKinds: ['debit_card', 'card', 'debit'] },
       'bank-payouts': { rail: 'bank', kind: 'bank', requiredKinds: ['bank'] },
       'wires': { rail: 'wire', kind: 'bank', requiredKinds: ['bank'] },
-      'merchant-payouts': { rail: 'merchant', kind: 'merchant',
-        requiredKinds: ['merchant', 'bank', 'debit_card', 'card'] },
+      'merchant-payouts': { rail: 'merchant',
+        requiredKinds: ['bank', 'debit_card', 'card', 'venmo'] },
     };
     if (method === 'POST' && payoutPresets[r0] && rest.length === 1) {
       // Auth already proven above; handleCreate re-checks and owns the
@@ -1278,7 +1612,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       if (!body.name && !body.full_name) return sendJson(res, 422,
         { error: 'CUSTOMER_INCOMPLETE', missing: ['name'] }), true;
       const c = { id: newId('cus'), name: body.name || body.full_name,
-        email: body.email || null, phone_last4: digits(body.phone).slice(-4) || null,
+        email: body.email || null, phone_last4: digits(body.phone).length >= 4 ? digits(body.phone).slice(-4) : null,
         status: 'pending_verification', provider_verified: false,
         created_at: new Date().toISOString() };
       collections.customers.push(stripSecrets(c)); saveRecords();
@@ -1290,10 +1624,13 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       const body = await readJsonBody(req, res); if (!body) return true;
       const formatValid = !!(c.name && c.email && String(c.email).includes('@'));
       const providerVerified = !!(formatValid &&
-        envTrue(process.env, 'GMM_KYC_VERIFIER_CONFIGURED') && body.evidence_ref);
-      c.status = providerVerified ? 'verified'
+        envTrue(process.env, 'GMM_KYC_VERIFIER_CONFIGURED') &&
+        validEvidenceRef(body.evidence_ref));
+      c.status = providerVerified ? 'verified_self_attested_pending_external_verification'
         : formatValid ? 'format_valid_provider_verification_pending' : 'incomplete';
-      c.provider_verified = providerVerified; saveRecords();
+      c.provider_verified = providerVerified;
+      c.evidence_basis = providerVerified ? SELF_ATTESTED : 'none';
+      c.externally_verified = false; saveRecords();
       return sendJson(res, 200, { ...c, format_valid: formatValid }), true;
     }
   }
@@ -1306,9 +1643,11 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
           (!Number.isSafeInteger(body.balance_minor) || body.balance_minor < 0)) {
         return sendJson(res, 400, { error: 'INVALID_AMOUNT' }), true;
       }
-      const a = { id: newId('acct'), type: body.type || 'checking',
-        name: body.name || 'Account', customer_id: body.customer_id || null,
-        balance_minor: body.balance_minor ?? 0, balance_source: 'station_record',
+      const a = { id: newId('acct'), type: String(body.type || 'checking').slice(0, 40),
+        name: String(body.name || 'Account').slice(0, 120),
+        customer_id: body.customer_id || null, balance_minor: null,
+        balance_source: body.balance_minor != null
+          ? 'unverified_client_claim_not_recorded' : 'app_ledger',
         currency: 'USD', status: 'recorded', created_at: new Date().toISOString() };
       collections.accounts.push(stripSecrets(a)); saveRecords();
       return sendJson(res, 201, a), true;
@@ -1329,10 +1668,12 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       const type = String(body.type || body.kind || 'debit').toLowerCase();
       if (!['debit', 'credit'].includes(type)) return sendJson(res, 422,
         { error: 'INVALID_CARD_TYPE' }), true;
+      const panDigits = digits(body.card_number);
       const card = { id: newId('card'), type, customer_id: body.customer_id || null,
         account_id: body.account_id || null,
-        card_last4: digits(body.card_number).slice(-4) || body.card_last4 || null,
-        expiry: body.expiry || body.card_expiry || null,
+        card_last4: panDigits.length >= 13 ? panDigits.slice(-4) : sanitizeLast4(body.card_last4),
+        expiry: expiryTextValid(body.expiry || body.card_expiry)
+          ? String(body.expiry || body.card_expiry) : null,
         cardholder_name: body.cardholder_name || body.name || null,
         status: type === 'credit' ? 'pending_issuer_activation' : 'virtual_debit_recorded',
         issuer_activation_confirmed: false, created_at: new Date().toISOString() };
@@ -1378,11 +1719,12 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       if (!Number.isSafeInteger(body.amount_minor) || body.amount_minor <= 0) {
         return sendJson(res, 400, { error: 'INVALID_AMOUNT' }), true;
       }
-      const verified = !!(envTrue(process.env, 'GMM_DEPOSIT_VERIFIER_CONFIGURED') && body.evidence_ref);
+      const verified = !!(envTrue(process.env, 'GMM_DEPOSIT_VERIFIER_CONFIGURED') && validEvidenceRef(body.evidence_ref));
       const d = { id: newId('dep'), amount_minor: body.amount_minor, currency: 'USD',
         account_id: body.account_id || null, source_kind: body.source_kind || body.kind || null,
         source_last4: digits(body.account_number || body.card_number).slice(-4) || null,
-        status: verified ? 'verified_available' : 'pending_verification',
+        status: verified ? 'verified_available_self_attested_pending_external_verification' : 'pending_verification',
+        evidence_basis: verified ? SELF_ATTESTED : 'none', externally_verified: false,
         available: verified, created_at: new Date().toISOString() };
       collections.deposits.push(stripSecrets(d)); saveRecords();
       return sendJson(res, 201, d), true;
@@ -1401,9 +1743,12 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       if (!r) return sendJson(res, 404, { error: 'NOT_FOUND' }), true;
       const body = await readJsonBody(req, res); if (!body) return true;
       const providerVerified = !!(r.format_valid &&
-        envTrue(process.env, 'GMM_RECIPIENT_VERIFIER_CONFIGURED') && body.evidence_ref);
+        envTrue(process.env, 'GMM_RECIPIENT_VERIFIER_CONFIGURED') &&
+        validEvidenceRef(body.evidence_ref));
       r.provider_verified = providerVerified;
-      r.status = providerVerified ? 'provider_verified'
+      r.evidence_basis = providerVerified ? SELF_ATTESTED : 'none';
+      r.externally_verified = false;
+      r.status = providerVerified ? 'provider_verified_self_attested_pending_external_verification'
         : r.format_valid ? 'format_valid_provider_verification_pending' : 'incomplete';
       saveRecords();
       return sendJson(res, 200, r), true;
@@ -1425,10 +1770,13 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         return sendJson(res, 400, { error: 'INVALID_AMOUNT' }), true;
       }
       const verified = !!(envTrue(process.env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
-        envText(process.env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') && body.evidence_ref);
+        envText(process.env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
+        validEvidenceRef(envText(process.env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF')) &&
+        validEvidenceRef(body.evidence_ref));
       const f = { id: newId('fund'), amount_minor: body.amount_minor, currency: 'USD',
         source_kind: body.source_kind || null,
-        status: verified ? 'verified' : 'pending_verification',
+        status: verified ? 'verified_self_attested_pending_external_verification' : 'pending_verification',
+        evidence_basis: verified ? SELF_ATTESTED : 'none', externally_verified: false,
         available: verified, created_at: new Date().toISOString() };
       collections.funding.push(stripSecrets(f)); saveRecords();
       return sendJson(res, 201, f), true;
@@ -1514,42 +1862,60 @@ async function handleProviderWebhook(req, res) {
   if (!sig || !tokenMatches(sig, expected)) return sendJson(res, 401, { error: 'UNAUTHORIZED' });
   let body; try { body = JSON.parse(raw); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
-  const r = findRecord(body.transfer_id || body.id || body.idempotency_key || '');
+  const r = findRecord(body.transfer_id || body.idempotency_key || '');
   if (!r) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  const eventKey = eventReceiptKey(body, r);
+  if (!eventKey) return sendJson(res, 409, { error: 'EVENT_TIMESTAMP_OR_ID_REQUIRED' });
+  if (eventSeen(eventKey)) return sendJson(res, 409, { error: 'EVENT_REPLAY' });
   if (body.amount_minor !== r.amount_minor) {
     return sendJson(res, 409, { error: 'WEBHOOK_AMOUNT_MISMATCH' });
   }
   const status = String(body.status || '').toLowerCase();
   const deliveredLike = ['delivered', 'paid', 'credited', 'completed', 'received'].includes(status);
+  const ref = providerReferenceOf(body);
+  const known = r.provider_reference || r.rail_reference || null;
+  if (ref && known && ref !== known) {
+    return sendJson(res, 409, { error: 'WEBHOOK_REFERENCE_MISMATCH' });
+  }
+  const nextTerminal = deliveredLike ? 'delivered' : status;
+  if (!monotonicTerminal(r, nextTerminal)) {
+    return sendJson(res, 409, { error: 'STATE_REGRESSION_REJECTED' });
+  }
   if (deliveredLike) {
-    if (!body.reference) return sendJson(res, 409, { error: 'WEBHOOK_REFERENCE_REQUIRED' });
+    if (!ref) return sendJson(res, 409, { error: 'WEBHOOK_REFERENCE_REQUIRED' });
     if (!r.stage_rail_submitted && !r.stage_api_delivered && r.status !== 'settled') {
       return sendJson(res, 409, { error: 'WEBHOOK_BEFORE_OUTGOING_SUBMISSION' });
     }
-    const known = r.provider_reference || r.rail_reference || r.reference;
-    if (known && body.reference !== known) {
-      return sendJson(res, 409, { error: 'WEBHOOK_REFERENCE_MISMATCH' });
-    }
-    r.provider_reference = body.reference; r.reference = r.reference || body.reference;
-    r.external_receipt_verified = true; r.status = 'delivered';
-    r.delivery_status = status;
-    r.settled_at = r.settled_at || new Date().toISOString();
-    r.message = 'Delivered by Superwoman to the destination.';
-    if (r.evidence) r.evidence.external_receipt_verified = true;
-  } else if (['returned', 'reversed', 'failed'].includes(status)) {
-    r.status = status === 'failed' ? 'failed' : status;
+    const bound = boundProviderEvidence(r, body);
+    if (!bound) return sendJson(res, 409, { error: 'DELIVERED_EVIDENCE_UNBOUND' });
+    markEventSeen(eventKey);
+    r.bound_evidence = bound; stampDelivered(r, bound, status);
+  } else if (['returned', 'reversed', 'failed', 'cancelled', 'canceled'].includes(status)) {
+    markEventSeen(eventKey);
+    r.status = status === 'canceled' ? 'cancelled' : status;
     r.delivery_status = status;
     if (status === 'returned') r.returned_at = new Date().toISOString();
     if (status === 'reversed') r.reversed_at = new Date().toISOString();
     r.message = 'Provider reported this transfer ' + status + '.';
-    r.last_error = body.reason || ('PROVIDER_' + status.toUpperCase());
-  } else if (['accepted', 'submitted', 'processing', 'settled'].includes(status)) {
+    r.last_error = String(body.reason || ('PROVIDER_' + status.toUpperCase())).slice(0, 300);
+  } else if (status === 'settled') {
+    const bound = boundProviderEvidence(r, body);
+    if (!bound) return sendJson(res, 409, { error: 'SETTLED_EVIDENCE_UNBOUND' });
+    markEventSeen(eventKey);
+    r.bound_evidence = bound; r.provider_reference = bound.provider_reference;
+    r.reference = bound.provider_reference;
+    r.status = 'settled'; r.delivery_status = 'settled';
+    r.settled_at = r.settled_at || new Date().toISOString();
+    r.message = 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
+    r.evidence = { reference: bound.provider_reference,
+      provider_reference: bound.provider_reference, settled_at: r.settled_at,
+      amount_minor: r.amount_minor, currency: r.currency,
+      destination_last4: bound.destination_last4,
+      destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
+      external_receipt_verified: false, received_at: new Date().toISOString() };
+  } else if (['accepted', 'submitted', 'processing'].includes(status)) {
+    markEventSeen(eventKey);
     r.delivery_status = status;
-    if (body.reference) r.provider_reference = body.reference;
-    if (status === 'settled' && r.status === 'processing') {
-      r.status = 'settled'; r.settled_at = r.settled_at || new Date().toISOString();
-      r.reference = r.reference || body.reference || null;
-    }
   } else {
     return sendJson(res, 400, { error: 'WEBHOOK_STATUS_UNKNOWN' });
   }
@@ -1692,9 +2058,31 @@ function evidenceAuthorized(req, raw) {
   const expected = crypto.createHmac('sha256', secret).update(raw).digest('hex');
   return tokenMatches(sig, expected);
 }
+function eventReceiptKey(body, record) {
+  const eventId = String(body.event_id || body.id || '').trim();
+  if (!eventId || eventId.length > 200 || /\s/.test(eventId)) return null;
+  const tsRaw = body.timestamp ?? body.created_at ?? body.event_time;
+  const ts = typeof tsRaw === 'number' ? tsRaw : Date.parse(String(tsRaw || ''));
+  if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) return null;
+  return record.idempotency_key + '|' + eventId;
+}
+function eventSeen(key) { return processedEvents.includes(key); }
+function markEventSeen(key) {
+  processedEvents.push(key);
+  if (processedEvents.length > 5000) processedEvents = processedEvents.slice(-5000);
+}
+function monotonicTerminal(record, next) {
+  const cur = String(record.status || '').toLowerCase();
+  const terminal = ['delivered', 'returned', 'reversed', 'failed', 'cancelled', 'canceled'];
+  if (terminal.includes(cur)) return next === cur;
+  if (cur === 'settled' &&
+      ['processing', 'accepted', 'submitted', 'pending', 'reserved'].includes(next)) return false;
+  return true;
+}
 async function handleEvidence(req, res, id) {
   const raw = await readBody(req);
-  if (!process.env.GMM_EVIDENCE_SECRET || process.env.GMM_EVIDENCE_SECRET === process.env.GMM_WORKLOAD_IDENTITY) {
+  if (!process.env.GMM_EVIDENCE_SECRET ||
+      process.env.GMM_EVIDENCE_SECRET === process.env.GMM_WORKLOAD_IDENTITY) {
     return sendJson(res, 503, { error: 'EVIDENCE_NOT_CONFIGURED' });
   }
   if (!evidenceAuthorized(req, raw)) return sendJson(res, 401, { error: 'UNAUTHORIZED' });
@@ -1702,6 +2090,9 @@ async function handleEvidence(req, res, id) {
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   const record = records.find((r) => r.id === id || r.idempotency_key === id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  const eventKey = eventReceiptKey(body, record);
+  if (!eventKey) return sendJson(res, 409, { error: 'EVENT_TIMESTAMP_OR_ID_REQUIRED' });
+  if (eventSeen(eventKey)) return sendJson(res, 409, { error: 'EVENT_REPLAY' });
   const status = String(body.status || '').toLowerCase();
   if (!['delivered', 'paid', 'credited', 'completed', 'received'].includes(status)) {
     return sendJson(res, 400, { error: 'EVIDENCE_STATUS_NOT_DELIVERED' });
@@ -1709,23 +2100,23 @@ async function handleEvidence(req, res, id) {
   if (body.amount_minor !== record.amount_minor) {
     return sendJson(res, 409, { error: 'EVIDENCE_AMOUNT_MISMATCH' });
   }
-  if (!record.stage_api_delivered && !record.stage_rail_submitted && record.status !== 'settled') {
+  if (!record.stage_api_delivered && !record.stage_rail_submitted &&
+      record.status !== 'settled') {
     return sendJson(res, 409, { error: 'EVIDENCE_BEFORE_OUTGOING_SUBMISSION' });
   }
-  const knownRef = record.provider_reference || record.rail_reference || record.reference;
-  if (!body.reference || !knownRef || body.reference !== knownRef) {
+  const ref = providerReferenceOf(body);
+  const knownRef = record.provider_reference || record.rail_reference || null;
+  if (!ref || (knownRef && ref !== knownRef)) {
     return sendJson(res, 409, { error: 'EVIDENCE_REFERENCE_MISMATCH' });
   }
-  record.external_receipt_verified = true;
-  record.status = 'delivered';
-  record.reference = record.reference || body.reference || null;
-  record.settled_at = record.settled_at || body.settled_at || new Date().toISOString();
-  record.message = 'Delivered by Superwoman to the destination.';
-  if (record.evidence) {
-    record.evidence.external_receipt_verified = true;
-    record.evidence.reference = record.reference;
+  if (!monotonicTerminal(record, 'delivered')) {
+    return sendJson(res, 409, { error: 'STATE_REGRESSION_REJECTED' });
   }
-  record.updated_at = new Date().toISOString();
+  const bound = boundProviderEvidence(record, body);
+  if (!bound) return sendJson(res, 409, { error: 'DELIVERED_EVIDENCE_UNBOUND' });
+  markEventSeen(eventKey);
+  record.bound_evidence = bound;
+  stampDelivered(record, bound, status);
   saveRecords();
   fireStatusCallback(record);
   return sendJson(res, 200, publicRecord(record));
@@ -1745,7 +2136,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
     }
     if (generalRateLimited(req)) {
-      return sendJson(res, 429, { error: 'RATE_LIMITED', message: 'Too many requests.' });
+      return sendJson(res, 429, { error: 'RATE_LIMITED', message: 'Too many requests.' },
+        { 'Retry-After': '60' });
     }
     // Identity probe: proves the app's identity before any money is held.
     if (req.method === 'GET' && pathname === '/v1/identity/probe') {
@@ -1761,17 +2153,19 @@ const server = http.createServer(async (req, res) => {
         api_base_url: SUPERWOMAN_API_BASE_URL,
         api_endpoints: SUPERWOMAN_API_ENDPOINTS,
         station_base_url: SUPERWOMAN_STATION_BASE_URL,
-        rail_securely_configured: !process.env.GMM_RAIL_WEBHOOK_URL || (process.env.GMM_RAIL_WEBHOOK_URL.startsWith('https://') && !!process.env.GMM_RAIL_WEBHOOK_SECRET),
+        rail_securely_configured: !process.env.GMM_RAIL_WEBHOOK_URL || (isPublicHttpsUrl(process.env.GMM_RAIL_WEBHOOK_URL) && !!process.env.GMM_RAIL_WEBHOOK_SECRET),
         evidence_configured: !!(process.env.GMM_EVIDENCE_SECRET && process.env.GMM_EVIDENCE_SECRET !== process.env.GMM_WORKLOAD_IDENTITY),
         rail_mode: process.env.GMM_RAIL_WEBHOOK_URL ? 'external_rail'
           : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) ? 'superwoman_api' : 'none_outgoing_blocked',
-        outgoing_configured: !!((process.env.GMM_RAIL_WEBHOOK_URL && process.env.GMM_RAIL_WEBHOOK_URL.startsWith('https://') && process.env.GMM_RAIL_WEBHOOK_SECRET) ||
-          (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD && SUPERWOMAN_API_BASE_URL.startsWith('https://'))),
+        outgoing_configured: outgoingConfigured(),
         architectures: 17,
         architectures_total: 21,
         architectures_detail: architectureRegistry(),
         component_status: componentStatus(),
         money_infrastructure: moneyInfrastructure(),
+        collect_cycle: collectCycleStatus(),
+        evidence_basis: SELF_ATTESTED,
+        externally_verified: false,
         outbound: { limits: outboundConfig().limits, fees: outboundConfig().fees,
           rails: configuredRails(), fastest_rail: selectFastestRail() },
         banking: bankingSummary(),
@@ -1830,6 +2224,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.requestTimeout = 30000;
+server.headersTimeout = 15000;
+server.keepAliveTimeout = 5000;
+server.timeout = 30000;
 if (require.main === module) {
   server.listen(PORT, () => {
     console.log(`${SERVICE_NAME} listening on ${PORT}`);
@@ -1841,6 +2239,8 @@ if (require.main === module) {
 module.exports = { server, _records: () => records, _collections: () => collections,
   creditCardReadiness, walletReadiness, architectureRegistry, moneyStateFor, selectFastestRail,
   configuredRails, outboundConfig, computeFeeMinor, retryTransient, isTransientError,
-  moneySources, moneyInfrastructure, seededAccounts,
+  moneySources, moneyInfrastructure, collectCycleStatus, seededAccounts,
+  sanitizeCollectionRecord, sanitizeLast4, luhnValid, cardExpiryValid, boundProviderEvidence,
+  isPrivateOrReservedIp, isPublicHttpsUrl, recipientProblems, maskDestination, stripSecrets,
   accountIdentityReadiness, registerAccountIdentity, abaRoutingValid,
   _accountIdentity: () => accountIdentityRegistry };

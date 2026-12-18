@@ -219,3 +219,46 @@ External ABA routing requires `GMM_EXTERNAL_ABA_ROUTING_NUMBER` plus
 `GMM_EXTERNAL_ABA_VERIFIED=true` and a valid ABA checksum. External Increase
 confirmation requires `GMM_INCREASE_ACCOUNT_REF` plus
 `GMM_INCREASE_EXTERNAL_VERIFIED=true`. Internal issuance never fakes either.
+
+## Audit hardening (2026-12-18, inside 1040)
+
+- Delivered/settled is stamped only with bound provider evidence: an outside
+  provider reference (never a station `SW-` reference), exact amount, USD,
+  destination last four, and destination kind matching the reserved recipient.
+  Unbound delivered/settled stays processing/reconciliation-required with no
+  receipt stamp. The station never generates its own settled reference.
+- Unknown outgoing outcomes never fail over, retry, or resubmit: failover to an
+  alternate rail happens only on definite non-acceptance (connection refused /
+  DNS failure / explicit provider 4xx other than 408/409/425/429). Timeouts,
+  5xx, and ambiguous answers reconcile with the provider; resending could
+  double-pay.
+- Provider webhook and evidence calls require a unique `event_id` and a fresh
+  `timestamp` (within 5 minutes). Replays return 409 `EVENT_REPLAY`; terminal
+  states cannot regress.
+- Recipient validation enforces card Luhn (13-19 digits), expiry, ABA checksum,
+  kind consistency, and complete address/phone/email. Collection records are
+  stored through an allowlist; `*_last4` values are exact-four or null, and a
+  client-supplied account balance is never recorded as station truth.
+- Outgoing URLs must be public HTTPS: private/reserved IP ranges (including
+  metadata and CGNAT), localhost/intranet names, URL credentials, and
+  non-443 ports are rejected, and DNS answers are checked for private
+  addresses. Residual risk: plain `fetch` cannot pin the resolved address, so
+  DNS-rebinding TOCTOU remains possible; redirects are manual.
+- Rate limiting trusts `X-Forwarded-For` only with `GMM_TRUST_PROXY=true`;
+  429 responses carry `Retry-After: 60`. Responses carry HSTS; server
+  request/header/keep-alive timeouts are set.
+- Architecture/readiness statuses are truthful: implemented machinery or
+  configured-self-attested pending external verification, with
+  `evidence_basis` and `externally_verified: false`. Env flags alone never
+  make credit, Wallet, ABA/Increase, custody, or funding "verified" — evidence
+  references (and verified-at timestamps where applicable) are required, and
+  even then the basis is self-attested pending external verification.
+- The collect cycle (collect 90 minutes, rest 90, repeat) is app-side; the
+  station reports balances only and configures no per-cycle earning rate.
+  Fees/limits are explicitly unconfigured unless the operator sets them;
+  operator fees are not a provider schedule.
+- A registered account identity cannot be overwritten by a different one;
+  rotation requires operator verification.
+- The prefilled station identity shipped in the app build is exposed to anyone
+  with the build/source and should be rotated by the owner/operator; it is
+  kept only at the owner's direction.

@@ -26,7 +26,7 @@ const auth = { 'Authorization': 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
 const recipient = {
   name: 'Corvette Test', kind: 'debit_card', rail: 'venmo',
-  card_number: '4111111111116403', card_expiry: '12/28',
+  card_number: '4111110000056403', card_expiry: '12/28',
   address: { street: '1 Main St', city: 'Chicago', state: 'IL',
     zip: '60601', country: 'US' },
   phone: '555-0100', email: 'test@example.com',
@@ -63,7 +63,7 @@ test('no outgoing path: never silently settles inside ledger, stays resumable', 
   assert.equal(j.external_receipt_verified, false);
   assert.equal(j.verification, 'recipient_verifies');
   assert.equal(j.destination.card_last4, '6403');
-  assert.ok(!JSON.stringify(j).includes('4111111111116403'));
+  assert.ok(!JSON.stringify(j).includes('4111110000056403'));
 });
 
 test('same key resumes same intent, never double-sends; conflict refused', async () => {
@@ -95,7 +95,9 @@ test('evidence cannot stamp a send that never went out', async () => {
     { headers: auth })).json();
   assert.equal(verified.status, 'processing');
   const evidenceBody = JSON.stringify({ status: 'credited', amount_minor: 500,
-    reference: created.reference || created.id });
+    currency: 'USD', destination_last4: '6403', destination_kind: 'card',
+    event_id: 'evt-evidence-1', timestamp: Date.now(),
+    provider_reference: 'PROV-EV-1', reference: 'PROV-EV-1' });
   const signature = require('node:crypto').createHmac('sha256', 'test-evidence-secret')
     .update(evidenceBody).digest('hex');
   const bearerStamp = await fetch(base + '/v1/settlements/' + created.id + '/evidence',
@@ -112,7 +114,7 @@ test('evidence cannot stamp a send that never went out', async () => {
 test('stored state never contains full card number', async () => {
   await new Promise((r) => setTimeout(r, 50));
   const raw = fs.readFileSync(process.env.GMM_STATION_DATA_FILE, 'utf8');
-  assert.ok(!raw.includes('4111111111116403'));
+  assert.ok(!raw.includes('4111110000056403'));
 });
 
 test('readiness and status by id and idempotency key', async () => {
@@ -141,7 +143,7 @@ test('card recipient missing complete information is refused', async () => {
   const res = await fetch(base + '/v1/settlements', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'key-incomplete-card' },
     body: JSON.stringify({ amount_minor: 100, currency: 'USD',
-      recipient: { name: 'Test', kind: 'card', card_number: '4111111111116403' } }) });
+      recipient: { name: 'Test', kind: 'card', card_number: '4111110000056403' } }) });
   assert.equal(res.status, 422);
   const j = await res.json();
   assert.ok(j.missing.includes('street_address'));
@@ -213,6 +215,9 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
     GMM_CARD_ISSUER_NAME: 'Issuer Bank', GMM_CARD_ISSUER_PROGRAM_ID: 'prog-1',
     GMM_CARD_NETWORK: 'network', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true',
     GMM_SPONSOR_CREDIT_APPROVED: 'true', GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR: '15000000',
+    GMM_SPONSOR_CREDIT_APPROVAL_REF: 'approval-1',
+    GMM_CARD_VERIFICATION_REF: 'verify-card-1',
+    GMM_CARD_LEDGER_SYNC_EVIDENCE_REF: 'sync-evidence-1',
     GMM_SPONSOR_FUNDING_VERIFIED: 'true', GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
     GMM_CARD_ISSUER_API_BASE_URL: 'https://issuer.example.com',
     GMM_CARD_ISSUER_CREDENTIAL_REF: 'vault-ref-1', GMM_CARD_ISSUER_CONTRACT_VERIFIED: 'true',
@@ -282,13 +287,14 @@ test('banking families: customers/accounts/cards/deposits/recipients masked + tr
     body: JSON.stringify({ name: 'Ops', balance_minor: 12345 }) })).json();
   const bal2 = await (await fetch(base + '/accounts/' + createdAcct.id + '/balance',
     { headers: auth })).json();
-  assert.equal(bal2.balance_minor, 12345);
+  assert.equal(bal2.balance_minor, null);
+  assert.equal(bal2.balance_source, 'unverified_client_claim_not_recorded');
 
   const debit = await (await fetch(base + '/cards', { method: 'POST', headers: auth,
-    body: JSON.stringify({ type: 'debit', card_number: '4111111111116403', cvv: '999',
+    body: JSON.stringify({ type: 'debit', card_number: '4111110000056403', cvv: '999',
       expiry: '12/28', cardholder_name: 'CORVETTE' }) })).json();
   assert.equal(debit.card_last4, '6403');
-  assert.ok(!JSON.stringify(debit).includes('4111111111116403'));
+  assert.ok(!JSON.stringify(debit).includes('4111110000056403'));
   const activated = await (await fetch(base + '/cards/' + debit.id + '/activate',
     { method: 'POST', headers: auth, body: '{}' })).json();
   assert.equal(activated.status, 'active_record');
@@ -334,7 +340,7 @@ test('banking families: customers/accounts/cards/deposits/recipients masked + tr
     { method: 'POST', headers: auth, body: '{}' })).json();
   assert.ok(recon.checked >= 1); assert.equal(recon.ledger_creates_money, false);
   const raw = fs.readFileSync(process.env.GMM_STATION_DATA_FILE, 'utf8');
-  assert.ok(!raw.includes('4111111111116403')); assert.ok(!raw.includes('should-not-store'));
+  assert.ok(!raw.includes('4111110000056403')); assert.ok(!raw.includes('should-not-store'));
 });
 
 test('outbound engine: delegation, kind validation, limits/fees, cancel', async () => {
@@ -402,8 +408,12 @@ test('provider webhook: HMAC auth, amount/reference guards, no false delivered',
       headers: { ...auth, 'Idempotency-Key': 'key-webhook-1' },
       body: JSON.stringify({ amount_minor: 700, currency: 'USD', recipient }) })).json();
     const crypto = require('node:crypto');
+    let evt = 0;
     const post = (bodyObj, secret) => {
-      const raw = JSON.stringify(bodyObj);
+      const raw = JSON.stringify({ event_id: 'evt-wh-' + (++evt),
+        timestamp: Date.now(), currency: 'USD', destination_last4: '6403',
+        destination_kind: 'card', provider_reference: bodyObj.reference,
+        ...bodyObj });
       const headers = { 'Content-Type': 'application/json' };
       if (secret) headers['X-GMM-Signature'] =
         crypto.createHmac('sha256', secret).update(raw).digest('hex');
@@ -423,6 +433,19 @@ test('provider webhook: HMAC auth, amount/reference guards, no false delivered',
     assert.equal(returned.status, 200);
     const rj = await returned.json();
     assert.equal(rj.status, 'returned'); assert.equal(rj.money_state, 'returned');
+    // Replay of the same event and terminal regression are refused.
+    const replayBody = { transfer_id: created.id, status: 'returned',
+      amount_minor: 700, event_id: 'evt-wh-' + evt, timestamp: Date.now() };
+    const replayRaw = JSON.stringify(replayBody);
+    const replay = await fetch(base + '/api/v1/outbound/webhooks/provider',
+      { method: 'POST', headers: { 'Content-Type': 'application/json',
+        'X-GMM-Signature': crypto.createHmac('sha256', 'test-provider-secret')
+          .update(replayRaw).digest('hex') }, body: replayRaw });
+    assert.equal(replay.status, 409);
+    assert.equal((await replay.json()).error, 'EVENT_REPLAY');
+    const regress = await post({ transfer_id: created.id, status: 'credited',
+      amount_minor: 700, reference: 'P1' }, 'test-provider-secret');
+    assert.equal(regress.status, 409);
   } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
 });
 
@@ -446,7 +469,7 @@ test('reliability helpers: transient retry same key, fastest rail, money states'
   let calls = 0;
   const out = await m.retryTransient(async () => {
     calls++;
-    if (calls < 3) throw new Error('GMM_RAIL_SUBMIT_FAILED_503:TRANSIENT');
+    if (calls < 3) throw new Error('GMM_RAIL_DEFINITE_NON_ACCEPTANCE:ECONNREFUSED');
     return 'ok';
   }, 3, m.isTransientError);
   assert.equal(out, 'ok'); assert.equal(calls, 3);
@@ -475,8 +498,7 @@ test('outbound wires/merchant/bank payouts and banking transfers delegate', asyn
   for (const [route, key, rcpt] of [
     ['/api/v1/outbound/wires', 'key-wire-1', bankRecipient],
     ['/api/v1/outbound/bank-payouts', 'key-bank-1', bankRecipient],
-    ['/api/v1/outbound/merchant-payouts', 'key-merchant-1',
-      { ...recipient, kind: 'merchant', handle: '@merchant' }],
+    ['/api/v1/outbound/merchant-payouts', 'key-merchant-1', recipient],
     ['/transfers', 'key-banking-transfer-1', recipient],
   ]) {
     const res = await fetch(base + route, { method: 'POST',
@@ -523,6 +545,7 @@ test('wallet readiness: provisioned only with verified issuer evidence', () => {
     GMM_DEBIT_CARD_LAST4: '4242', GMM_DEBIT_CARD_EXPIRY: '12/2030',
     GMM_DEBIT_CARD_CARDHOLDER_NAME: 'CORVETTE',
     GMM_DEBIT_CARD_CREDENTIAL_VERIFIED: 'true', GMM_DEBIT_CARD_VERIFICATION_REF: 'verify-d',
+    GMM_DEBIT_CARD_VERIFIED_AT: '2026-12-17T00:00:00.000Z',
     GMM_DEBIT_CARD_ISSUER_ACTIVATION_CONFIRMED: 'true',
     GMM_DEBIT_CARD_GOOGLE_WALLET_PROVISIONED: 'true',
     GMM_DEBIT_CARD_GOOGLE_WALLET_TOKEN_REF: 'token-d',
@@ -605,9 +628,79 @@ test('account identity external ABA/Increase verified only with evidence', () =>
     GMM_EXTERNAL_ABA_VERIFIED: 'true',
     GMM_INCREASE_ACCOUNT_REF: 'increase-account-ref',
     GMM_INCREASE_EXTERNAL_VERIFIED: 'true',
+    GMM_ACCOUNT_IDENTITY_VERIFICATION_REF: 'identity-evidence-1',
+    GMM_ACCOUNT_IDENTITY_VERIFIED_AT: '2026-12-17T00:00:00.000Z',
   }, null);
   assert.equal(verified.external_aba_verified, true);
   assert.equal(verified.external_aba_routing_number, '011000015');
   assert.equal(verified.increase_external_verified, true);
   assert.deepEqual(verified.external_confirmation_pending, []);
+});
+
+test('audit: recipient validation, last4 sanitize, allowlist', () => {
+  const m = require('../server.js');
+  assert.equal(m.luhnValid('4111110000056403'), true);
+  assert.equal(m.luhnValid('4111110000056404'), false);
+  assert.equal(m.sanitizeLast4('12345'), null);
+  assert.equal(m.sanitizeLast4('6403'), '6403');
+  assert.ok(m.recipientProblems({ ...recipient, card_number: '4111110000056404' })
+    .includes('card_number'));
+  assert.ok(m.recipientProblems({ ...recipient, card_expiry: '01/20' })
+    .includes('card_expiry'));
+  assert.ok(m.recipientProblems({ ...recipient, kind: 'merchant' })
+    .includes('destination_kind'));
+  assert.ok(m.recipientProblems({ ...recipient, handle: '@x' })
+    .includes('destination_kind_fields_mismatch'));
+  const clean = m.sanitizeCollectionRecord({ id: 'x', card_number: '4111110000056403',
+    card_last4: '12345', password: 'no', name: 'A' });
+  assert.equal(clean.card_number, undefined);
+  assert.equal(clean.password, undefined);
+  assert.equal(clean.card_last4, null);
+});
+
+test('audit: SSRF ranges, bound evidence, collect, fees, transient, architecture truth', () => {
+  const m = require('../server.js');
+  for (const ip of ['10.0.0.1', '127.0.0.1', '169.254.169.254', '172.16.0.1',
+      '192.168.1.1', '100.64.0.1', '::1', 'fe80::1', 'fd00::1']) {
+    assert.equal(m.isPrivateOrReservedIp(ip), true, ip);
+  }
+  assert.equal(m.isPrivateOrReservedIp('8.8.8.8'), false);
+  assert.equal(m.isPublicHttpsUrl('https://127.0.0.1/x'), false);
+  assert.equal(m.isPublicHttpsUrl('https://example.com:8443/x'), false);
+  assert.equal(m.isPublicHttpsUrl('https://rail.example.com/x'), true);
+  const record = { amount_minor: 700, currency: 'USD',
+    destination: { kind: 'card', card_last4: '6403' } };
+  assert.equal(m.boundProviderEvidence(record, { status: 'delivered' }), null);
+  assert.equal(m.boundProviderEvidence(record, { provider_reference: 'SW-ABC',
+    amount_minor: 700, currency: 'USD', destination_last4: '6403',
+    destination_kind: 'card' }), null);
+  assert.ok(m.boundProviderEvidence(record, { provider_reference: 'PROV-1',
+    amount_minor: 700, currency: 'USD', destination_last4: '6403',
+    destination_kind: 'debit_card' }));
+  const cycle = m.collectCycleStatus();
+  assert.equal(cycle.owner, 'app'); assert.equal(cycle.station_collects, false);
+  assert.equal(m.outboundConfig({}).fees.status, 'unconfigured');
+  assert.equal(m.outboundConfig({}).limits.status, 'unconfigured_no_station_limit');
+  assert.equal(m.isTransientError(new Error('GMM_RAIL_OUTCOME_UNKNOWN')), false);
+  assert.equal(m.isTransientError(new Error('ECONNREFUSED')), true);
+  const arch = m.architectureRegistry();
+  assert.ok(arch.every((a) => a.status !== 'active'));
+  assert.ok(arch.every((a) => a.externally_verified === false));
+});
+
+test('audit: identity overwrite guard, HSTS, server timeouts', async () => {
+  const m = require('../server.js');
+  assert.equal(m.server.requestTimeout, 30000);
+  assert.equal(m.server.headersTimeout, 15000);
+  const res = await fetch(base + '/healthz');
+  assert.match(res.headers.get('strict-transport-security') || '', /max-age=/);
+  const conflict = await fetch(base + '/v1/account-identity/register', {
+    method: 'POST', headers: auth, body: JSON.stringify({
+      account_holder: 'Corvette', account_type: 'Checking',
+      account_last4: '9999', routing_code: 'GMM99999999',
+      verification_ref: 'GMM-ACCT-ID-FFFFFFFFFFFFFFFF',
+      issued_by: ['GMM-owned Increase capability', 'Sponsorship Integration',
+        'GMM internal accounts and account numbering'] }) });
+  assert.equal(conflict.status, 422);
+  assert.equal((await conflict.json()).error, 'ACCOUNT_IDENTITY_ALREADY_REGISTERED');
 });

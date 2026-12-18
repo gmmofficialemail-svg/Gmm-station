@@ -82,3 +82,13 @@ in this endpoint; adopting it removes that logging as promised.
 Account identity registry routes are authenticated. Do not set external ABA
 or Increase verification environment values until real external evidence
 exists.
+
+## Audit hardening deploy notes (2026-12-18)
+
+Set `GMM_TRUST_PROXY=true` only behind a trusted proxy that sets
+`X-Forwarded-For`. Evidence-gated features need their evidence-ref env vars
+(sponsor credit approval, card verification, ledger-sync, account-identity
+verification + verified-at, sponsor/custody/funding evidence) before they can
+report configured; they still report self-attested pending external
+verification. Rotate the prefilled station identity externally — it is exposed
+in the distributed app build/source and kept only at the owner's direction.
