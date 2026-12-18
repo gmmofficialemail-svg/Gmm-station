@@ -923,8 +923,9 @@ test('audit3: provider terminal bound, settled monotonic, fingerprint normalizat
     recipient, 'venmo', null));
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
     GMM_RAIL_WEBHOOK_SECRET: 'same', GMM_WORKLOAD_IDENTITY: 'same' }), false);
+  // Transport alone never proves outside funding.
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
-    GMM_RAIL_WEBHOOK_SECRET: 'different', GMM_WORKLOAD_IDENTITY: 'same' }), true);
+    GMM_RAIL_WEBHOOK_SECRET: 'different', GMM_WORKLOAD_IDENTITY: 'same' }), false);
 });
 
 test('audit3: preflight invalid key/callback; rail secret=identity never submits', async () => {
@@ -997,4 +998,53 @@ test('audit3: webhook settled cannot regress to failed', async () => {
     assert.equal(res.status, 409);
     assert.equal(rec.status, 'settled');
   } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
+});
+
+test('funding rail: verified only with sponsorship + provider funding evidence', async () => {
+  const m = require('../server.js');
+  const railOnly = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
+    GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x', GMM_WORKLOAD_IDENTITY: 'identity-x' };
+  let v = m.fundingRailVerification(railOnly);
+  assert.equal(v.verified, false);
+  assert.equal(v.status, 'configured_funding_unverified');
+  assert.ok(v.unmet_requirements.includes('rail_funding_verified'));
+  assert.ok(v.unmet_requirements.includes('sponsorship_funding_verified'));
+  assert.equal(v.externally_verified, false);
+  const funded = { ...railOnly, GMM_RAIL_PROVIDER_REF: 'provider-ref-1',
+    GMM_RAIL_FUNDING_VERIFIED: 'true',
+    GMM_RAIL_PROVIDER_EVIDENCE_REF: 'rail-evidence-1',
+    GMM_SPONSOR_FUNDING_VERIFIED: 'true',
+    GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
+    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'sponsor-evidence-1' };
+  v = m.fundingRailVerification(funded);
+  assert.equal(v.verified, true);
+  assert.deepEqual(v.unmet_requirements, []);
+  assert.equal(m.outgoingConfigured(funded), true);
+  // API mode: credentials alone unverified; full evidence verified.
+  assert.equal(m.fundingRailVerification({ GMM_OWNER_ID: 'o',
+    GMM_OWNER_PASSWORD: 'p' }).verified, false);
+  assert.equal(m.fundingRailVerification({ GMM_OWNER_ID: 'o',
+    GMM_OWNER_PASSWORD: 'p', GMM_ACCOUNT_ID: 'acct-1',
+    GMM_API_FUNDING_VERIFIED: 'true',
+    GMM_API_FUNDING_EVIDENCE_REF: 'api-evidence-1',
+    GMM_SPONSOR_FUNDING_VERIFIED: 'true',
+    GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
+    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'sponsor-evidence-1',
+    GMM_EVIDENCE_SECRET: 'evidence-secret-x',
+    GMM_WORKLOAD_IDENTITY: 'identity-x' }).verified, true);
+  // Readiness + preflight name the unmet funding gates, create nothing.
+  const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
+  assert.equal(ready.outgoing_configured, false);
+  assert.equal(ready.funding_verified, false);
+  assert.equal(ready.funding_rail.verified, false);
+  assert.ok(ready.funding_rail.unmet_requirements.length >= 1);
+  const before = m._records().length;
+  const pf = await (await fetch(base + '/v1/settlements/preflight', {
+    method: 'POST', headers: { ...auth, 'Idempotency-Key': 'key-funding-pf-1' },
+    body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
+      rail: 'venmo', recipient }) })).json();
+  assert.equal(pf.ready, false);
+  assert.equal(pf.funding_verified, false);
+  assert.ok(pf.blockers.some((b) => b.startsWith('funding_rail_unverified:')));
+  assert.equal(m._records().length, before);
 });

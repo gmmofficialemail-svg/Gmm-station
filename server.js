@@ -608,6 +608,19 @@ async function submitDelivery(record, recipientWhole) {
   if (!railConfigured && !apiConfigured) {
     throw new Error('OUTGOING_PATH_NOT_CONFIGURED: set GMM_RAIL_WEBHOOK_URL+GMM_RAIL_WEBHOOK_SECRET or GMM_OWNER_ID+GMM_OWNER_PASSWORD on the station');
   }
+  // FUNDING GATE: transport/credentials alone never pay a recipient. A send
+  // that has not gone out yet submits only with verified outside funding
+  // evidence (Sponsorship Integration). Already-submitted sends still verify.
+  if (!record.stage_rail_submitted && !record.stage_api_delivered &&
+      !record.stage_api_created && !record.superwoman_transfer_id) {
+    const funding = fundingRailVerification();
+    if (!funding.verified) {
+      throw new Error('OUTGOING_PATH_NOT_CONFIGURED: outside funding rail not verified; unmet=' +
+        funding.unmet_requirements.join(',') +
+        (funding.unmet_requirements.includes('rail_transport_secure')
+          ? ' GMM_RAIL_NOT_SECURELY_CONFIGURED' : ''));
+    }
+  }
   // One external execution path only: a configured funded rail is the payout
   // path; the Superwoman API path is not also executed for the same send.
   if (!railConfigured && apiConfigured) {
@@ -1300,12 +1313,75 @@ const EXISTING_ARCHITECTURES = [
   ['SUPERWOMAN_API_OWNER_AUTH_AND_SESSION_SECURITY', 'Superwoman API integration, owner authentication and session security'],
   ['SUPERWOMAN_ANDROID_DASHBOARD_AND_UI_INTEGRATION', 'Superwoman Android dashboard and UI integration'],
 ];
+// ---------- outside funding rail verification (Sponsorship Integration) ----------
+// A URL, a secret, or owner credentials alone NEVER prove outside money can
+// pay a recipient. outgoing_configured is true only when every funding gate
+// for the active mode carries operator evidence: Sponsorship Integration
+// funding facility, the rail/API provider funding, a funded source, and the
+// bound-evidence pipeline. Evidence is self-attested env pending external
+// verification; externally_verified stays false and no funding is invented.
+function fundingRailVerification(env = process.env) {
+  const sponsorFunding = !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
+    envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
+    validEvidenceRef(envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF')));
+  const evidencePipeline = !!((env.GMM_EVIDENCE_SECRET &&
+      env.GMM_EVIDENCE_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
+    (env.GMM_RAIL_WEBHOOK_SECRET &&
+      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY));
+  let mode = 'none'; let gates;
+  if (env.GMM_RAIL_WEBHOOK_URL) {
+    mode = 'external_rail';
+    gates = [
+      ['rail_transport_secure', isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) &&
+        !!env.GMM_RAIL_WEBHOOK_SECRET &&
+        env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY],
+      ['rail_provider_ref', !!envText(env, 'GMM_RAIL_PROVIDER_REF')],
+      ['rail_funding_verified', envTrue(env, 'GMM_RAIL_FUNDING_VERIFIED') &&
+        validEvidenceRef(envText(env, 'GMM_RAIL_PROVIDER_EVIDENCE_REF'))],
+      ['sponsorship_funding_verified', sponsorFunding],
+      ['evidence_pipeline_configured', evidencePipeline],
+    ];
+  } else if (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD) {
+    mode = 'superwoman_api';
+    gates = [
+      ['api_owner_credentials', true],
+      ['api_base_public_https',
+        isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL)],
+      ['api_source_account_configured',
+        !!(envText(env, 'GMM_ACCOUNT_ID') || envText(env, 'GMM_SOURCE_ROUTING_CODE'))],
+      ['api_funding_verified', envTrue(env, 'GMM_API_FUNDING_VERIFIED') &&
+        validEvidenceRef(envText(env, 'GMM_API_FUNDING_EVIDENCE_REF'))],
+      ['sponsorship_funding_verified', sponsorFunding],
+      ['evidence_pipeline_configured', evidencePipeline],
+    ];
+  } else {
+    gates = [['outgoing_transport_configured', false],
+      ['sponsorship_funding_verified', sponsorFunding],
+      ['evidence_pipeline_configured', evidencePipeline]];
+  }
+  const gateList = gates.map(([id, met]) => ({ id, met: !!met }));
+  const unmet = gateList.filter((g) => !g.met).map((g) => g.id);
+  const verified = mode !== 'none' && unmet.length === 0;
+  return {
+    architecture: 'Sponsorship Integration',
+    architectures: ['SPONSORSHIP_INTEGRATION',
+      'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY',
+      'OUTBOUND_MONEY_MOVEMENT_ENGINE', 'REAL_WORLD_MONEY_INFRASTRUCTURE'],
+    mode, configured: mode !== 'none', verified,
+    funding_verified: verified,
+    status: verified
+      ? 'funding_verified_self_attested_pending_external_verification'
+      : mode === 'none' ? 'not_configured'
+      : 'configured_funding_unverified',
+    gates: gateList, unmet_requirements: unmet,
+    ...evidenceBasis(verified),
+    note: verified
+      ? 'Outside funding evidence is configured; delivery is still proven only by bound provider evidence and recipient receipt.'
+      : 'Outside funding is not verified; sends reserve nothing and nothing settles in-ledger.',
+  };
+}
 function outgoingConfigured(env = process.env) {
-  return !!((env.GMM_RAIL_WEBHOOK_URL && isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) &&
-      env.GMM_RAIL_WEBHOOK_SECRET &&
-      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
-    (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD &&
-      isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL)));
+  return fundingRailVerification(env).verified;
 }
 function architectureRegistry(env = process.env) {
   const outgoing = outgoingConfigured(env);
@@ -1376,11 +1452,10 @@ function moneySources(env = process.env) {
     ['card_issuer', 'GMM_CARD_ISSUER_NAME', 'GMM_CARD_ISSUER_PROGRAM_ID', 'GMM_CARD_ISSUER_PROGRAM_APPROVED', 'GMM_CARD_VERIFICATION_REF'],
     ['processor', 'GMM_PROCESSOR_NAME', 'GMM_PROCESSOR_REF', 'GMM_PROCESSOR_VERIFIED', 'GMM_PROCESSOR_EVIDENCE_REF'],
     ['funding_facility', null, 'GMM_SPONSOR_FUNDING_FACILITY_REF', 'GMM_SPONSOR_FUNDING_VERIFIED', 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'],
-    ['external_rail', null, 'GMM_RAIL_PROVIDER_REF', null, 'GMM_RAIL_PROVIDER_EVIDENCE_REF'],
+    ['external_rail', null, 'GMM_RAIL_PROVIDER_REF', 'GMM_RAIL_FUNDING_VERIFIED', 'GMM_RAIL_PROVIDER_EVIDENCE_REF'],
   ];
   return defs.map(([kind, nameEnv, refEnv, verifiedEnv, evidenceEnv]) => {
-    const ref = envText(env, refEnv) ||
-      (kind === 'external_rail' && env.GMM_RAIL_WEBHOOK_URL ? 'configured_rail_webhook' : null);
+    const ref = envText(env, refEnv);
     const verified = !!(ref && verifiedEnv && envTrue(env, verifiedEnv) &&
       validEvidenceRef(envText(env, evidenceEnv)));
     return { kind, name: nameEnv ? envText(env, nameEnv) : null,
@@ -1418,6 +1493,7 @@ function moneyInfrastructure(env = process.env) {
   return { ledger_creates_money: false, collect_cycle: collectCycleStatus(env),
     sources, custody_verified: sources.some((m) => m.verified),
     outgoing_configured: outgoingConfigured(env),
+    funding_rail: fundingRailVerification(env),
     credit_card_status: creditCardReadiness(env).status,
     money_states: MONEY_STATES, record_counts_by_money_state: counts };
 }
@@ -1998,11 +2074,14 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
     return sendJson(res, 200, { sponsors: [{
       architecture: 'Sponsorship Integration', sponsor: 'Superwoman GMM',
       role: 'bank_sponsorship', outgoing_configured: outgoingConfigured(),
+      funding_rail: fundingRailVerification(),
       sources: moneySources().filter((m) => /sponsor/.test(m.kind)) }] }), true;
   }
   if (fam === 'funding') {
     if (method === 'GET' && b.length === 1) return sendJson(res, 200,
       { funding: collections.funding, sources: moneySources(),
+        funding_rail: fundingRailVerification(),
+        outgoing_configured: outgoingConfigured(),
         ledger_creates_money: false }), true;
     if (method === 'POST' && b.length === 1) {
       const body = await readJsonBody(req, res); if (!body) return true;
@@ -2260,6 +2339,10 @@ function outgoingPreflight(body, preset = {}) {
   } else {
     blockers.push('outgoing_path_not_configured');
   }
+  const fundingRail = fundingRailVerification();
+  for (const gate of fundingRail.unmet_requirements) {
+    blockers.push('funding_rail_unverified:' + gate);
+  }
   const sourceRouting = String(body.source_gmm_routing_code ||
     body.source?.gmm_routing_code || body.source?.routing_code ||
     process.env.GMM_SOURCE_ROUTING_CODE || '').trim().toUpperCase() || null;
@@ -2284,7 +2367,8 @@ function outgoingPreflight(body, preset = {}) {
   }
   if (dup) warnings.push('possible_duplicate_of:' + dup.id);
   return { ready: blockers.length === 0, identity: 'proven', mode,
-    outgoing_configured: outgoingConfigured(), blockers, warnings,
+    outgoing_configured: outgoingConfigured(), funding_rail: fundingRail,
+    funding_verified: fundingRail.verified, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
       ? computeFeeMinor(body.amount_minor) : null,
@@ -2623,6 +2707,8 @@ const server = http.createServer(async (req, res) => {
         rail_mode: process.env.GMM_RAIL_WEBHOOK_URL ? 'external_rail'
           : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) ? 'superwoman_api' : 'none_outgoing_blocked',
         outgoing_configured: outgoingConfigured(),
+        funding_rail: fundingRailVerification(),
+        funding_verified: fundingRailVerification().verified,
         architectures: 17,
         architectures_total: 21,
         architectures_detail: architectureRegistry(),
@@ -2714,6 +2800,6 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   accountIdentityReadiness, registerAccountIdentity, abaRoutingValid,
   redactSensitive, monotonicTerminal, outgoingPreflight, recentDuplicate,
   destinationFingerprint, legacyDestinationFingerprint, fingerprintMatches,
-  applyProviderTerminal, outgoingConfigured,
+  applyProviderTerminal, outgoingConfigured, fundingRailVerification,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

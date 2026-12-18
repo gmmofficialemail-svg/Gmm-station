@@ -92,3 +92,20 @@ verification + verified-at, sponsor/custody/funding evidence) before they can
 report configured; they still report self-attested pending external
 verification. Rotate the prefilled station identity externally — it is exposed
 in the distributed app build/source and kept only at the owner's direction.
+
+## Outside funding rail verification (Sponsorship Integration)
+`outgoing_configured` / `funding_verified` are true ONLY when every funding
+gate for the active mode carries operator evidence. A URL, secret, or owner
+credentials alone read `configured_funding_unverified`, preflight names each
+`funding_rail_unverified:<gate>` blocker, and sends reserve/submit nothing.
+- Rail mode: `GMM_RAIL_WEBHOOK_URL`, `GMM_RAIL_WEBHOOK_SECRET` (distinct from
+  station identity), `GMM_RAIL_PROVIDER_REF`, `GMM_RAIL_FUNDING_VERIFIED=true`,
+  `GMM_RAIL_PROVIDER_EVIDENCE_REF`.
+- API mode: `GMM_OWNER_ID`, `GMM_OWNER_PASSWORD`, `GMM_ACCOUNT_ID` or
+  `GMM_SOURCE_ROUTING_CODE`, `GMM_API_FUNDING_VERIFIED=true`,
+  `GMM_API_FUNDING_EVIDENCE_REF`, `GMM_EVIDENCE_SECRET` (distinct).
+- Both: `GMM_SPONSOR_FUNDING_VERIFIED=true`,
+  `GMM_SPONSOR_FUNDING_FACILITY_REF`, `GMM_SPONSOR_FUNDING_EVIDENCE_REF`.
+Evidence is self-attested env pending external verification;
+`externally_verified` stays false. Delivery still proves only by bound
+provider evidence and recipient receipt.
