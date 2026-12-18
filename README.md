@@ -267,5 +267,22 @@ confirmation requires `GMM_INCREASE_ACCOUNT_REF` plus
 Preflight endpoint (`POST /v1/settlements/preflight`), cancel-while-submitting
 guard, webhook/verify before-submission guards, terminal monotonicity,
 resume without re-exposing full credentials, API transfer reuse, duplicate
-warning, and error redaction. Full list, tests (34/34), and external blockers:
+warning, and error redaction. Full list, tests (38/38 after audit3), and external blockers:
 `OUTGOING_AUDIT_2026-12-18.md`.
+
+## Outgoing-money audit3 (2026-12-18, station only)
+Verify polling now upgrades bound `settled` and bound returned/reversed/
+failed (previously only delivered-like, so async settlement/returns polled
+forever); provider 2xx terminal failure at rail/API submit is terminal when
+bound by reference/amount instead of processing forever; rail/alternate
+secret equal to the station identity is refused on the create path (not
+only preflight/webhook) and in readiness/outgoing-configured; sponsorship
+authorization is not reset on resume; accepted-without-reference reconciles;
+API create/deliver ambiguous HTTP (408/409/425/429/5xx) is outcome-unknown,
+never blind re-create; API routing-code resolve failure is definite
+non-acceptance; resume of an API-created send needs no full card again;
+idempotency fingerprint is normalized (formatting-only retries resume,
+legacy fingerprints still match); preflight validates idempotency-key format
+and callback URL; settled cannot regress to failed/cancelled; late verify
+upgrades fire the status callback. Tests 38/38. No fake funded rail:
+delivered/settled still require bound provider evidence.

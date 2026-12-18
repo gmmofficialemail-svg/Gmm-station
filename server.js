@@ -283,6 +283,42 @@ function stampDelivered(record, bound, status) {
   record.updated_at = new Date().toISOString();
   return true;
 }
+// Provider-reported terminal failure/return. Only applied when the report
+// is bound to this send: a known/returned provider reference must match,
+// and any amount the provider states must equal the reserved amount.
+// Delivered/settled can move to returned/reversed (real post-credit
+// returns); no other terminal regression is allowed.
+function applyProviderTerminal(record, status, obj) {
+  const st = String(status || '').toLowerCase();
+  const map = { failed: 'failed', rejected: 'failed', declined: 'failed',
+    returned: 'returned', reversed: 'reversed',
+    cancelled: 'cancelled', canceled: 'cancelled' };
+  const next = map[st];
+  if (!next) return false;
+  const cur = String(record.status || '').toLowerCase();
+  if (['returned', 'reversed', 'failed', 'cancelled', 'canceled'].includes(cur)) {
+    return cur === next;
+  }
+  if ((cur === 'delivered' || cur === 'settled') &&
+      !['returned', 'reversed'].includes(next)) return false;
+  const ref = providerReferenceOf(obj || {});
+  const known = record.provider_reference || record.rail_reference || null;
+  if (known && ref && ref !== known) return false;
+  if (!known && !ref && !record.superwoman_transfer_id) return false;
+  if (obj && obj.amount_minor != null && obj.amount_minor !== record.amount_minor) {
+    return false;
+  }
+  if (ref) { record.provider_reference = ref; record.reference = ref; }
+  record.status = next; record.delivery_status = st;
+  record.reconciliation_required = false;
+  if (next === 'returned') record.returned_at = new Date().toISOString();
+  if (next === 'reversed') record.reversed_at = new Date().toISOString();
+  record.message = 'Provider reported this transfer ' + st + '.';
+  record.last_error = redactSensitive((obj && (obj.reason || obj.error)) ||
+    ('PROVIDER_' + st.toUpperCase()));
+  record.updated_at = new Date().toISOString();
+  return true;
+}
 function maskDestination(dest) {
   if (!dest || typeof dest !== 'object') return { kind: 'unknown' };
   const card = digits(dest.card_number);
@@ -299,7 +335,7 @@ function maskDestination(dest) {
     country: dest.address?.country || dest.country || null,
   };
 }
-function destinationFingerprint(dest, rail, sourceRouting) {
+function legacyDestinationFingerprint(dest, rail, sourceRouting) {
   const a = dest?.address || {};
   const material = [rail || dest?.rail || dest?.kind || dest?.type || '',
     dest?.kind || dest?.type || '',
@@ -315,6 +351,46 @@ function destinationFingerprint(dest, rail, sourceRouting) {
     sourceRouting || ''].join('|');
   const key = process.env.GMM_WORKLOAD_IDENTITY || 'gmm-fingerprint';
   return crypto.createHmac('sha256', key).update(material).digest('hex');
+}
+// Normalized fingerprint: a same-key retry that only reformats the same
+// recipient (phone punctuation, email/name case, expiry 12/28 vs month/year,
+// @handle vs handle) resumes the same intent instead of 409-conflicting.
+// Comparisons also accept the legacy fingerprint so records created before
+// this normalization still resume.
+function destinationFingerprint(dest, rail, sourceRouting) {
+  const a = isPlainObject(dest?.address) ? dest.address : {};
+  const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let expiry = '';
+  let em = Number(dest?.expiration_month || dest?.expiry_month || 0);
+  let ey = Number(dest?.expiration_year || dest?.expiry_year || 0);
+  const etext = String(dest?.card_expiry || dest?.expiry || '').trim();
+  if ((!em || !ey) && etext) {
+    const m = /^(\d{1,2})\s*[/-]\s*(\d{2}|\d{4})$/.exec(etext);
+    if (m) { em = Number(m[1]); ey = Number(m[2]); if (ey < 100) ey += 2000; }
+  }
+  if (em && ey) expiry = ey + '-' + String(em).padStart(2, '0');
+  let phone = digits(dest?.phone);
+  if (phone.length === 11 && phone.startsWith('1')) phone = phone.slice(1);
+  const material = [norm(rail || dest?.rail || dest?.kind || dest?.type),
+    normalizeKind(dest?.kind || dest?.type || ''),
+    norm(dest?.name || dest?.full_name || dest?.recipient_name),
+    digits(dest?.card_number), digits(dest?.account_number),
+    digits(dest?.routing_number), norm(dest?.account_type),
+    expiry, norm(dest?.cardholder_name),
+    norm(dest?.billing_postal_code || dest?.billing_zip).replace(/[\s-]/g, ''),
+    norm(dest?.handle || dest?.recipient_handle).replace(/^[@$]/, ''),
+    norm(dest?.email), phone,
+    norm(a.street || dest?.street), norm(a.apartment || dest?.apartment),
+    norm(a.city || dest?.city), norm(a.state || dest?.state),
+    norm(a.postal_code || a.zip || dest?.postal_code).replace(/[\s-]/g, ''),
+    norm(a.country || dest?.country),
+    String(sourceRouting || '').trim().toUpperCase()].join('|');
+  const key = process.env.GMM_WORKLOAD_IDENTITY || 'gmm-fingerprint';
+  return crypto.createHmac('sha256', key).update(material).digest('hex');
+}
+function fingerprintMatches(stored, dest, rail, sourceRouting) {
+  return !!stored && (stored === destinationFingerprint(dest, rail, sourceRouting) ||
+    stored === legacyDestinationFingerprint(dest, rail, sourceRouting));
 }
 function publicRecord(r) {
   return {
@@ -360,14 +436,15 @@ function publicRecord(r) {
 function mergeRecipient(body) {
   const merged = {};
   for (const src of [body.destination, body.recipient]) {
-    if (src && typeof src === 'object') {
+    if (isPlainObject(src)) {
       for (const [k, v] of Object.entries(src)) {
         if (k === 'address') continue;
         if (v !== undefined && v !== null && v !== '' && merged[k] === undefined) merged[k] = v;
       }
     }
   }
-  merged.address = { ...(body.recipient?.address || {}), ...(body.destination?.address || {}) };
+  merged.address = { ...(isPlainObject(body.recipient?.address) ? body.recipient.address : {}),
+    ...(isPlainObject(body.destination?.address) ? body.destination.address : {}) };
   if (!merged.kind && !merged.type && body.rail) merged.kind = body.rail;
   if (!merged.rail && body.rail) merged.rail = body.rail;
   return merged;
@@ -515,7 +592,11 @@ async function submitDelivery(record, recipientWhole) {
     return record; // terminal/settled intents are never resubmitted
   }
   record.attempts = (record.attempts || 0) + 1;
-  record.sponsorship = sponsorshipBlock(record);
+  // Never downgrade an already-accepted sponsorship authorization on resume.
+  if (!(record.sponsorship && record.sponsorship.authorized) &&
+      !record.stage_rail_submitted && !record.stage_api_delivered) {
+    record.sponsorship = sponsorshipBlock(record);
+  }
   if (!record.stage_api_delivered && !record.stage_rail_submitted) record.delivery_status = 'submitting';
 
   const railConfigured = !!process.env.GMM_RAIL_WEBHOOK_URL;
@@ -535,9 +616,17 @@ async function submitDelivery(record, recipientWhole) {
     }
     let sourceAccountId = process.env.GMM_ACCOUNT_ID || null;
     if (record.source_gmm_routing_code) {
-      const resolved = await apiFetch('/v1/superwoman/accounts/resolve-routing-code', {
-        method: 'POST',
-        body: JSON.stringify({ internal_routing_code: record.source_gmm_routing_code }) });
+      let resolved;
+      try {
+        resolved = await apiFetch('/v1/superwoman/accounts/resolve-routing-code', {
+          method: 'POST',
+          body: JSON.stringify({ internal_routing_code: record.source_gmm_routing_code }) });
+      } catch (e) {
+        // Read-only resolve: nothing was created or sent, so any failure
+        // here is definite non-acceptance and safe to resume.
+        const cause = String(e.cause?.code || e.code || e.message || e);
+        throw new Error('GMM_API_DEFINITE_NON_ACCEPTANCE:' + redactSensitive(cause));
+      }
       const resolvedJson = await resolved.json().catch(() => ({}));
       if (resolved.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
       else throw new Error('GMM_SOURCE_ACCOUNT_RESOLVE_FAILED_' + resolved.status + ':' + (resolvedJson.error || 'UNKNOWN'));
@@ -582,6 +671,14 @@ async function submitDelivery(record, recipientWhole) {
       const createdJson = await created.json().catch(() => ({}));
       if (!created.ok || !createdJson.transfer_id ||
           String(createdJson.transfer_id).length > 200) {
+        if (!created.ok && ([408, 409, 425, 429].includes(created.status) ||
+            created.status >= 500)) {
+          // Ambiguous: the API may have persisted the delivery. Never
+          // re-create blind; reconcile with the provider instead.
+          record.stage_api_create_unknown = true;
+          record.reconciliation_required = true; saveRecords();
+          throw new Error('GMM_API_OUTCOME_UNKNOWN_HTTP_' + created.status);
+        }
         throw new Error('GMM_DELIVERY_CREATE_FAILED_' + created.status + ':' +
           redactSensitive(createdJson.error || 'UNKNOWN'));
       }
@@ -607,8 +704,16 @@ async function submitDelivery(record, recipientWhole) {
     }
     const deliveredJson = delivered ? await delivered.json().catch(() => ({})) : {};
     if (delivered && !delivered.ok) {
+      if ([408, 409, 425, 429].includes(delivered.status) || delivered.status >= 500) {
+        record.reconciliation_required = true; saveRecords();
+        throw new Error('GMM_API_OUTCOME_UNKNOWN_HTTP_' + delivered.status);
+      }
       throw new Error('GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' +
         redactSensitive(deliveredJson.error || 'UNKNOWN'));
+    }
+    if (delivered && applyProviderTerminal(record, deliveredJson.status, deliveredJson)) {
+      record.stage_api_delivered = true; saveRecords();
+      return record;
     }
     record.delivery_status = deliveredJson.status || (record.delivery_status !== 'submitting' ? record.delivery_status : 'submitted');
     record.stage_api_delivered = true;
@@ -647,7 +752,7 @@ async function submitDelivery(record, recipientWhole) {
 
   if (process.env.GMM_RAIL_WEBHOOK_URL) {
     const railOutcome = await submitRailWithReliability(record, recipientWhole);
-    if (railOutcome === 'processing') return record;
+    if (railOutcome === 'processing' || railOutcome === 'terminal') return record;
   }
 
   if (!record.bound_evidence && !record.external_receipt_verified) {
@@ -683,48 +788,72 @@ async function submitDelivery(record, recipientWhole) {
  * settled -> delivered only on external confirmation. Never gates the
  * delivery that already happened. */
 async function verifyAfterDelivery(record) {
-  if (record.external_receipt_verified) return record;
-  // Verify only what actually went out. A status endpoint must never stamp
-  // a never-submitted, cancelled, failed, or returned send as delivered.
-  const submitted = record.stage_rail_submitted || record.stage_api_delivered ||
-    record.status === 'settled';
-  if (!submitted || ['returned', 'reversed', 'failed', 'cancelled', 'canceled']
+  if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return record;
+  // Verify only what actually went out. A status endpoint must never stamp
+  // a never-submitted or terminal send as delivered/settled.
+  const submitted = record.stage_rail_submitted || record.stage_api_delivered ||
+    record.stage_api_created || record.superwoman_transfer_id ||
+    record.status === 'settled' || record.status === 'delivered';
+  if (!submitted) return record;
+  const applyStatus = (j) => {
+    const st = String(j.status || '').toLowerCase();
+    if (!st) return;
+    if (['delivered', 'paid', 'credited', 'completed', 'received'].includes(st)) {
+      if (record.external_receipt_verified) return;
+      const bound = boundProviderEvidence(record, j);
+      if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
+      else record.reconciliation_required = true;
+    } else if (st === 'settled') {
+      if (record.status === 'delivered' || record.external_receipt_verified) return;
+      const bound = boundProviderEvidence(record, j);
+      if (!bound) { record.reconciliation_required = true; return; }
+      record.bound_evidence = bound;
+      record.provider_reference = bound.provider_reference;
+      record.reference = bound.provider_reference;
+      record.status = 'settled'; record.delivery_status = 'settled';
+      record.settled_at = record.settled_at || new Date().toISOString();
+      record.message = 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
+      record.evidence = { reference: bound.provider_reference,
+        provider_reference: bound.provider_reference, settled_at: record.settled_at,
+        amount_minor: record.amount_minor, currency: record.currency,
+        destination_last4: bound.destination_last4,
+        destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
+        external_receipt_verified: false, received_at: new Date().toISOString() };
+    } else if (['returned', 'reversed', 'failed', 'rejected', 'declined',
+        'cancelled', 'canceled'].includes(st)) {
+      if (!applyProviderTerminal(record, st, j)) {
+        record.reconciliation_required = true;
+      }
+    } else if (record.status === 'processing') {
+      record.delivery_status = j.status;
+    }
+  };
   try {
     const statusUrl = record.rail_status_url ||
       (process.env.GMM_RAIL_STATUS_URL
         ? process.env.GMM_RAIL_STATUS_URL.replace('{reference}',
-            encodeURIComponent(record.reference || ''))
+            encodeURIComponent(record.provider_reference || record.rail_reference ||
+              record.reference || ''))
             .replace('{transfer_id}', encodeURIComponent(record.id))
         : null);
-    if (statusUrl && isPublicHttpsUrl(statusUrl) && await assertPublicHttpsUrl(statusUrl).then(() => true).catch(() => false)) {
+    let checkedRail = false;
+    if (statusUrl && isPublicHttpsUrl(statusUrl) &&
+        await assertPublicHttpsUrl(statusUrl).then(() => true).catch(() => false)) {
       const res = await fetchKeepAlive(statusUrl, { headers: {
         ...(process.env.GMM_RAIL_WEBHOOK_SECRET
           ? { 'X-GMM-Signature': crypto.createHmac('sha256',
               process.env.GMM_RAIL_WEBHOOK_SECRET).update(record.id).digest('hex') }
           : {}) } });
       const j = await res.json().catch(() => ({}));
-      const st = String(j.status || '').toLowerCase();
-      if (res.ok && ['delivered', 'paid', 'credited', 'completed', 'received'].includes(st)) {
-        const bound = boundProviderEvidence(record, j);
-        if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
-        else record.reconciliation_required = true;
-      }
-    } else if (record.superwoman_transfer_id) {
+      if (res.ok && isPlainObject(j)) { applyStatus(j); checkedRail = true; }
+    }
+    if (!checkedRail && record.superwoman_transfer_id) {
       const res = await apiFetch(
         SUPERWOMAN_API_ENDPOINTS.settlementTransfers + '?transfer_id=' +
         encodeURIComponent(record.superwoman_transfer_id));
       const j = await res.json().catch(() => ({}));
-      if (res.ok && j.status) {
-        const st = String(j.status).toLowerCase();
-        if (['delivered','paid','credited','completed','received'].includes(st)) {
-          const bound = boundProviderEvidence(record, j);
-          if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
-          else { record.delivery_status = j.status; record.reconciliation_required = true; }
-        } else {
-          record.delivery_status = j.status;
-        }
-      }
+      if (res.ok && isPlainObject(j)) applyStatus(j);
     }
   } catch { /* verification is after delivery; a failed check changes nothing */ }
   record.updated_at = new Date().toISOString();
@@ -737,8 +866,11 @@ function executeOnce(record, recipientWhole) {
   if (inFlight.has(record.idempotency_key)) return inFlight.get(record.idempotency_key);
   const p = (async () => {
     try {
+      // Rail definite-non-acceptance was already retried + failed over
+      // inside submitRailWithReliability; do not multiply attempts here.
       await retryTransient(() => submitDelivery(record, recipientWhole),
-        deliveryMaxAttempts(), isTransientError);
+        deliveryMaxAttempts(), (e) => isTransientError(e) &&
+          !/GMM_RAIL_DEFINITE_NON_ACCEPTANCE/.test(String(e && e.message || e)));
     } catch (e) {
       if (!['delivered', 'settled', 'returned', 'reversed', 'failed',
           'cancelled', 'canceled'].includes(String(record.status || '').toLowerCase())) {
@@ -1170,7 +1302,8 @@ const EXISTING_ARCHITECTURES = [
 ];
 function outgoingConfigured(env = process.env) {
   return !!((env.GMM_RAIL_WEBHOOK_URL && isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) &&
-      env.GMM_RAIL_WEBHOOK_SECRET) ||
+      env.GMM_RAIL_WEBHOOK_SECRET &&
+      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
     (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD &&
       isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL)));
 }
@@ -1320,11 +1453,14 @@ function computeFeeMinor(amountMinor, env = process.env) {
 function configuredRails(env = process.env) {
   const rails = [];
   if (env.GMM_RAIL_WEBHOOK_URL) rails.push({ id: 'primary_rail', provider: 'funded_rail_webhook',
-    configured: isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) && !!env.GMM_RAIL_WEBHOOK_SECRET,
+    configured: isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) && !!env.GMM_RAIL_WEBHOOK_SECRET &&
+      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY,
     expected_ms: envMinor(env, 'GMM_RAIL_EXPECTED_MS') || 1000 });
   if (env.GMM_RAIL_WEBHOOK_URL_2) rails.push({ id: 'alternate_rail', provider: 'funded_rail_webhook_2',
     configured: isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL_2) &&
-      !!(env.GMM_RAIL_WEBHOOK_SECRET_2 || env.GMM_RAIL_WEBHOOK_SECRET),
+      !!(env.GMM_RAIL_WEBHOOK_SECRET_2 || env.GMM_RAIL_WEBHOOK_SECRET) &&
+      (env.GMM_RAIL_WEBHOOK_SECRET_2 || env.GMM_RAIL_WEBHOOK_SECRET) !==
+        env.GMM_WORKLOAD_IDENTITY,
     expected_ms: envMinor(env, 'GMM_RAIL_2_EXPECTED_MS') || 1500 });
   if (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD) rails.push({ id: 'superwoman_api',
     provider: 'superwoman_api', configured: true,
@@ -1448,16 +1584,28 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     record.rail_reference = bound.provider_reference;
     if (status !== 'settled') stampDelivered(record, bound, status);
     else record.provider_reference = bound.provider_reference;
+  } else if (['failed', 'rejected', 'declined', 'returned', 'reversed',
+      'cancelled', 'canceled'].includes(status)) {
+    // A 2xx that reports failure is a terminal provider answer, not an
+    // acceptance to poll forever. Bound to this send by reference/amount.
+    if (!applyProviderTerminal(record, status, j)) {
+      record.reconciliation_required = true; saveRecords();
+      throw new Error('GMM_RAIL_UNBOUND_' + status.toUpperCase() + '_RECONCILE');
+    }
   } else {
     const ref = providerReferenceOf(j);
     if (ref) { record.rail_reference = ref; record.provider_reference = ref; }
+    else record.reconciliation_required = true; // accepted with no reference to reconcile by
   }
   saveRecords();
 }
 async function submitRailWithReliability(record, recipientWhole) {
   const url = process.env.GMM_RAIL_WEBHOOK_URL;
   const secret = process.env.GMM_RAIL_WEBHOOK_SECRET;
-  if (!url.startsWith('https://') || !secret) throw new Error('GMM_RAIL_NOT_SECURELY_CONFIGURED');
+  if (!isPublicHttpsUrl(url) || !secret ||
+      secret === process.env.GMM_WORKLOAD_IDENTITY) {
+    throw new Error('GMM_RAIL_NOT_SECURELY_CONFIGURED');
+  }
   if (record.stage_rail_submission_unknown || record.stage_rail_submitting) {
     record.status = 'processing'; record.reconciliation_required = true;
     record.delivery_status = 'outcome_unknown_reconcile';
@@ -1468,6 +1616,11 @@ async function submitRailWithReliability(record, recipientWhole) {
   if (record.stage_rail_submitted && (record.rail_reference || record.bound_evidence)) {
     record.delivery_status = (record.delivery_status && record.delivery_status !== 'submitting')
       ? record.delivery_status : 'accepted';
+    if (!(record.sponsorship && record.sponsorship.authorized)) {
+      record.sponsorship = { ...sponsorshipBlock(record), authorized: true,
+        authorization_status: 'accepted_by_outgoing_path',
+        authorized_at: record.sponsorship?.authorized_at || new Date().toISOString() };
+    }
   } else if (!record.stage_rail_submitted) {
     try {
       await retryTransient(
@@ -1476,17 +1629,22 @@ async function submitRailWithReliability(record, recipientWhole) {
     } catch (e) {
       const url2 = process.env.GMM_RAIL_WEBHOOK_URL_2;
       const secret2 = process.env.GMM_RAIL_WEBHOOK_SECRET_2 || secret;
-      if (!isDefiniteNonAcceptance(e) || !url2 || !String(url2).startsWith('https://')) throw e;
+      if (!isDefiniteNonAcceptance(e) || !url2 || !isPublicHttpsUrl(url2) ||
+          !secret2 || secret2 === process.env.GMM_WORKLOAD_IDENTITY) throw e;
       record.last_error = 'PRIMARY_RAIL_DEFINITELY_REJECTED_FAILING_OVER:' + String(e.message || e);
       await retryTransient(
         () => submitToRail(record, recipientWhole, url2, secret2, 'funded_rail_webhook_2'),
         deliveryMaxAttempts(), isTransientError);
     }
   }
+  if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
+      .includes(String(record.status || '').toLowerCase())) return 'terminal';
   if (!record.bound_evidence && !record.external_receipt_verified) {
     record.status = 'processing';
     record.reference = record.rail_reference || record.reference;
-    record.message = 'Funded rail accepted the send; settlement is still in progress.';
+    record.message = record.reconciliation_required && !record.rail_reference
+      ? 'Funded rail accepted the send without a provider reference; reconcile with the provider before calling this settled.'
+      : 'Funded rail accepted the send; settlement is still in progress.';
     record.updated_at = new Date().toISOString();
     return 'processing';
   }
@@ -2054,7 +2212,20 @@ function outgoingPreflight(body, preset = {}) {
       body.amount_minor > outbound.limits.max_amount_minor) {
     blockers.push('outbound_limit_exceeded');
   }
+  if (body.idempotency_key != null &&
+      (typeof body.idempotency_key !== 'string' ||
+       !/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(body.idempotency_key))) {
+    blockers.push('invalid_idempotency_key');
+  }
+  if (body.callback_url != null &&
+      (typeof body.callback_url !== 'string' || !isPublicHttpsUrl(body.callback_url))) {
+    blockers.push('callback_url_not_public_https');
+  }
   const recipientWhole = mergeRecipient(body);
+  if (preset.requiredKinds) {
+    const k = String(recipientWhole.kind || recipientWhole.type || '').toLowerCase();
+    if (k && !preset.requiredKinds.includes(k)) blockers.push('destination_kind_mismatch');
+  }
   if (preset.rail && !recipientWhole.rail) recipientWhole.rail = preset.rail;
   if (preset.kind && !recipientWhole.kind && !recipientWhole.type) {
     recipientWhole.kind = preset.kind;
@@ -2070,6 +2241,12 @@ function outgoingPreflight(body, preset = {}) {
     if (!process.env.GMM_RAIL_WEBHOOK_SECRET) blockers.push('rail_secret_not_configured');
     else if (process.env.GMM_RAIL_WEBHOOK_SECRET === process.env.GMM_WORKLOAD_IDENTITY) {
       blockers.push('rail_secret_must_differ_from_station_identity');
+    }
+    if (process.env.GMM_RAIL_WEBHOOK_URL_2 &&
+        (!isPublicHttpsUrl(process.env.GMM_RAIL_WEBHOOK_URL_2) ||
+         (process.env.GMM_RAIL_WEBHOOK_SECRET_2 || process.env.GMM_RAIL_WEBHOOK_SECRET) ===
+           process.env.GMM_WORKLOAD_IDENTITY)) {
+      warnings.push('alternate_rail_not_securely_configured_failover_unavailable');
     }
   } else if (apiConfigured) {
     mode = 'superwoman_api';
@@ -2093,11 +2270,18 @@ function outgoingPreflight(body, preset = {}) {
   if (typeof key === 'string' && key) {
     existing = records.find((r) => r.idempotency_key === key) || null;
     if (existing && (existing.amount_minor !== body.amount_minor ||
-        existing.destination_fingerprint !== fingerprint)) {
+        !fingerprintMatches(existing.destination_fingerprint, recipientWhole,
+          body.rail || recipientWhole.rail || recipientWhole.kind, sourceRouting))) {
       blockers.push('idempotency_key_payload_conflict');
     } else if (existing) warnings.push('idempotency_key_already_exists:' + existing.id);
   }
-  const dup = recentDuplicate(body.amount_minor, fingerprint, key);
+  const dup = recentDuplicate(body.amount_minor, fingerprint, key,
+    legacyDestinationFingerprint(recipientWhole,
+      body.rail || recipientWhole.rail || recipientWhole.kind, sourceRouting));
+  if (Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0 &&
+      computeFeeMinor(body.amount_minor) >= body.amount_minor) {
+    warnings.push('fee_equals_or_exceeds_amount');
+  }
   if (dup) warnings.push('possible_duplicate_of:' + dup.id);
   return { ready: blockers.length === 0, identity: 'proven', mode,
     outgoing_configured: outgoingConfigured(), blockers, warnings,
@@ -2111,14 +2295,15 @@ function outgoingPreflight(body, preset = {}) {
     note: 'Preflight submits nothing and creates no record. Delivery is ' +
       'proven only by bound provider evidence after submission.' };
 }
-function recentDuplicate(amountMinor, fingerprint, excludeKey) {
+function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
   if (!Number.isSafeInteger(amountMinor)) return null;
   const windowMs = envMinor(process.env, 'GMM_DUPLICATE_WINDOW_MS') ?? 600000;
   if (!windowMs) return null;
   const now = Date.now();
   return records.find((r) => r.idempotency_key !== excludeKey &&
     r.amount_minor === amountMinor &&
-    r.destination_fingerprint === fingerprint &&
+    (r.destination_fingerprint === fingerprint ||
+     (legacyFingerprint && r.destination_fingerprint === legacyFingerprint)) &&
     !['cancelled', 'canceled', 'failed', 'returned', 'reversed'].includes(r.status) &&
     now - Date.parse(r.created_at || 0) <= windowMs) || null;
 }
@@ -2197,7 +2382,8 @@ async function handleCreate(req, res, preset = {}) {
       existing.currency === (body.currency || 'USD') &&
       (existing.rail || null) === (body.rail || recipientWhole.rail || recipientWhole.kind || null) &&
       (existing.source_gmm_routing_code || null) === sourceRouting &&
-      existing.destination_fingerprint === fingerprint;
+      fingerprintMatches(existing.destination_fingerprint, recipientWhole,
+        body.rail || recipientWhole.rail || recipientWhole.kind, sourceRouting);
     if (!same) return sendJson(res, 409, { error: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT' });
     const beforeStatus = existing.status;
     const beforeVerified = !!existing.external_receipt_verified;
@@ -2230,7 +2416,8 @@ async function handleCreate(req, res, preset = {}) {
     attempts: 0,
     fee_minor: computeFeeMinor(body.amount_minor),
     duplicate_warning_of: (recentDuplicate(body.amount_minor, fingerprint,
-      idempotencyKey) || {}).id || null,
+      idempotencyKey, legacyDestinationFingerprint(recipientWhole,
+        body.rail || recipientWhole.rail || recipientWhole.kind, sourceRouting)) || {}).id || null,
     // Actual execution path, not the fastest-on-paper rail: a configured
     // funded rail submits first, otherwise the Superwoman API path runs.
     rail_selected: process.env.GMM_RAIL_WEBHOOK_URL ? 'primary_rail'
@@ -2247,8 +2434,13 @@ async function handleCreate(req, res, preset = {}) {
   // external check: run it, but cap the wait.
   const preVerifyStatus = record.status;
   const preVerifyVerified = !!record.external_receipt_verified;
-  await Promise.race([verifyAfterDelivery(record).then(() => saveRecords()),
-    new Promise((r) => setTimeout(r, 1500))]);
+  await Promise.race([verifyAfterDelivery(record).then(() => {
+      saveRecords();
+      if (record.status !== preVerifyStatus ||
+          !!record.external_receipt_verified !== preVerifyVerified) {
+        fireStatusCallback(record);
+      }
+    }), new Promise((r) => setTimeout(r, 1500))]);
   saveRecords();
   if (record.status !== preVerifyStatus ||
       !!record.external_receipt_verified !== preVerifyVerified) {
@@ -2289,18 +2481,23 @@ async function handleResume(req, res, id) {
     // The whole recipient (full card/account) is demanded again only when
     // this resume may actually submit outside. A send already submitted or
     // outcome-unknown must not require re-exposing full credentials.
-    const maySubmit = !record.stage_rail_submitted && !record.stage_api_delivered &&
-      !record.stage_rail_submitting && !record.stage_rail_submission_unknown &&
-      !record.stage_api_create_unknown;
-    const outgoing = !!(process.env.GMM_RAIL_WEBHOOK_URL ||
-      (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD));
+    const willUseRail = !!process.env.GMM_RAIL_WEBHOOK_URL;
+    const willUseApi = !willUseRail &&
+      !!(process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD);
+    // API-created sends deliver by transfer_id alone; demanding the full
+    // card again would re-expose credentials for no submission need.
+    const maySubmit = (willUseRail && !record.stage_rail_submitted &&
+        !record.stage_rail_submitting && !record.stage_rail_submission_unknown) ||
+      (willUseApi && !record.stage_api_created && !record.stage_api_delivered &&
+        !record.stage_api_create_unknown);
+    const outgoing = willUseRail || willUseApi;
     if (maySubmit && outgoing) {
       if (recipientProblems(recipientWhole).length) {
         return sendJson(res, 422, { error: 'RESUME_RECIPIENT_INCOMPLETE',
           missing: recipientProblems(recipientWhole) });
       }
-      const fp = destinationFingerprint(recipientWhole, record.rail, record.source_gmm_routing_code);
-      if (fp !== record.destination_fingerprint) {
+      if (!fingerprintMatches(record.destination_fingerprint, recipientWhole,
+          record.rail, record.source_gmm_routing_code)) {
         return sendJson(res, 409, { error: 'RESUME_RECIPIENT_MISMATCH' });
       }
     }
@@ -2340,8 +2537,10 @@ function monotonicTerminal(record, next) {
   const terminal = ['returned', 'reversed', 'failed', 'cancelled', 'canceled'];
   if (terminal.includes(cur)) return next === cur;
   if (cur === 'delivered') return ['delivered', 'returned', 'reversed'].includes(next);
-  if (cur === 'settled' &&
-      ['processing', 'accepted', 'submitted', 'pending', 'reserved'].includes(next)) return false;
+  if (cur === 'settled') {
+    return ['settled', 'delivered', 'paid', 'credited', 'completed',
+      'received', 'returned', 'reversed'].includes(next);
+  }
   return true;
 }
 async function handleEvidence(req, res, id) {
@@ -2419,7 +2618,7 @@ const server = http.createServer(async (req, res) => {
         api_base_url: SUPERWOMAN_API_BASE_URL,
         api_endpoints: SUPERWOMAN_API_ENDPOINTS,
         station_base_url: SUPERWOMAN_STATION_BASE_URL,
-        rail_securely_configured: !process.env.GMM_RAIL_WEBHOOK_URL || (isPublicHttpsUrl(process.env.GMM_RAIL_WEBHOOK_URL) && !!process.env.GMM_RAIL_WEBHOOK_SECRET),
+        rail_securely_configured: !process.env.GMM_RAIL_WEBHOOK_URL || (isPublicHttpsUrl(process.env.GMM_RAIL_WEBHOOK_URL) && !!process.env.GMM_RAIL_WEBHOOK_SECRET && process.env.GMM_RAIL_WEBHOOK_SECRET !== process.env.GMM_WORKLOAD_IDENTITY),
         evidence_configured: !!(process.env.GMM_EVIDENCE_SECRET && process.env.GMM_EVIDENCE_SECRET !== process.env.GMM_WORKLOAD_IDENTITY),
         rail_mode: process.env.GMM_RAIL_WEBHOOK_URL ? 'external_rail'
           : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) ? 'superwoman_api' : 'none_outgoing_blocked',
@@ -2514,5 +2713,7 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   isPrivateOrReservedIp, isPublicHttpsUrl, recipientProblems, maskDestination, stripSecrets,
   accountIdentityReadiness, registerAccountIdentity, abaRoutingValid,
   redactSensitive, monotonicTerminal, outgoingPreflight, recentDuplicate,
+  destinationFingerprint, legacyDestinationFingerprint, fingerprintMatches,
+  applyProviderTerminal, outgoingConfigured,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

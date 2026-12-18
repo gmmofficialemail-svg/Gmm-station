@@ -106,3 +106,20 @@ same-key creates joining one intent.
   resolved addresses); redirects are manual and private ranges rejected.
 - Rotate the prefilled station identity externally (exposed in the app
   build); evidence/rail secrets must differ from it (now enforced).
+
+## Audit3 follow-up (same day, station only)
+Traced preflight/settlements/rail/API/sponsor/settlement/verify/receipt/
+webhook/idempotency again from the repackaged zip. Fixed: verify polling
+settled + bound terminal states; provider 2xx terminal failure at submit;
+rail secret == station identity refused on create/readiness/outgoing-configured
+(alternate too); sponsorship authorization preserved on resume;
+accepted-without-reference -> reconciliation_required; API ambiguous HTTP
+create/deliver -> outcome-unknown (no blind re-create); resolve-routing
+failure -> definite non-acceptance; API-created resume needs no full card;
+normalized idempotency fingerprint with legacy acceptance; preflight key/
+callback validation + fee>=amount warning; settled -/-> failed/cancelled;
+late-verify callback; outer retry no longer multiplies rail definite
+non-acceptance attempts. Tests: 38/38 (`node --test test/endpoint.test.js`).
+External blockers unchanged: funded rail/API credentials + source funds,
+provider bound-evidence + idempotency contract, status/reconciliation
+channel for outcome-unknown, DNS-rebinding TOCTOU, rotate prefilled identity.

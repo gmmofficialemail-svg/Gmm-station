@@ -894,3 +894,107 @@ test('audit2: concurrent same-key creates join one intent', async () => {
     (r) => r.idempotency_key === 'key-concurrent-1').length, before + 1);
   assert.ok(results.every((r) => r.status === 'processing'));
 });
+
+test('audit3: provider terminal bound, settled monotonic, fingerprint normalization', () => {
+  const m = require('../server.js');
+  const rec = { status: 'processing', amount_minor: 800, currency: 'USD',
+    provider_reference: 'PROV-T-1', destination: { kind: 'card', card_last4: '6403' } };
+  assert.equal(m.applyProviderTerminal(rec, 'failed',
+    { provider_reference: 'OTHER', amount_minor: 800 }), false);
+  assert.equal(rec.status, 'processing');
+  assert.equal(m.applyProviderTerminal(rec, 'failed',
+    { provider_reference: 'PROV-T-1', amount_minor: 801 }), false);
+  assert.equal(m.applyProviderTerminal(rec, 'returned',
+    { provider_reference: 'PROV-T-1', amount_minor: 800, reason: 'closed' }), true);
+  assert.equal(rec.status, 'returned');
+  assert.equal(m.applyProviderTerminal(rec, 'failed',
+    { provider_reference: 'PROV-T-1', amount_minor: 800 }), false);
+  assert.equal(m.monotonicTerminal({ status: 'settled' }, 'failed'), false);
+  assert.equal(m.monotonicTerminal({ status: 'settled' }, 'cancelled'), false);
+  assert.equal(m.monotonicTerminal({ status: 'settled' }, 'delivered'), true);
+  assert.equal(m.monotonicTerminal({ status: 'settled' }, 'returned'), true);
+  const a = { ...recipient, phone: '5550100', email: 'TEST@example.com',
+    name: '  corvette   test ', card_expiry: undefined,
+    expiration_month: 12, expiration_year: 2028 };
+  assert.equal(m.destinationFingerprint(a, 'venmo', null),
+    m.destinationFingerprint(recipient, 'venmo', null));
+  assert.ok(m.fingerprintMatches(
+    m.legacyDestinationFingerprint(recipient, 'venmo', null),
+    recipient, 'venmo', null));
+  assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
+    GMM_RAIL_WEBHOOK_SECRET: 'same', GMM_WORKLOAD_IDENTITY: 'same' }), false);
+  assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
+    GMM_RAIL_WEBHOOK_SECRET: 'different', GMM_WORKLOAD_IDENTITY: 'same' }), true);
+});
+
+test('audit3: preflight invalid key/callback; rail secret=identity never submits', async () => {
+  const pf = await (await fetch(base + '/v1/settlements/preflight', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ amount_minor: 100, currency: 'USD', rail: 'venmo',
+      recipient, idempotency_key: 'bad key', callback_url: 'http://127.0.0.1/x' }) })).json();
+  assert.ok(pf.blockers.includes('invalid_idempotency_key'));
+  assert.ok(pf.blockers.includes('callback_url_not_public_https'));
+  process.env.GMM_RAIL_WEBHOOK_URL = 'https://rail.example.com/submit';
+  process.env.GMM_RAIL_WEBHOOK_SECRET = 'test-identity-value';
+  try {
+    const j = await (await fetch(base + '/v1/settlements', { method: 'POST',
+      headers: { ...auth, 'Idempotency-Key': 'key-rail-secret-eq-1' },
+      body: JSON.stringify({ amount_minor: 606, currency: 'USD',
+        rail: 'venmo', recipient }) })).json();
+    assert.equal(j.status, 'processing');
+    assert.match(j.last_error, /NOT_SECURELY_CONFIGURED/);
+    assert.equal(j.external_receipt_verified, false);
+  } finally {
+    delete process.env.GMM_RAIL_WEBHOOK_URL;
+    delete process.env.GMM_RAIL_WEBHOOK_SECRET;
+  }
+});
+
+test('audit3: resume API-created send needs no full card again', async () => {
+  const m = require('../server.js');
+  const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-api-created-1' },
+    body: JSON.stringify({ amount_minor: 707, currency: 'USD',
+      rail: 'venmo', recipient }) })).json();
+  const rec = m._records().find((r) => r.id === created.id);
+  rec.stage_api_created = true; rec.superwoman_transfer_id = 'api-tx-1';
+  process.env.GMM_OWNER_ID = 'owner-test';
+  process.env.GMM_OWNER_PASSWORD = 'owner-pass-test';
+  try {
+    const res = await fetch(base + '/v1/settlements/' + created.id + '/resume',
+      { method: 'POST', headers: auth, body: '{}' });
+    assert.notEqual(res.status, 422);
+    const j = await res.json();
+    assert.equal(j.id, created.id);
+    assert.equal(j.status, 'processing');
+  } finally {
+    delete process.env.GMM_OWNER_ID;
+    delete process.env.GMM_OWNER_PASSWORD;
+  }
+});
+
+test('audit3: webhook settled cannot regress to failed', async () => {
+  process.env.GMM_RAIL_WEBHOOK_SECRET = 'test-provider-secret-3';
+  try {
+    const m = require('../server.js');
+    const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+      headers: { ...auth, 'Idempotency-Key': 'key-webhook-settled-fail' },
+      body: JSON.stringify({ amount_minor: 909, currency: 'USD',
+        rail: 'venmo', recipient }) })).json();
+    const rec = m._records().find((r) => r.id === created.id);
+    rec.stage_rail_submitted = true; rec.provider_reference = 'PROV-SF-1';
+    rec.rail_reference = 'PROV-SF-1'; rec.status = 'settled';
+    const crypto = require('node:crypto');
+    const raw = JSON.stringify({ event_id: 'evt-sf-1',
+      timestamp: Math.floor(Date.now() / 1000), transfer_id: created.id,
+      status: 'failed', amount_minor: 909, provider_reference: 'PROV-SF-1' });
+    const res = await fetch(base + '/api/v1/outbound/webhooks/provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+        'X-GMM-Signature': crypto.createHmac('sha256', 'test-provider-secret-3')
+          .update(raw).digest('hex') },
+      body: raw });
+    assert.equal(res.status, 409);
+    assert.equal(rec.status, 'settled');
+  } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
+});
