@@ -663,6 +663,64 @@ test('wallet readiness: provisioned only with verified issuer evidence', () => {
   assert.equal(creditOnly.sponsor_credit.instant_use_ready, false);
 });
 
+test('wallet spend readiness: every item named, both CVVs and tap-to-pay missing truthfully', () => {
+  const { walletReadiness } = require('../server.js');
+  const empty = walletReadiness({});
+  assert.equal(empty.wallet_items_total, 6);
+  assert.equal(empty.wallet_items_spendable, 0);
+  assert.equal(empty.everything_active, false);
+  assert.deepEqual(empty.missing_security_codes,
+    ['virtual_debit_security_code', 'sponsor_credit_security_code']);
+  assert.deepEqual(empty.missing_tap_to_pay,
+    ['virtual_debit_tap_to_pay', 'sponsor_credit_tap_to_pay']);
+  for (const card of [empty.virtual_debit, empty.sponsor_credit]) {
+    assert.equal(card.cvv_status, 'cvv_not_issued');
+    assert.equal(card.cvv_ready_issuer_held, false);
+    assert.equal(card.cvv_generated_by_station, false);
+    assert.equal(card.cvv_on_station, false);
+    assert.equal(card.spendable_online, false);
+    assert.equal(card.spendable_tap_to_pay_station_ready, false);
+    assert.equal(card.spend_gates_total, 6);
+    assert.ok(card.unmet_requirements.length > 0);
+  }
+  // Debit issuer evidence without merchant authorization/settlement:
+  // CVV ready issuer-held, but not spendable online yet.
+  const debitEnv = {
+    GMM_DEBIT_CARD_ISSUER_NAME: 'Issuer Bank', GMM_DEBIT_CARD_ISSUER_PROGRAM_ID: 'prog-d',
+    GMM_DEBIT_CARD_NETWORK: 'network', GMM_DEBIT_CARD_ISSUER_CARD_ID: 'debit-1',
+    GMM_DEBIT_CARD_LAST4: '4242', GMM_DEBIT_CARD_EXPIRY: '12/2030',
+    GMM_DEBIT_CARD_CARDHOLDER_NAME: 'CORVETTE',
+    GMM_DEBIT_CARD_CREDENTIAL_VERIFIED: 'true', GMM_DEBIT_CARD_VERIFICATION_REF: 'verify-d',
+    GMM_DEBIT_CARD_VERIFIED_AT: '2026-12-17T00:00:00.000Z',
+    GMM_DEBIT_CARD_ISSUER_ACTIVATION_CONFIRMED: 'true',
+    GMM_DEBIT_CARD_GOOGLE_WALLET_PROVISIONED: 'true',
+    GMM_DEBIT_CARD_GOOGLE_WALLET_TOKEN_REF: 'token-d',
+  };
+  const noSettle = walletReadiness(debitEnv);
+  assert.equal(noSettle.virtual_debit.cvv_status, 'cvv_ready_issuer_held');
+  assert.equal(noSettle.virtual_debit.spendable_online, false);
+  assert.ok(noSettle.virtual_debit.unmet_requirements
+    .includes('virtual_debit_authorization_settlement_verified'));
+  // Reused evidence ref never proves settlement.
+  const reused = walletReadiness({ ...debitEnv,
+    GMM_DEBIT_CARD_AUTH_SETTLEMENT_VERIFIED: 'true',
+    GMM_DEBIT_CARD_AUTH_SETTLEMENT_EVIDENCE_REF: 'verify-d' });
+  assert.equal(reused.virtual_debit.authorization_settlement_verified, false);
+  assert.equal(reused.virtual_debit.spendable_online, false);
+  // Distinct settlement evidence: debit spendable + tap ready station-side;
+  // credit items still missing, so not everything active.
+  const ready = walletReadiness({ ...debitEnv,
+    GMM_DEBIT_CARD_AUTH_SETTLEMENT_VERIFIED: 'true',
+    GMM_DEBIT_CARD_AUTH_SETTLEMENT_EVIDENCE_REF: 'settle-d' });
+  assert.equal(ready.virtual_debit.spendable_online, true);
+  assert.equal(ready.virtual_debit.spendable_tap_to_pay_station_ready, true);
+  assert.deepEqual(ready.missing_security_codes, ['sponsor_credit_security_code']);
+  assert.deepEqual(ready.missing_tap_to_pay, ['sponsor_credit_tap_to_pay']);
+  assert.equal(ready.everything_active, false);
+  assert.ok(!JSON.stringify(ready).includes('token-d'));
+  assert.ok(!JSON.stringify(ready).includes('settle-d'));
+});
+
 test('account identity registry: masked architecture issuance, external evidence pending', async () => {
   const unauth = await fetch(base + '/v1/account-identity/readiness');
   assert.equal(unauth.status, 401);

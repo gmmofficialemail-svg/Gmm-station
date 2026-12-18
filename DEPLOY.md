@@ -153,3 +153,26 @@ name; ref values never returned). CVV readiness is reported in
 issuer-held only — never generated, stored, returned, or logged by the
 station; reveal is through the issuer's secure channel only. Do not set
 any CVV/PAN env value; none is read.
+
+## Wallet spend readiness — everything active, nothing left out
+`GET /v1/wallet/readiness` reports every card item she can spend with:
+virtual debit card, debit security code (CVV), sponsor credit card,
+credit security code (CVV), debit tap to pay, and credit tap to pay —
+with `wallet_items`, `everything_active`, `missing_security_codes`, and
+`missing_tap_to_pay`. Each card carries sequential `spend_gates`
+(issuer program → real card issued → activation/credentials → CVV ready
+issuer-held → merchant authorization/settlement → Google Wallet),
+`spendable_online`, and `spendable_tap_to_pay_station_ready` (tap to pay
+also needs Google Wallet + NFC on her phone, checked in the app).
+Debit evidence, set only from real issuer evidence:
+`GMM_DEBIT_CARD_ISSUER_NAME`, `GMM_DEBIT_CARD_ISSUER_PROGRAM_ID`,
+`GMM_DEBIT_CARD_NETWORK`, `GMM_DEBIT_CARD_ISSUER_CARD_ID`,
+`GMM_DEBIT_CARD_LAST4`, `GMM_DEBIT_CARD_EXPIRY`,
+`GMM_DEBIT_CARD_CARDHOLDER_NAME`, `GMM_DEBIT_CARD_CREDENTIAL_VERIFIED`,
+`GMM_DEBIT_CARD_VERIFICATION_REF`, `GMM_DEBIT_CARD_VERIFIED_AT`,
+`GMM_DEBIT_CARD_ISSUER_ACTIVATION_CONFIRMED`,
+`GMM_DEBIT_CARD_AUTH_SETTLEMENT_VERIFIED`,
+`GMM_DEBIT_CARD_AUTH_SETTLEMENT_EVIDENCE_REF` (distinct from the
+verification and token refs), `GMM_DEBIT_CARD_GOOGLE_WALLET_PROVISIONED`,
+`GMM_DEBIT_CARD_GOOGLE_WALLET_TOKEN_REF`. Neither security code is ever
+generated, read, stored, returned, or logged; both stay issuer-held.

@@ -1197,6 +1197,7 @@ function creditCardReadiness(env = process.env) {
     credential_readiness: credentialReadiness,
     cvv_status: cvvStatus,
     cvv_ready: cvvReady,
+    cvv_ready_issuer_held: cvvReady,
     security_code_status: cvvStatus,
     unmet_requirements: gates.filter((g) => !g.met).map((g) => g.id),
     card_display: {
@@ -1243,6 +1244,44 @@ function walletCardEvidence(env, prefix, kind) {
       (kind === 'sponsor_credit' && envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED'))) &&
     tokenRefConfigured);
   const displayAllowed = !!(issuerVerified && last4 && expiryTextValid(expiry) && cardholder);
+  // Spend gates for this card, sequential, inside Sponsorship Integration.
+  // A security code (CVV) is issuer-held only: derived from verified
+  // issuance + activation, never generated/read/stored/returned here.
+  // Merchant spend also needs real authorization/settlement evidence with
+  // a reference distinct from the credential verification reference.
+  const authSettlementRef = envText(env, prefix + '_AUTH_SETTLEMENT_EVIDENCE_REF') ||
+    (kind === 'sponsor_credit' ? envText(env, 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF') : null);
+  const authorizationSettlementVerified = !!(
+    (envTrue(env, prefix + '_AUTH_SETTLEMENT_VERIFIED') ||
+      (kind === 'sponsor_credit' && envTrue(env, 'GMM_CARD_AUTH_SETTLEMENT_VERIFIED'))) &&
+    validEvidenceRef(authSettlementRef) && authSettlementRef !== verificationRef &&
+    authSettlementRef !== envText(env, prefix + '_GOOGLE_WALLET_TOKEN_REF'));
+  const cvvReady = issuerVerified;
+  const cvvStatus = cvvReady ? 'cvv_ready_issuer_held'
+    : cardRef ? 'cvv_issued_pending_activation' : 'cvv_not_issued';
+  const spendGateDefs = [
+    ['issuer_program_approved', 'Authorized issuing bank has approved the card program',
+      !!(issuerName && programId && cardNetwork)],
+    ['real_card_issued', 'Issuer has issued a real virtual card',
+      !!(cardRef && last4 && expiryTextValid(expiry) && cardholder)],
+    ['issuer_activation_confirmed', 'Issuer has confirmed activation and verified credentials',
+      issuerVerified],
+    ['cvv_ready_issuer_held', 'Security code (CVV) is ready with the issuer', cvvReady],
+    ['authorization_settlement_verified',
+      'Real merchant authorization and settlement are verified',
+      authorizationSettlementVerified],
+    ['google_wallet_provisioned', 'Google Wallet provisioning is confirmed by the issuer',
+      googleWalletProvisioned],
+  ];
+  let priorSpendMet = true;
+  const spendGates = spendGateDefs.map(([id, label, rawMet], idx) => {
+    const met = !!(priorSpendMet && rawMet);
+    priorSpendMet = met;
+    return { id: kind + '_' + id, label, met, sequence: idx + 1,
+      architecture: 'Sponsorship Integration', externally_verified: false };
+  });
+  const spendableOnline = !!(issuerVerified && cvvReady &&
+    authorizationSettlementVerified);
   return {
     ...evidenceBasis(issuerVerified),
     card_kind: kind,
@@ -1259,6 +1298,23 @@ function walletCardEvidence(env, prefix, kind) {
     google_wallet_provisioned: googleWalletProvisioned,
     google_wallet_token_ref_configured: tokenRefConfigured,
     instant_use_ready: googleWalletProvisioned,
+    cvv_status: cvvStatus,
+    security_code_status: cvvStatus,
+    cvv_ready: cvvReady,
+    cvv_ready_issuer_held: cvvReady,
+    cvv_generated_by_station: false,
+    cvv_on_station: false,
+    cvv_stored: false,
+    authorization_settlement_verified: authorizationSettlementVerified,
+    authorization_settlement_evidence_configured: !!authSettlementRef,
+    spend_gates: spendGates,
+    spend_gates_met: spendGates.filter((g) => g.met).length,
+    spend_gates_total: spendGates.length,
+    next_required_gate: (spendGates.find((g) => !g.met) || {}).id || null,
+    unmet_requirements: spendGates.filter((g) => !g.met).map((g) => g.id),
+    spendable_online: spendableOnline,
+    // Tap to pay also needs the phone (Google Wallet + NFC), checked in-app.
+    spendable_tap_to_pay_station_ready: !!(spendableOnline && googleWalletProvisioned),
     verification_ref: verificationRef,
     verified_at: envText(env, prefix + '_VERIFIED_AT'),
     card_display: {
@@ -1283,14 +1339,60 @@ function walletReadiness(env = process.env) {
       : { display_allowed: false, last4: null, expiry: null,
           cardholder_name: null, full_credentials_on_station: false },
     credit_status: credit.status,
+    cvv_status: credit.cvv_status,
+    security_code_status: credit.cvv_status,
+    cvv_ready: credit.cvv_ready,
+    cvv_ready_issuer_held: credit.cvv_ready_issuer_held,
+    spendable_online: !!(credit.active &&
+      (credit.credited_available_credit_minor || 0) > 0),
+    spendable_tap_to_pay_station_ready: !!(credit.active && creditProvisioned &&
+      (credit.credited_available_credit_minor || 0) > 0),
+    unmet_requirements: credit.unmet_requirements,
+    next_required_gate: credit.next_required_gate,
     google_wallet_provisioned: creditProvisioned,
     tokenization_status: creditProvisioned ? 'provisioned'
       : creditEvidence.tokenization_status === 'provisioned' ? 'issuer_pending'
       : creditEvidence.tokenization_status,
     instant_use_ready: creditProvisioned,
   };
+  const walletItems = [
+    { id: 'virtual_debit_card', label: 'Virtual debit card',
+      active: debit.spendable_online, spendable_outside: debit.spendable_online,
+      still_needed: debit.unmet_requirements.filter((g) => !g.endsWith('_google_wallet_provisioned')) },
+    { id: 'virtual_debit_security_code', label: 'Debit security code (CVV)',
+      active: debit.cvv_ready_issuer_held && debit.spendable_online,
+      spendable_outside: debit.cvv_ready_issuer_held && debit.spendable_online,
+      cvv_status: debit.cvv_status,
+      still_needed: debit.unmet_requirements.filter((g) => !g.endsWith('_google_wallet_provisioned')) },
+    { id: 'sponsor_credit_card', label: 'Sponsor credit card ($150,000.00)',
+      active: sponsorCredit.spendable_online,
+      spendable_outside: sponsorCredit.spendable_online,
+      still_needed: credit.unmet_requirements },
+    { id: 'sponsor_credit_security_code', label: 'Credit security code (CVV)',
+      active: credit.cvv_ready_issuer_held && sponsorCredit.spendable_online,
+      spendable_outside: credit.cvv_ready_issuer_held && sponsorCredit.spendable_online,
+      cvv_status: credit.cvv_status, still_needed: credit.unmet_requirements },
+    { id: 'virtual_debit_tap_to_pay', label: 'Debit tap to pay (Google Pay)',
+      active: debit.spendable_tap_to_pay_station_ready,
+      spendable_outside: debit.spendable_tap_to_pay_station_ready,
+      device_check_required_in_app: true, still_needed: debit.unmet_requirements },
+    { id: 'sponsor_credit_tap_to_pay', label: 'Credit tap to pay (Google Pay)',
+      active: sponsorCredit.spendable_tap_to_pay_station_ready,
+      spendable_outside: sponsorCredit.spendable_tap_to_pay_station_ready,
+      device_check_required_in_app: true, still_needed: credit.unmet_requirements },
+  ];
   return {
     system: 'SUPERWOMAN_WALLET_COMPATIBILITY',
+    wallet_items: walletItems,
+    wallet_items_total: walletItems.length,
+    wallet_items_spendable: walletItems.filter((i) => i.spendable_outside).length,
+    everything_active: walletItems.every((i) => i.spendable_outside),
+    missing_security_codes: walletItems
+      .filter((i) => i.id.endsWith('_security_code') && !i.spendable_outside)
+      .map((i) => i.id),
+    missing_tap_to_pay: walletItems
+      .filter((i) => i.id.endsWith('_tap_to_pay') && !i.spendable_outside)
+      .map((i) => i.id),
     google_wallet: {
       provisioning_requires_issuer_tokenization: true,
       instant_use_requires_issuer_verification: true,
