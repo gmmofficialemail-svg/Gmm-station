@@ -219,6 +219,7 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
     GMM_CARD_VERIFICATION_REF: 'verify-card-1',
     GMM_CARD_LEDGER_SYNC_EVIDENCE_REF: 'sync-evidence-1',
     GMM_SPONSOR_FUNDING_VERIFIED: 'true', GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
+    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'funding-evidence-1',
     GMM_CARD_ISSUER_API_BASE_URL: 'https://issuer.example.com',
     GMM_CARD_ISSUER_CREDENTIAL_REF: 'vault-ref-1', GMM_CARD_ISSUER_CONTRACT_VERIFIED: 'true',
     GMM_CARD_ISSUER_CARD_ID: 'card-1', GMM_CARD_LAST4: '4242',
@@ -618,7 +619,7 @@ test('account identity registry: masked architecture issuance, external evidence
   assert.equal(identity.external_aba_routing_number, null);
   assert.equal(identity.increase_external_verified, false);
   assert.deepEqual(identity.external_confirmation_pending,
-    ['external_aba_routing', 'increase_external_account']);
+    ['external_aba_routing', 'increase_external_account', 'sponsor_external_confirmation']);
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.account_identity.registered, true);
   assert.equal(ready.account_identity.routing_code, 'GMM12345678');
@@ -645,6 +646,10 @@ test('account identity external ABA/Increase verified only with evidence', () =>
     GMM_INCREASE_EXTERNAL_VERIFIED: 'true',
     GMM_ACCOUNT_IDENTITY_VERIFICATION_REF: 'identity-evidence-1',
     GMM_ACCOUNT_IDENTITY_VERIFIED_AT: '2026-12-17T00:00:00.000Z',
+    GMM_EXTERNAL_ABA_EVIDENCE_REF: 'aba-evidence-1',
+    GMM_INCREASE_EVIDENCE_REF: 'increase-evidence-1',
+    GMM_SPONSOR_NAME: 'Sponsor', GMM_SPONSOR_REF: 'sponsor-ref',
+    GMM_SPONSOR_VERIFIED: 'true', GMM_SPONSOR_EVIDENCE_REF: 'sponsor-evidence-1',
   }, null);
   assert.equal(verified.external_aba_verified, true);
   assert.equal(verified.external_aba_routing_number, '011000015');
@@ -1047,4 +1052,68 @@ test('funding rail: verified only with sponsorship + provider funding evidence',
   assert.equal(pf.funding_verified, false);
   assert.ok(pf.blockers.some((b) => b.startsWith('funding_rail_unverified:')));
   assert.equal(m._records().length, before);
+});
+
+
+test('verification registry: every money gate named, none hidden, no fake external', async () => {
+  const m = require('../server.js');
+  const reg = m.verificationRegistry({});
+  assert.equal(reg.externally_verified, false);
+  assert.ok(reg.total >= 20);
+  const ids = reg.items.map((i) => i.id);
+  for (const id of ['station_identity','api_owner_auth','funding_rail','outgoing_payout',
+    'recipient_provider_verification','kyc_identity_verification','custody',
+    'external_aba_routing','increase_external_account','virtual_debit_issuer',
+    'virtual_debit_google_wallet','sponsor_credit_150k','sponsor_credit_google_wallet',
+    'billpay_provider','check_deposit_verifier','outside_certification']) {
+    assert.ok(ids.includes(id), id);
+  }
+  assert.equal(reg.outgoing_money_ready, false);
+  assert.ok(reg.money_blockers.includes('funding_rail'));
+  assert.ok(reg.items.every((i) => i.externally_verified === false));
+  assert.ok(reg.items.filter((i) => !i.verified)
+    .every((i) => i.external_evidence_needed.length > 0));
+  const res = await fetch(base + '/v1/verification', { headers: auth });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.verification_registry.system, 'SUPERWOMAN_VERIFICATION_REGISTRY');
+  const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
+  assert.ok(ready.verification_registry.money_blockers.length > 0);
+});
+
+test('billpay provider: pending until provider evidence, then self-attested only', async () => {
+  const m = require('../server.js');
+  assert.equal(m.billPayProviderVerification({}).verified, false);
+  assert.equal(m.billPayProviderVerification({
+    GMM_BILLPAY_PROVIDER_CONFIGURED: 'true', GMM_BILLPAY_PROVIDER_REF: 'bp-ref',
+    GMM_BILLPAY_PROVIDER_EVIDENCE_REF: 'bp-evidence-1' }).verified, true);
+  const res = await fetch(base + '/v1/bill-pay', { method: 'POST', headers: auth,
+    body: JSON.stringify({ amount_minor: 2500, payee_name: 'Utility',
+      payee_last4: '1234', due_date: '2026-12-20' }) });
+  assert.equal(res.status, 201);
+  const bp = await res.json();
+  assert.equal(bp.status, 'pending_provider');
+  assert.equal(bp.externally_verified, false);
+  const verify = await fetch(base + '/v1/bill-pay/' + bp.id + '/verify',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ evidence_ref: 'bp-confirm-1', amount_minor: 2500 }) });
+  assert.equal(verify.status, 409);
+  const list = await (await fetch(base + '/v1/bill-pay', { headers: auth })).json();
+  assert.ok(list.bill_payments.some((x) => x.id === bp.id));
+  assert.equal(list.provider.verified, false);
+});
+
+test('recipient verification: provider-verified only with provider ref + evidence', () => {
+  const m = require('../server.js');
+  const dest = { name: 'Corvette Test', kind: 'debit_card',
+    card_number: '4111110000056403', card_expiry: '12/28',
+    address: { street: '1 Main St', city: 'Chicago', state: 'IL', zip: '60601', country: 'US' },
+    phone: '555-0100', email: 'test@example.com' };
+  assert.equal(m.recipientVerification(dest, 'ev-1', {}).provider_verified, false);
+  assert.equal(m.recipientVerification(dest, 'ev-1', {
+    GMM_RECIPIENT_VERIFIER_CONFIGURED: 'true' }).provider_verified, false);
+  const v = m.recipientVerification(dest, 'ev-1', {
+    GMM_RECIPIENT_VERIFIER_CONFIGURED: 'true', GMM_RECIPIENT_PROVIDER_REF: 'rcp-ref' });
+  assert.equal(v.provider_verified, true);
+  assert.equal(v.externally_verified, false);
 });

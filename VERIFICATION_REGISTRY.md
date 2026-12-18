@@ -1,0 +1,60 @@
+# Superwoman GMM™ — Verification Registry (every money gate, named)
+
+One registry inside her architectures names every verification gate that can
+prevent money moving. Station: authenticated `GET /v1/verification` and
+`verification_registry` inside `GET /v1/readiness`. App: parsed by
+`VerificationRegistry`, shown in System readiness and Certification.
+Internal machinery, self-attested env evidence, and external confirmation
+are separate. `externally_verified` is never claimed from env alone.
+Nothing is hidden: blockers are named before any reserve.
+
+## Gates (25)
+Identity: station_identity, station_identity_rotation.
+API: api_owner_auth, api_routes.
+Funding/outgoing/payout: funding_rail, outgoing_payout,
+payout_evidence_pipeline, alternate_rail_failover,
+limits_fees_provider_schedule, collect_earning_rate.
+Recipient/customer: recipient_provider_verification, kyc_identity_verification.
+Custody/sponsor: custody, sponsor_external_confirmation.
+Routing: account_identity_internal, external_aba_routing,
+increase_external_account.
+Cards/Google Pay/credit: virtual_debit_issuer, virtual_debit_google_wallet,
+sponsor_credit_150k (10 sub-gates), sponsor_credit_google_wallet.
+Bill pay/deposit: billpay_provider, check_deposit_verifier.
+Operations: station_backup, outside_certification.
+
+## External evidence still needed (set only from real confirmation)
+- Funded rail: GMM_RAIL_WEBHOOK_URL/SECRET (distinct), GMM_RAIL_PROVIDER_REF,
+  GMM_RAIL_FUNDING_VERIFIED, GMM_RAIL_PROVIDER_EVIDENCE_REF; optional
+  GMM_SPONSOR_FUNDING_LIMIT_MINOR (amount+fee coverage in preflight).
+  Alternate rail: GMM_RAIL_WEBHOOK_URL_2/SECRET_2, GMM_RAIL_2_FUNDING_VERIFIED,
+  GMM_RAIL_2_PROVIDER_REF, GMM_RAIL_2_PROVIDER_EVIDENCE_REF.
+- Or API mode: GMM_OWNER_ID/PASSWORD, GMM_ACCOUNT_ID or
+  GMM_SOURCE_ROUTING_CODE, GMM_API_FUNDING_VERIFIED,
+  GMM_API_FUNDING_EVIDENCE_REF, GMM_EVIDENCE_SECRET (distinct).
+- Both: GMM_SPONSOR_FUNDING_VERIFIED, GMM_SPONSOR_FUNDING_FACILITY_REF,
+  GMM_SPONSOR_FUNDING_EVIDENCE_REF.
+- Recipient/KYC/deposit/billpay providers: *_VERIFIER_CONFIGURED or
+  GMM_BILLPAY_PROVIDER_CONFIGURED plus *_PROVIDER_REF; per-item evidence ref.
+  Bill pay: GMM_BILLPAY_PROVIDER_REF, GMM_BILLPAY_PROVIDER_EVIDENCE_REF.
+- Custody/sponsor: GMM_SPONSOR_*, GMM_CUSTODIAL_BANK_*, GMM_SPONSOR_BANK_*,
+  GMM_PROCESSOR_* (name/ref/verified/evidence).
+- ABA/Increase: GMM_EXTERNAL_ABA_ROUTING_NUMBER (checksum),
+  GMM_EXTERNAL_ABA_VERIFIED, GMM_EXTERNAL_ABA_EVIDENCE_REF;
+  GMM_INCREASE_ACCOUNT_REF, GMM_INCREASE_EXTERNAL_VERIFIED,
+  GMM_INCREASE_EVIDENCE_REF; plus identity verification ref + verified-at.
+- Debit/credit/Wallet: issuer program/card/activation/credential evidence,
+  Google Wallet tokenization token refs (tokens never stored), credit
+  sponsor approval/funding/bank/settlement/sync evidence. See DEPLOY.md.
+- Identity rotation: GMM_WORKLOAD_IDENTITY_ROTATED_VERIFIED,
+  GMM_WORKLOAD_IDENTITY_ROTATION_REF.
+- Backup: GMM_STATION_BACKUP_VERIFIED, GMM_STATION_BACKUP_EVIDENCE_REF.
+- Outside certification: GMM_EXTERNAL_CERTIFICATION_VERIFIED,
+  GMM_EXTERNAL_CERTIFICATION_REF.
+- Collect earning: owner-named per-cycle amount (not configured; sweeps move
+  station balances only).
+
+Delivery still proves only by bound provider evidence (outside reference,
+exact amount/USD, destination last4/kind, unique provider reference) and
+recipient-side receipt (Venmo/card/account). Bill pay paid and deposit
+available likewise need per-item provider confirmation evidence.

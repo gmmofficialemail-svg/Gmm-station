@@ -109,3 +109,9 @@ credentials alone read `configured_funding_unverified`, preflight names each
 Evidence is self-attested env pending external verification;
 `externally_verified` stays false. Delivery still proves only by bound
 provider evidence and recipient receipt.
+
+## Verification registry (2026-12-18)
+Authenticated `GET /v1/verification` and readiness `verification_registry`
+name all 25 money gates, money blockers, and external evidence needed.
+See VERIFICATION_REGISTRY.md. Bill-pay family: `GET/POST /v1/bill-pay`,
+`POST /v1/bill-pay/:id/verify` (pending_provider until provider evidence).
