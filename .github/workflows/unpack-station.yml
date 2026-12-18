@@ -1,0 +1,21 @@
+name: Unpack station deploy
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack deploy zip over repo root
+        run: |
+          set -e
+          rm -rf /tmp/station && mkdir -p /tmp/station
+          unzip -o Superwoman_station_deploy_2026-12-17.zip -d /tmp/station
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a /tmp/station/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Deploy Superwoman station outgoing payout update"
+          git push
