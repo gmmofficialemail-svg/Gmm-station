@@ -115,3 +115,30 @@ Authenticated `GET /v1/verification` and readiness `verification_registry`
 name all 25 money gates, money blockers, and external evidence needed.
 See VERIFICATION_REGISTRY.md. Bill-pay family: `GET/POST /v1/bill-pay`,
 `POST /v1/bill-pay/:id/verify` (pending_provider until provider evidence).
+
+## Sponsor credit card $150,000 (Sponsorship Integration)
+Sequential lifecycle: issuer program → sponsor approval (exactly
+`GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR=15000000`) → funding → issuer
+contract → issuance → activation → Google Wallet → external bank →
+authorization/settlement → available-credit sync. Later gates never count
+while earlier gates are unmet; every evidence ref must be distinct.
+Set only from real issuer/sponsor evidence: `GMM_CARD_ISSUER_NAME`,
+`GMM_CARD_ISSUER_PROGRAM_ID`, `GMM_CARD_NETWORK`,
+`GMM_CARD_ISSUER_PROGRAM_APPROVED`, `GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF`,
+`GMM_SPONSOR_CREDIT_APPROVED`, `GMM_SPONSOR_CREDIT_APPROVAL_REF`,
+`GMM_SPONSOR_FUNDING_VERIFIED`, `GMM_SPONSOR_FUNDING_FACILITY_REF`,
+`GMM_SPONSOR_FUNDING_EVIDENCE_REF`, `GMM_CARD_ISSUER_API_BASE_URL` (public
+HTTPS), `GMM_CARD_ISSUER_CREDENTIAL_REF`, `GMM_CARD_ISSUER_CONTRACT_VERIFIED`,
+`GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF`, `GMM_CARD_ISSUER_CARD_ID`,
+`GMM_CARD_LAST4`, `GMM_CARD_EXPIRY`, `GMM_CARDHOLDER_NAME`,
+`GMM_CARD_ISSUANCE_EVIDENCE_REF`, `GMM_CARD_ISSUER_ACTIVATION_CONFIRMED`,
+`GMM_CARD_CREDENTIAL_VERIFIED`, `GMM_CARD_VERIFICATION_REF`,
+`GMM_CARD_VERIFIED_AT`, `GMM_GOOGLE_WALLET_PROVISIONED`,
+`GMM_GOOGLE_WALLET_TOKEN_REF`, `GMM_EXTERNAL_BANK_LINKED`,
+`GMM_EXTERNAL_BANK_VERIFIED`, `GMM_EXTERNAL_BANK_LINK_REF`,
+`GMM_CARD_AUTH_SETTLEMENT_VERIFIED`,
+`GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF`, `GMM_CARD_AVAILABLE_CREDIT_MINOR`,
+`GMM_CARD_LEDGER_SYNC_VERIFIED`, `GMM_CARD_LEDGER_SYNC_EVIDENCE_REF`.
+Available credit is credited/reported only when every gate is met.
+Full PAN/security code are never stored or returned. Evidence remains
+self-attested pending external verification.

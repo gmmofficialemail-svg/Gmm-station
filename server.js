@@ -1005,64 +1005,101 @@ function creditCardReadiness(env = process.env) {
   const last4 = /^\d{4}$/.test(last4Raw) ? last4Raw : null;
   const expiry = envText(env, 'GMM_CARD_EXPIRY');
   const cardholder = envText(env, 'GMM_CARDHOLDER_NAME');
-  const gates = [
-    { id: 'issuer_program_approved',
-      label: 'Authorized issuing bank has approved the card program',
-      met: !!(issuerName && issuerProgramId && cardNetwork && envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED')) },
-    { id: 'sponsor_credit_approved',
-      label: 'Sponsorship Integration has approved the $150,000.00 allocation / credit limit',
-      met: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') &&
-        validEvidenceRef(envText(env, 'GMM_SPONSOR_CREDIT_APPROVAL_REF')) &&
-        approvedLimit !== null && approvedLimit >= requested) },
-    { id: 'funding_verified',
-      label: 'Verified funding or credit facility is in place',
-      met: !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') && envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
-        validEvidenceRef(envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'))) },
-    { id: 'issuer_api_contract_verified',
-      label: 'Issuer API contract and credential reference are verified server-side',
-      met: !!(issuerApiHttps && envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF') &&
-        envTrue(env, 'GMM_CARD_ISSUER_CONTRACT_VERIFIED')) },
-    { id: 'real_card_issued',
-      label: 'Issuer has issued a real virtual credit card',
-      met: !!(envText(env, 'GMM_CARD_ISSUER_CARD_ID') && last4 &&
-        expiryTextValid(expiry) && cardholder) },
-    { id: 'issuer_activation_confirmed',
-      label: 'Issuer has confirmed activation',
-      met: !!(envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED') &&
-        validEvidenceRef(envText(env, 'GMM_CARD_VERIFICATION_REF')) &&
-        envText(env, 'GMM_CARD_ISSUER_CARD_ID')) },
-    { id: 'google_wallet_provisioned',
-      label: 'Google Wallet provisioning is confirmed by the issuer',
-      met: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
-        validEvidenceRef(envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF')) &&
-        envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')) },
-    { id: 'external_bank_linked_verified',
-      label: 'External bank account linking is verified',
-      met: !!(envTrue(env, 'GMM_EXTERNAL_BANK_LINKED') &&
-        envTrue(env, 'GMM_EXTERNAL_BANK_VERIFIED') &&
-        validEvidenceRef(envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'))) },
-    { id: 'authorization_settlement_verified',
-      label: 'Real merchant authorization and settlement are verified',
-      met: !!(envTrue(env, 'GMM_CARD_AUTH_SETTLEMENT_VERIFIED') &&
-        validEvidenceRef(envText(env, 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF'))) },
-    { id: 'available_credit_synchronized',
-      label: 'Issuer available credit is synchronized with the GMM ledger',
-      met: !!(availableCredit !== null && approvedLimit !== null &&
-        availableCredit <= approvedLimit &&
-        envTrue(env, 'GMM_CARD_LEDGER_SYNC_VERIFIED') &&
-        validEvidenceRef(envText(env, 'GMM_CARD_LEDGER_SYNC_EVIDENCE_REF'))) },
+  const verifiedAt = envText(env, 'GMM_CARD_VERIFIED_AT');
+  const verifiedAtValid = !!(verifiedAt && Number.isFinite(Date.parse(verifiedAt)) &&
+    Date.parse(verifiedAt) <= Date.now() + 5 * 60 * 1000);
+  // Every evidence reference must be valid AND distinct: one ref cannot
+  // prove sponsor approval, funding, issuance, activation, Wallet, bank
+  // linking, settlement, and ledger sync all at once.
+  const refs = {
+    program: envText(env, 'GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF'),
+    sponsor: envText(env, 'GMM_SPONSOR_CREDIT_APPROVAL_REF'),
+    funding: envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'),
+    contract: envText(env, 'GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF'),
+    issuance: envText(env, 'GMM_CARD_ISSUANCE_EVIDENCE_REF'),
+    activation: envText(env, 'GMM_CARD_VERIFICATION_REF'),
+    wallet: envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'),
+    bank: envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'),
+    settlement: envText(env, 'GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF'),
+    sync: envText(env, 'GMM_CARD_LEDGER_SYNC_EVIDENCE_REF'),
+  };
+  const refOk = {};
+  const seenRefs = new Set();
+  for (const [k, v] of Object.entries(refs)) {
+    refOk[k] = validEvidenceRef(v) && !seenRefs.has(v);
+    if (validEvidenceRef(v)) seenRefs.add(v);
+  }
+  // Sequential lifecycle through Sponsorship Integration: a later stage
+  // can never read met while an earlier stage is unmet, so activation,
+  // Wallet provisioning, or available credit cannot appear before the
+  // sponsor approved, funding verified, and the issuer actually issued.
+  const raw = {
+    issuer_program_approved: !!(issuerName && issuerProgramId && cardNetwork &&
+      envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED') && refOk.program),
+    sponsor_credit_approved: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') &&
+      refOk.sponsor && approvedLimit === requested),
+    funding_verified: !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
+      envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') && refOk.funding),
+    issuer_api_contract_verified: !!(issuerApiHttps &&
+      envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF') &&
+      envTrue(env, 'GMM_CARD_ISSUER_CONTRACT_VERIFIED') && refOk.contract),
+    real_card_issued: !!(envText(env, 'GMM_CARD_ISSUER_CARD_ID') && last4 &&
+      expiryTextValid(expiry) && cardholder && refOk.issuance),
+    issuer_activation_confirmed: !!(envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED') &&
+      envTrue(env, 'GMM_CARD_CREDENTIAL_VERIFIED') && refOk.activation &&
+      verifiedAtValid && envText(env, 'GMM_CARD_ISSUER_CARD_ID')),
+    google_wallet_provisioned: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') && refOk.wallet),
+    external_bank_linked_verified: !!(envTrue(env, 'GMM_EXTERNAL_BANK_LINKED') &&
+      envTrue(env, 'GMM_EXTERNAL_BANK_VERIFIED') && refOk.bank),
+    authorization_settlement_verified: !!(envTrue(env, 'GMM_CARD_AUTH_SETTLEMENT_VERIFIED') &&
+      refOk.settlement),
+    available_credit_synchronized: !!(availableCredit !== null &&
+      availableCredit <= requested &&
+      envTrue(env, 'GMM_CARD_LEDGER_SYNC_VERIFIED') && refOk.sync),
+  };
+  const order = [
+    ['issuer_program_approved', 'Authorized issuing bank has approved the card program'],
+    ['sponsor_credit_approved', 'Sponsorship Integration has approved the $150,000.00 allocation / credit limit'],
+    ['funding_verified', 'Verified funding or credit facility is in place'],
+    ['issuer_api_contract_verified', 'Issuer API contract and credential reference are verified server-side'],
+    ['real_card_issued', 'Issuer has issued a real virtual credit card'],
+    ['issuer_activation_confirmed', 'Issuer has confirmed activation'],
+    ['google_wallet_provisioned', 'Google Wallet provisioning is confirmed by the issuer'],
+    ['external_bank_linked_verified', 'External bank account linking is verified'],
+    ['authorization_settlement_verified', 'Real merchant authorization and settlement are verified'],
+    ['available_credit_synchronized', 'Issuer available credit is synchronized with the GMM ledger'],
   ];
+  let priorMet = true;
+  const gates = order.map(([id, label]) => {
+    const met = !!(priorMet && raw[id]);
+    priorMet = met;
+    return { id, label, met };
+  });
+  const met = Object.fromEntries(gates.map((g) => [g.id, g.met]));
   const active = gates.every((g) => g.met);
   const displayAllowed = !!(active && last4 && expiryTextValid(expiry) && cardholder);
+  const lifecycleStage = active ? 'available_credit_credited'
+    : met.issuer_activation_confirmed ? 'activated_pending_wallet_bank_settlement_sync'
+    : met.real_card_issued ? 'issued_pending_activation'
+    : met.issuer_api_contract_verified ? 'issuer_contract_verified_pending_issuance'
+    : met.funding_verified ? 'funding_verified_pending_issuer_contract'
+    : met.sponsor_credit_approved ? 'sponsor_approved_pending_funding'
+    : met.issuer_program_approved ? 'issuer_program_approved_pending_sponsor_approval'
+    : 'requested_pending_issuer_program';
+  const nextGate = gates.find((g) => !g.met);
   return {
     system: 'SUPERWOMAN_REAL_SPONSOR_FUNDED_CREDIT_CARD',
-    ...evidenceBasis(active),
+    ...evidenceBasis(gates.some((g) => g.met)),
     status: active ? 'ACTIVE' : 'NOT_ACTIVE',
     active,
+    lifecycle_stage: lifecycleStage,
+    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'not_issued',
+    activation_status: met.issuer_activation_confirmed ? 'activated_issuer_evidence' : 'not_activated',
+    available_credit_status: active ? 'credited_issuer_synchronized' : 'not_credited',
+    next_required_gate: nextGate ? nextGate.id : null,
     requested_amount_minor: requested,
     currency: 'USD',
     funding_source: 'EXISTING_SPONSORSHIP_INTEGRATION',
-    // Config registry: names/refs only, never secret values.
     issuer_name: issuerName,
     issuer_program_configured: !!issuerProgramId,
     card_network: cardNetwork,
@@ -1070,22 +1107,20 @@ function creditCardReadiness(env = process.env) {
     issuer_credential_ref_configured: !!envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF'),
     google_wallet_token_ref_configured: !!envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF'),
     issuer_card_ref_configured: !!envText(env, 'GMM_CARD_ISSUER_CARD_ID'),
-    credential_verified: !!(envTrue(env, 'GMM_CARD_CREDENTIAL_VERIFIED') &&
-      envText(env, 'GMM_CARD_VERIFICATION_REF')),
-    activation_confirmed: envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED'),
-    tokenization_status: (envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
-      envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') &&
-      envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')) ? 'provisioned'
+    credential_verified: !!(met.issuer_activation_confirmed),
+    activation_confirmed: !!met.issuer_activation_confirmed,
+    tokenization_status: met.google_wallet_provisioned ? 'provisioned'
       : (envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') ? 'issuer_pending' : 'not_started'),
-    google_wallet_provisioned: !!(envTrue(env, 'GMM_GOOGLE_WALLET_PROVISIONED') &&
-      envText(env, 'GMM_GOOGLE_WALLET_TOKEN_REF') &&
-      envTrue(env, 'GMM_CARD_ISSUER_ACTIVATION_CONFIRMED')),
-    verification_ref: envText(env, 'GMM_CARD_VERIFICATION_REF'),
-    verified_at: envText(env, 'GMM_CARD_VERIFIED_AT'),
+    google_wallet_provisioned: !!met.google_wallet_provisioned,
+    verification_ref: met.issuer_activation_confirmed ? refs.activation : null,
+    verified_at: verifiedAtValid ? verifiedAt : null,
     external_bank_link_ref_configured: !!envText(env, 'GMM_EXTERNAL_BANK_LINK_REF'),
-    approved_limit_minor: approvedLimit,
-    available_credit_minor: gates.find((g) => g.id === 'available_credit_synchronized').met
-      ? availableCredit : null,
+    approved_limit_minor: met.sponsor_credit_approved ? approvedLimit : null,
+    // Available credit is credited/reported only at the final stage:
+    // every gate met and issuer available credit synchronized. A
+    // NOT_ACTIVE card contributes no spendable credit figure anywhere.
+    available_credit_minor: active ? availableCredit : null,
+    credited_available_credit_minor: active ? availableCredit : null,
     gates,
     unmet_requirements: gates.filter((g) => !g.met).map((g) => g.id),
     card_display: {
@@ -2195,23 +2230,42 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       if (!['debit', 'credit'].includes(type)) return sendJson(res, 422,
         { error: 'INVALID_CARD_TYPE' }), true;
       const panDigits = digits(body.card_number);
+      // Sponsor credit credentials are the issuer's alone: client-supplied
+      // last4/expiry/cardholder never create an issued-looking credit
+      // record, and there is exactly one sponsor-credit record.
+      if (type === 'credit') {
+        const existingCredit = collections.cards.find((x) => x.type === 'credit');
+        if (existingCredit) return sendJson(res, 200, existingCredit), true;
+      }
+      const cc0 = type === 'credit' ? creditCardReadiness() : null;
       const card = { id: newId('card'), type, customer_id: body.customer_id || null,
         account_id: body.account_id || null,
-        card_last4: panDigits.length >= 13 ? panDigits.slice(-4) : sanitizeLast4(body.card_last4),
-        expiry: expiryTextValid(body.expiry || body.card_expiry)
-          ? String(body.expiry || body.card_expiry) : null,
-        cardholder_name: body.cardholder_name || body.name || null,
-        status: type === 'credit' ? 'pending_issuer_activation' : 'virtual_debit_recorded',
-        issuer_activation_confirmed: false, created_at: new Date().toISOString() };
+        card_last4: type === 'credit' ? cc0.card_display.last4
+          : panDigits.length >= 13 ? panDigits.slice(-4) : sanitizeLast4(body.card_last4),
+        expiry: type === 'credit' ? cc0.card_display.expiry
+          : expiryTextValid(body.expiry || body.card_expiry)
+            ? String(body.expiry || body.card_expiry) : null,
+        cardholder_name: type === 'credit' ? cc0.card_display.cardholder_name
+          : body.cardholder_name || body.name || null,
+        status: type === 'credit' ? (cc0.active ? 'active' : 'pending_issuer_activation') : 'virtual_debit_recorded',
+        issuer_activation_confirmed: !!(type === 'credit' && cc0.active),
+        created_at: new Date().toISOString() };
       collections.cards.push(stripSecrets(card)); saveRecords();
       return sendJson(res, 201, card), true;
     }
     if (method === 'POST' && sub === 'activate') {
       const card = collections.cards.find((x) => x.id === id);
       if (!card) return sendJson(res, 404, { error: 'NOT_FOUND' }), true;
-      if (card.type === 'credit' && !creditCardReadiness().active) {
-        return sendJson(res, 409, { error: 'CREDIT_CARD_NOT_ACTIVE',
-          credit_card: creditCardReadiness() }), true;
+      if (card.type === 'credit') {
+        const cc = creditCardReadiness();
+        if (!cc.active) {
+          return sendJson(res, 409, { error: 'CREDIT_CARD_NOT_ACTIVE',
+            credit_card: cc }), true;
+        }
+        // Bind the record to issuer evidence, never to client fields.
+        card.card_last4 = cc.card_display.last4;
+        card.expiry = cc.card_display.expiry;
+        card.cardholder_name = cc.card_display.cardholder_name;
       }
       card.status = card.type === 'credit' ? 'active' : 'active_record';
       card.issuer_activation_confirmed = card.type === 'credit';
@@ -2366,6 +2420,10 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       status: cc.status, requested_amount_minor: cc.requested_amount_minor,
       approved_limit_minor: cc.approved_limit_minor,
       available_credit_minor: cc.available_credit_minor,
+      credited_available_credit_minor: cc.credited_available_credit_minor,
+      lifecycle_stage: cc.lifecycle_stage, issuance_status: cc.issuance_status,
+      activation_status: cc.activation_status,
+      available_credit_status: cc.available_credit_status,
       unmet_requirements: cc.unmet_requirements }] }), true;
   }
   if (fam === 'settlements' && method === 'GET' && b.length === 1) {
@@ -3020,11 +3078,11 @@ const server = http.createServer(async (req, res) => {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { wallet: walletReadiness() });
     }
-    if (req.method === 'GET' && pathname === '/v1/credit-card/readiness') {
+    if (req.method === 'GET' && ['/v1/credit-card/readiness', '/v1/credit-card'].includes(pathname)) {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { credit_card: creditCardReadiness() });
     }
-    if (req.method === 'POST' && pathname === '/v1/credit-card/activation-check') {
+    if (req.method === 'POST' && ['/v1/credit-card/activation-check', '/v1/credit-card/issuance-check', '/v1/credit-card/available-credit-check'].includes(pathname)) {
       if (!authorize(req, res)) return;
       // Evaluation only: activation itself is the issuer's act. Until every
       // gate is met this answers 409 with each unmet requirement named.

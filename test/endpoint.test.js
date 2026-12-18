@@ -214,6 +214,10 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   const full = {
     GMM_CARD_ISSUER_NAME: 'Issuer Bank', GMM_CARD_ISSUER_PROGRAM_ID: 'prog-1',
     GMM_CARD_NETWORK: 'network', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true',
+    GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF: 'program-evidence-1',
+    GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF: 'contract-evidence-1',
+    GMM_CARD_ISSUANCE_EVIDENCE_REF: 'issuance-evidence-1',
+    GMM_CARD_CREDENTIAL_VERIFIED: 'true', GMM_CARD_VERIFIED_AT: '2026-12-18T00:00:00Z',
     GMM_SPONSOR_CREDIT_APPROVED: 'true', GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR: '15000000',
     GMM_SPONSOR_CREDIT_APPROVAL_REF: 'approval-1',
     GMM_CARD_VERIFICATION_REF: 'verify-card-1',
@@ -245,6 +249,30 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(pending.card_display.last4, null);
   assert.ok(pending.unmet_requirements.includes('issuer_activation_confirmed'));
   assert.ok(pending.unmet_requirements.includes('google_wallet_provisioned'));
+  assert.equal(pending.lifecycle_stage, 'issued_pending_activation');
+  assert.equal(pending.available_credit_minor, null);
+  assert.equal(pending.credited_available_credit_minor, null);
+  // Out-of-order evidence cannot skip sponsor approval/funding/issuance.
+  const skipped = creditCardReadiness({ ...full,
+    GMM_SPONSOR_CREDIT_APPROVED: 'false' });
+  assert.equal(skipped.status, 'NOT_ACTIVE');
+  assert.equal(skipped.lifecycle_stage, 'issuer_program_approved_pending_sponsor_approval');
+  assert.equal(skipped.card_display.last4, null);
+  // One evidence ref reused everywhere proves nothing beyond its gate.
+  const reused = creditCardReadiness({ ...full,
+    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'approval-1' });
+  assert.equal(reused.status, 'NOT_ACTIVE');
+  assert.ok(reused.unmet_requirements.includes('funding_verified'));
+  // Approved limit must be exactly the $150,000.00 allocation.
+  const inflated = creditCardReadiness({ ...full,
+    GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR: '20000000' });
+  assert.equal(inflated.status, 'NOT_ACTIVE');
+  assert.equal(inflated.approved_limit_minor, null);
+  assert.equal(cc.lifecycle_stage, 'available_credit_credited');
+  assert.equal(cc.issuance_status, 'issued_issuer_evidence');
+  assert.equal(cc.activation_status, 'activated_issuer_evidence');
+  assert.equal(cc.available_credit_status, 'credited_issuer_synchronized');
+  assert.equal(cc.credited_available_credit_minor, 15000000);
 });
 
 test('upgrade architectures: 4 new + existing 17 in registry and readiness', async () => {
