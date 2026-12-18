@@ -1,0 +1,36 @@
+name: Unpack station deploy
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack deploy zip over repo
+        run: |
+          set -euo pipefail
+          ZIP="Superwoman_station_deploy_2026-12-17.zip"
+          test -f "$ZIP"
+          rm -rf /tmp/station && mkdir -p /tmp/station
+          unzip -q "$ZIP" -d /tmp/station
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          ENTRIES=$(find /tmp/station -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$ENTRIES" -eq 1 ] && [ -d "$(find /tmp/station -mindepth 1 -maxdepth 1)" ]; then
+            cp -a "$(find /tmp/station -mindepth 1 -maxdepth 1)"/. .
+          else
+            cp -a /tmp/station/. .
+          fi
+          ls -la
+          test -f server.js
+          test -f package.json
+      - name: Commit unpacked station
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Deploy funding rail verification station"
+          git push
