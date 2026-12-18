@@ -98,7 +98,9 @@ function sendJson(res, code, obj) {
   if (obj && obj.error && !obj.code) obj = { ...obj, code: obj.error };
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+    'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' });
   res.end(body);
 }
 function readBody(req) {
