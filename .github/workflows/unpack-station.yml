@@ -1,0 +1,37 @@
+name: Unpack station deploy zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack, test, and commit deploy
+        run: |
+          set -e
+          unzip -l Superwoman_station_deploy_2026-12-17.zip
+          rm -rf /tmp/station_unpack
+          mkdir -p /tmp/station_unpack
+          unzip -o Superwoman_station_deploy_2026-12-17.zip -d /tmp/station_unpack
+          SRC=/tmp/station_unpack
+          if [ ! -f "$SRC/server.js" ]; then
+            FOUND=$(find "$SRC" -maxdepth 3 -name server.js | head -n 1)
+            if [ -n "$FOUND" ]; then SRC=$(dirname "$FOUND"); fi
+          fi
+          echo "Deploy source: $SRC"
+          ls -la "$SRC"
+          cp -a "$SRC"/. .
+          rm -f Superwoman_station_deploy_2026-12-17.zip
+          rm -f .github/workflows/unpack-station.yml
+          node --check server.js
+          npm test
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy Superwoman station full-audit update"
+          git push
