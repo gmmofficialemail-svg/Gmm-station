@@ -1,0 +1,42 @@
+name: Unpack sponsor gates station
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip and replace repository contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="Superwoman_station_deploy_2026-12-17.zip"
+          test -f "$ZIP"
+          rm -rf /tmp/unpack
+          mkdir -p /tmp/unpack
+          unzip -o "$ZIP" -d /tmp/unpack
+          SRC=/tmp/unpack
+          if [ ! -f "$SRC/server.js" ]; then
+            CANDIDATE=$(find /tmp/unpack -mindepth 2 -maxdepth 2 -name server.js -print -quit)
+            test -n "$CANDIDATE"
+            SRC=$(dirname "$CANDIDATE")
+          fi
+          test -f "$SRC/server.js"
+          test -f "$SRC/package.json"
+          echo "Unpacking from $SRC"
+          find "$SRC" -maxdepth 2 -print | sort
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$SRC"/. .
+          rm -f Superwoman_station_deploy_2026-12-17.zip
+          rm -f .github/workflows/unpack-sponsor-gates.yml
+          rm -rf __MACOSX
+          find . -name .DS_Store -delete
+          rmdir .github/workflows 2>/dev/null || true
+          rmdir .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Deploy sponsor gates station"
+          git push origin HEAD:main
