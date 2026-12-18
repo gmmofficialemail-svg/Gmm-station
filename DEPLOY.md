@@ -78,3 +78,7 @@ in this endpoint; adopting it removes that logging as promised.
 - Provider verifiers: `GMM_KYC_VERIFIER_CONFIGURED`,
   `GMM_RECIPIENT_VERIFIER_CONFIGURED`, `GMM_DEPOSIT_VERIFIER_CONFIGURED`
   (verification still requires an evidence ref per request).
+
+Account identity registry routes are authenticated. Do not set external ABA
+or Increase verification environment values until real external evidence
+exists.

@@ -207,3 +207,15 @@ ready only with verified credentials, confirmed activation, and issuer
 tokenization evidence; sponsor credit additionally requires every
 $150,000 activation gate. Full PAN, security code, and wallet tokens are
 never read, stored, returned, or logged, and no credentials are generated.
+
+## Architecture-supplied routing/account identity
+
+Authenticated `POST /v1/account-identity/register` registers the permanent
+identity issued by GMM-owned Increase capability, Sponsorship Integration,
+and GMM internal accounts/numbering. Only masked account last4, GMM routing
+code, issuers, and verification reference are stored. Authenticated
+`GET /v1/account-identity/readiness` and `/v1/readiness` report the registry.
+External ABA routing requires `GMM_EXTERNAL_ABA_ROUTING_NUMBER` plus
+`GMM_EXTERNAL_ABA_VERIFIED=true` and a valid ABA checksum. External Increase
+confirmation requires `GMM_INCREASE_ACCOUNT_REF` plus
+`GMM_INCREASE_EXTERNAL_VERIFIED=true`. Internal issuance never fakes either.

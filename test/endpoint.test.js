@@ -552,3 +552,62 @@ test('wallet readiness: provisioned only with verified issuer evidence', () => {
   assert.equal(creditOnly.sponsor_credit.google_wallet_provisioned, false);
   assert.equal(creditOnly.sponsor_credit.instant_use_ready, false);
 });
+
+test('account identity registry: masked architecture issuance, external evidence pending', async () => {
+  const unauth = await fetch(base + '/v1/account-identity/readiness');
+  assert.equal(unauth.status, 401);
+  const body = {
+    account_holder: 'Corvette', account_type: 'Checking',
+    account_last4: '6789', routing_code: 'GMM12345678',
+    verification_ref: 'GMM-ACCT-ID-0123456789ABCDEF',
+    issued_by: [
+      'GMM-owned Increase capability',
+      'Sponsorship Integration',
+      'GMM internal accounts and account numbering',
+    ],
+    account_number: '1234567890',
+  };
+  const res = await fetch(base + '/v1/account-identity/register', {
+    method: 'POST', headers: auth, body: JSON.stringify(body) });
+  assert.equal(res.status, 200);
+  const identity = (await res.json()).account_identity;
+  assert.equal(identity.architecture_issued, true);
+  assert.equal(identity.registered, true);
+  assert.equal(identity.account_last4, '6789');
+  assert.equal(identity.routing_code, 'GMM12345678');
+  assert.equal(identity.full_account_number_on_station, false);
+  assert.equal(identity.external_aba_verified, false);
+  assert.equal(identity.external_aba_routing_number, null);
+  assert.equal(identity.increase_external_verified, false);
+  assert.deepEqual(identity.external_confirmation_pending,
+    ['external_aba_routing', 'increase_external_account']);
+  const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
+  assert.equal(ready.account_identity.registered, true);
+  assert.equal(ready.account_identity.routing_code, 'GMM12345678');
+  const raw = fs.readFileSync(process.env.GMM_STATION_DATA_FILE, 'utf8');
+  assert.ok(!raw.includes('1234567890'));
+});
+
+test('account identity external ABA/Increase verified only with evidence', () => {
+  const { accountIdentityReadiness, abaRoutingValid } = require('../server.js');
+  assert.equal(abaRoutingValid('011000015'), true);
+  assert.equal(abaRoutingValid('123456789'), false);
+  const pending = accountIdentityReadiness({
+    GMM_EXTERNAL_ABA_ROUTING_NUMBER: '011000015',
+    GMM_EXTERNAL_ABA_VERIFIED: 'false',
+    GMM_INCREASE_EXTERNAL_VERIFIED: 'true',
+  }, null);
+  assert.equal(pending.external_aba_verified, false);
+  assert.equal(pending.external_aba_routing_number, null);
+  assert.equal(pending.increase_external_verified, false);
+  const verified = accountIdentityReadiness({
+    GMM_EXTERNAL_ABA_ROUTING_NUMBER: '011000015',
+    GMM_EXTERNAL_ABA_VERIFIED: 'true',
+    GMM_INCREASE_ACCOUNT_REF: 'increase-account-ref',
+    GMM_INCREASE_EXTERNAL_VERIFIED: 'true',
+  }, null);
+  assert.equal(verified.external_aba_verified, true);
+  assert.equal(verified.external_aba_routing_number, '011000015');
+  assert.equal(verified.increase_external_verified, true);
+  assert.deepEqual(verified.external_confirmation_pending, []);
+});

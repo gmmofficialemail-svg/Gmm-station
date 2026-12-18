@@ -66,18 +66,22 @@ function loadState() {
     for (const k of ['customers','accounts','cards','deposits','recipients','funding']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
-    return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll };
+    return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
+      accountIdentity: (parsed.account_identity && typeof parsed.account_identity === 'object')
+        ? parsed.account_identity : null };
   } catch (e) {
     if (e && e.code !== 'ENOENT') {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [] } };
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [] },
+      accountIdentity: null };
   }
 }
 const loadedState = loadState();
 let records = loadedState.records;
 let collections = loadedState.collections;
+let accountIdentityRegistry = loadedState.accountIdentity;
 // Synchronous atomic save before any success response: a crash/restart must
 // not lose a settlement the app was told about. Full card/account values are
 // never in records, so this file holds masked destinations only.
@@ -86,7 +90,7 @@ function saveRecords() {
   const tmp = DATA_FILE + '.tmp-' + process.pid;
   const fd = fs.openSync(tmp, 'w');
   try {
-    fs.writeSync(fd, JSON.stringify({ records, collections }, null, 2));
+    fs.writeSync(fd, JSON.stringify({ records, collections, account_identity: accountIdentityRegistry }, null, 2));
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, DATA_FILE);
@@ -718,6 +722,96 @@ function walletReadiness(env = process.env) {
   };
 }
 
+
+// ---------- architecture-supplied routing/account identity ----------
+// Her architectures supply the permanent internal identity: GMM-owned
+// Increase capability + Sponsorship Integration + GMM internal numbering.
+// The station registry stores only masked account last4, the GMM routing
+// code, issuers, and a non-secret verification reference. Full account
+// numbers are never accepted into storage. External ABA routing and an
+// externally provisioned Increase account are verified only from explicit
+// server-side evidence; internal architecture issuance never fakes either.
+const ACCOUNT_IDENTITY_ISSUERS = [
+  'GMM-owned Increase capability',
+  'Sponsorship Integration',
+  'GMM internal accounts and account numbering',
+];
+function abaRoutingValid(value) {
+  const d = digits(value);
+  if (!/^\d{9}$/.test(d)) return false;
+  const n = d.split('').map(Number);
+  const sum = 3 * (n[0] + n[3] + n[6]) + 7 * (n[1] + n[4] + n[7]) +
+    (n[2] + n[5] + n[8]);
+  return sum % 10 === 0;
+}
+function accountIdentityReadiness(env = process.env, registered = accountIdentityRegistry) {
+  const abaRaw = digits(env.GMM_EXTERNAL_ABA_ROUTING_NUMBER);
+  const abaVerified = !!(envTrue(env, 'GMM_EXTERNAL_ABA_VERIFIED') && abaRoutingValid(abaRaw));
+  const increaseRefConfigured = !!envText(env, 'GMM_INCREASE_ACCOUNT_REF');
+  const increaseVerified = !!(envTrue(env, 'GMM_INCREASE_EXTERNAL_VERIFIED') && increaseRefConfigured);
+  const sponsorName = envText(env, 'GMM_SPONSOR_NAME');
+  const sponsorRefConfigured = !!envText(env, 'GMM_SPONSOR_REF');
+  const sponsorVerified = !!(envTrue(env, 'GMM_SPONSOR_VERIFIED') && sponsorRefConfigured);
+  const reg = registered && typeof registered === 'object' ? registered : null;
+  return {
+    system: 'SUPERWOMAN_ARCHITECTURE_ACCOUNT_IDENTITY',
+    architecture_issued: true,
+    issued_by: ACCOUNT_IDENTITY_ISSUERS,
+    internal_verification_status: reg ? 'verified' : 'awaiting_app_registration',
+    registered: !!reg,
+    account_holder: reg?.account_holder || 'Corvette',
+    account_type: reg?.account_type || 'Checking',
+    account_last4: reg?.account_last4 || null,
+    routing_code: reg?.routing_code || null,
+    verification_ref: reg?.verification_ref || null,
+    registered_at: reg?.registered_at || null,
+    full_account_number_on_station: false,
+    external_aba_routing_number: abaVerified ? abaRaw : null,
+    external_aba_verified: abaVerified,
+    increase_account_ref_configured: increaseRefConfigured,
+    increase_external_verified: increaseVerified,
+    sponsor_name: sponsorName,
+    sponsor_ref_configured: sponsorRefConfigured,
+    sponsor_verified: sponsorVerified,
+    verified_at: envText(env, 'GMM_ACCOUNT_IDENTITY_VERIFIED_AT'),
+    external_confirmation_pending: [
+      ...(abaVerified ? [] : ['external_aba_routing']),
+      ...(increaseVerified ? [] : ['increase_external_account']),
+    ],
+  };
+}
+function registerAccountIdentity(body) {
+  const accountLast4 = digits(body?.account_last4).slice(-4);
+  const routingCode = String(body?.routing_code || '').trim().toUpperCase();
+  const verificationRef = String(body?.verification_ref || '').trim();
+  const issuedBy = Array.isArray(body?.issued_by) ? body.issued_by.map(String) : [];
+  const missing = [];
+  if (!/^\d{4}$/.test(accountLast4)) missing.push('account_last4');
+  if (!/^GMM\d{8}$/.test(routingCode)) missing.push('routing_code');
+  if (!/^GMM-ACCT-ID-[A-F0-9]{16}$/.test(verificationRef)) missing.push('verification_ref');
+  for (const issuer of ACCOUNT_IDENTITY_ISSUERS) {
+    if (!issuedBy.includes(issuer)) missing.push('issued_by:' + issuer);
+  }
+  if (missing.length) return { error: 'ACCOUNT_IDENTITY_INCOMPLETE', missing };
+  const now = new Date().toISOString();
+  const prior = accountIdentityRegistry;
+  accountIdentityRegistry = {
+    account_holder: String(body.account_holder || 'Corvette').slice(0, 80),
+    account_type: String(body.account_type || 'Checking').slice(0, 40),
+    account_last4: accountLast4,
+    routing_code: routingCode,
+    verification_ref: verificationRef,
+    issued_by: ACCOUNT_IDENTITY_ISSUERS,
+    issuance_status: 'architecture_issued',
+    internal_verification_status: 'verified',
+    registered_at: prior?.verification_ref === verificationRef
+      ? (prior.registered_at || now) : now,
+    updated_at: now,
+  };
+  saveRecords();
+  return { account_identity: accountIdentityReadiness() };
+}
+
 // ---------- upgrade architectures: 4 new + existing 17 ----------
 // FULL_SERVICE_BANKING_OPERATING_PLATFORM, OUTBOUND_MONEY_MOVEMENT_ENGINE,
 // OUTBOUND_TRANSFER_RELIABILITY, REAL_WORLD_MONEY_INFRASTRUCTURE join the
@@ -780,11 +874,21 @@ function architectureRegistry(env = process.env) {
       external_dependencies: custodyVerified ? [] : ['verified_sponsor_bank_issuer_or_processor_custody_evidence'],
       ledger_creates_money: false },
   ];
+  const identity = accountIdentityReadiness(env);
+  const identityComponents = {
+    GMM_OWNED_INCREASE_CAPABILITY: ['architecture_account_identity_issuance'],
+    SPONSORSHIP_INTEGRATION: ['architecture_account_identity_sponsorship'],
+    GMM_INTERNAL_ACCOUNTS_AND_NUMBERING: [
+      'permanent_account_number', 'permanent_gmm_routing_code',
+      'account_identity_registry'],
+  };
   const existing = EXISTING_ARCHITECTURES.map(([id, name], i) => ({
     id, name, group: 'existing_17', number: i + 1,
     status: (id === 'SPONSORSHIP_INTEGRATION' || id === 'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY')
       ? (outgoing ? 'active' : 'active_machinery_awaiting_funded_outgoing_path') : 'active',
-    components: [], external_dependencies: [],
+    components: identityComponents[id] || [],
+    external_dependencies: id === 'GMM_OWNED_INCREASE_CAPABILITY'
+      ? identity.external_confirmation_pending : [],
   }));
   return [...upgrade, ...existing];
 }
@@ -1674,10 +1778,23 @@ const server = http.createServer(async (req, res) => {
         stations: 15,
         credit_card: creditCardReadiness(),
         wallet: walletReadiness(),
+        account_identity: accountIdentityReadiness(),
         records: records.length,
       });
     }
 
+    if (req.method === 'GET' && pathname === '/v1/account-identity/readiness') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { account_identity: accountIdentityReadiness() });
+    }
+    if (req.method === 'POST' && pathname === '/v1/account-identity/register') {
+      if (!authorize(req, res)) return;
+      let body;
+      try { body = JSON.parse(await readBody(req) || '{}'); }
+      catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+      const result = registerAccountIdentity(body);
+      return sendJson(res, result.error ? 422 : 200, result);
+    }
     if (req.method === 'GET' && pathname === '/v1/wallet/readiness') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { wallet: walletReadiness() });
@@ -1724,4 +1841,6 @@ if (require.main === module) {
 module.exports = { server, _records: () => records, _collections: () => collections,
   creditCardReadiness, walletReadiness, architectureRegistry, moneyStateFor, selectFastestRail,
   configuredRails, outboundConfig, computeFeeMinor, retryTransient, isTransientError,
-  moneySources, moneyInfrastructure, seededAccounts };
+  moneySources, moneyInfrastructure, seededAccounts,
+  accountIdentityReadiness, registerAccountIdentity, abaRoutingValid,
+  _accountIdentity: () => accountIdentityRegistry };
