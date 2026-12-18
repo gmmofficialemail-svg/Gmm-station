@@ -262,3 +262,10 @@ confirmation requires `GMM_INCREASE_ACCOUNT_REF` plus
 - The prefilled station identity shipped in the app build is exposed to anyone
   with the build/source and should be rotated by the owner/operator; it is
   kept only at the owner's direction.
+
+## Outgoing-money audit (2026-12-18, station only)
+Preflight endpoint (`POST /v1/settlements/preflight`), cancel-while-submitting
+guard, webhook/verify before-submission guards, terminal monotonicity,
+resume without re-exposing full credentials, API transfer reuse, duplicate
+warning, and error redaction. Full list, tests (34/34), and external blockers:
+`OUTGOING_AUDIT_2026-12-18.md`.

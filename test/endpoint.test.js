@@ -428,8 +428,23 @@ test('provider webhook: HMAC auth, amount/reference guards, no false delivered',
       amount_minor: 700, reference: 'P1' }, 'test-provider-secret');
     assert.equal(beforeSubmit.status, 409);
     assert.equal((await beforeSubmit.json()).error, 'WEBHOOK_BEFORE_OUTGOING_SUBMISSION');
+    // Terminal provider events before any outgoing submission are refused:
+    // a never-submitted send cannot be returned/settled by webhook alone.
+    const earlyReturn = await post({ transfer_id: created.id, status: 'returned',
+      amount_minor: 700, reference: 'P1' }, 'test-provider-secret');
+    assert.equal(earlyReturn.status, 409);
+    assert.equal((await earlyReturn.json()).error,
+      'WEBHOOK_BEFORE_OUTGOING_SUBMISSION');
+    const earlySettled = await post({ transfer_id: created.id, status: 'settled',
+      amount_minor: 700, reference: 'P1' }, 'test-provider-secret');
+    assert.equal(earlySettled.status, 409);
+    // Simulate the funded rail having accepted this send (provider ref P1).
+    const rec = require('../server.js')._records()
+      .find((r) => r.id === created.id);
+    rec.stage_rail_submitted = true; rec.provider_reference = 'P1';
+    rec.rail_reference = 'P1';
     const returned = await post({ transfer_id: created.id, status: 'returned',
-      amount_minor: 700 }, 'test-provider-secret');
+      amount_minor: 700, reference: 'P1' }, 'test-provider-secret');
     assert.equal(returned.status, 200);
     const rj = await returned.json();
     assert.equal(rj.status, 'returned'); assert.equal(rj.money_state, 'returned');
@@ -703,4 +718,179 @@ test('audit: identity overwrite guard, HSTS, server timeouts', async () => {
         'GMM internal accounts and account numbering'] }) });
   assert.equal(conflict.status, 422);
   assert.equal((await conflict.json()).error, 'ACCOUNT_IDENTITY_ALREADY_REGISTERED');
+});
+
+
+test('audit2: preflight proves blockers, creates nothing, warns duplicate', async () => {
+  const m = require('../server.js');
+  const before = m._records().length;
+  const res = await fetch(base + '/v1/settlements/preflight', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-preflight-1' },
+    body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
+      rail: 'venmo', recipient }) });
+  assert.equal(res.status, 422); // no outgoing path in tests
+  const j = await res.json();
+  assert.equal(j.ready, false);
+  assert.equal(j.identity, 'proven');
+  assert.ok(j.blockers.includes('outgoing_path_not_configured'));
+  assert.equal(j.recipient_complete, true);
+  assert.equal(m._records().length, before);
+  const bad = await fetch(base + '/v1/preflight', { method: 'POST',
+    headers: auth, body: JSON.stringify({ amount_minor: -1, recipient: {} }) });
+  const bj = await bad.json();
+  assert.ok(bj.blockers.includes('invalid_amount'));
+  assert.ok(bj.missing.length >= 1);
+  const unauth = await fetch(base + '/v1/settlements/preflight',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: '{}' });
+  assert.equal(unauth.status, 401);
+  assert.equal(m._records().length, before);
+});
+
+test('audit2: venmo without handle/account refused; null body is 400 not 500', async () => {
+  const m = require('../server.js');
+  const venmo = { name: 'Corvette Test', kind: 'venmo',
+    address: { street: '1 Main St', city: 'Chicago', state: 'IL',
+      zip: '60601', country: 'US' },
+    phone: '555-0100', email: 'test@example.com' };
+  assert.ok(m.recipientProblems(venmo).includes('venmo_handle_or_account'));
+  assert.deepEqual(m.recipientProblems({ ...venmo, handle: '@corvette' }), []);
+  const res = await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-null-body-1' }, body: 'null' });
+  assert.equal(res.status, 400);
+  const longKey = await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'k'.repeat(201) },
+    body: JSON.stringify({ amount_minor: 100, recipient }) });
+  assert.equal(longKey.status, 400);
+});
+
+test('audit2: cancel refused when outcome unknown; resume submitted needs no card', async () => {
+  const m = require('../server.js');
+  const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-cancel-unknown-1' },
+    body: JSON.stringify({ amount_minor: 321, currency: 'USD',
+      rail: 'venmo', recipient }) })).json();
+  const rec = m._records().find((r) => r.id === created.id);
+  rec.stage_rail_submission_unknown = true;
+  const cancel = await fetch(base + '/api/v1/outbound/transfers/' +
+    created.id + '/cancel', { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(cancel.status, 409);
+  assert.equal(rec.status, 'processing');
+  // Already submitted: resume must not demand the full card again.
+  rec.stage_rail_submission_unknown = false;
+  rec.stage_rail_submitted = true; rec.rail_reference = 'PROV-RESUME-1';
+  rec.provider_reference = 'PROV-RESUME-1';
+  const resumed = await fetch(base + '/v1/settlements/' + created.id + '/resume',
+    { method: 'POST', headers: auth, body: '{}' });
+  assert.notEqual(resumed.status, 422);
+  const rj = await resumed.json();
+  assert.equal(rj.id, created.id);
+  assert.equal(rj.status, 'processing'); // accepted, not settled/delivered
+  assert.equal(rj.external_receipt_verified, false);
+});
+
+test('audit2: bound evidence normalization, known-ref, redaction, monotonic', () => {
+  const m = require('../server.js');
+  const record = { amount_minor: 700, currency: 'USD', rail: 'venmo',
+    provider_reference: 'PROV-9',
+    destination: { kind: 'card', card_last4: '6403' } };
+  assert.ok(m.boundProviderEvidence(record, { provider_reference: 'PROV-9',
+    amount_minor: 700, currency: 'usd', destination_last4: '****6403',
+    destination_kind: 'venmo' }));
+  assert.equal(m.boundProviderEvidence(record, { provider_reference: 'OTHER',
+    amount_minor: 700, currency: 'USD', destination_last4: '6403',
+    destination_kind: 'card' }), null);
+  assert.equal(m.sanitizeLast4('4111110000056403'), null);
+  assert.equal(m.sanitizeLast4('****6403'), '6403');
+  assert.ok(!m.redactSensitive('failed 4111110000056403 acct 123456789')
+    .includes('4111110000056403'));
+  assert.equal(m.monotonicTerminal({ status: 'delivered' }, 'returned'), true);
+  assert.equal(m.monotonicTerminal({ status: 'delivered' }, 'processing'), false);
+  assert.equal(m.monotonicTerminal({ status: 'returned' }, 'delivered'), false);
+  assert.equal(m.monotonicTerminal({ status: 'settled' }, 'processing'), false);
+});
+
+test('audit2: verify never stamps never-submitted or terminal sends', async () => {
+  const m = require('../server.js');
+  const fresh = { status: 'processing', amount_minor: 100, currency: 'USD',
+    destination: { kind: 'card', card_last4: '6403' } };
+  await m._verifyAfterDelivery(fresh);
+  assert.equal(fresh.status, 'processing');
+  assert.ok(!fresh.external_receipt_verified);
+  const cancelled = { status: 'cancelled', stage_rail_submitted: true,
+    amount_minor: 100, currency: 'USD',
+    destination: { kind: 'card', card_last4: '6403' } };
+  await m._verifyAfterDelivery(cancelled);
+  assert.equal(cancelled.status, 'cancelled');
+});
+
+test('audit2: webhook settled->delivered->returned with bound evidence only', async () => {
+  process.env.GMM_RAIL_WEBHOOK_SECRET = 'test-provider-secret-2';
+  try {
+    const m = require('../server.js');
+    const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+      headers: { ...auth, 'Idempotency-Key': 'key-webhook-life-1' },
+      body: JSON.stringify({ amount_minor: 900, currency: 'USD',
+        rail: 'venmo', recipient }) })).json();
+    const rec = m._records().find((r) => r.id === created.id);
+    rec.stage_rail_submitted = true; rec.provider_reference = 'PROV-LIFE-1';
+    rec.rail_reference = 'PROV-LIFE-1';
+    const crypto = require('node:crypto');
+    let evt = 0;
+    const post = (obj) => {
+      const raw = JSON.stringify({ event_id: 'evt-life-' + (++evt),
+        timestamp: Math.floor(Date.now() / 1000), currency: 'USD',
+        destination_last4: '6403', destination_kind: 'card',
+        provider_reference: 'PROV-LIFE-1', transfer_id: created.id,
+        amount_minor: 900, ...obj });
+      return fetch(base + '/api/v1/outbound/webhooks/provider', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+          'X-GMM-Signature': crypto.createHmac('sha256', 'test-provider-secret-2')
+            .update(raw).digest('hex') },
+        body: raw });
+    };
+    let j = await (await post({ status: 'settled' })).json();
+    assert.equal(j.status, 'settled');
+    assert.equal(j.external_receipt_verified, false);
+    j = await (await post({ status: 'credited' })).json();
+    assert.equal(j.status, 'delivered');
+    assert.equal(j.external_receipt_verified, true);
+    assert.equal(j.evidence.reference, 'PROV-LIFE-1');
+    j = await (await post({ status: 'returned', reason: 'acct 123456789 closed' })).json();
+    assert.equal(j.status, 'returned');
+    assert.ok(!String(j.last_error).includes('123456789'));
+    const unknown = await post({ status: 'provider_mystery' });
+    assert.equal(unknown.status, 200);
+    assert.equal((await unknown.json()).ignored, true);
+  } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
+});
+
+test('audit2: duplicate amount+recipient different key warns, still one record each', async () => {
+  const a = await (await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-dup-warn-a' },
+    body: JSON.stringify({ amount_minor: 4242, currency: 'USD',
+      rail: 'venmo', recipient }) })).json();
+  const b = await (await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-dup-warn-b' },
+    body: JSON.stringify({ amount_minor: 4242, currency: 'USD',
+      rail: 'venmo', recipient }) })).json();
+  assert.notEqual(a.id, b.id);
+  assert.equal(b.duplicate_warning_of, a.id);
+  assert.equal(b.status, 'processing'); // warned, never fake-settled
+});
+
+test('audit2: concurrent same-key creates join one intent', async () => {
+  const m = require('../server.js');
+  const before = m._records().filter(
+    (r) => r.idempotency_key === 'key-concurrent-1').length;
+  const results = await Promise.all([1, 2, 3, 4, 5].map(() =>
+    fetch(base + '/v1/settlements', { method: 'POST',
+      headers: { ...auth, 'Idempotency-Key': 'key-concurrent-1' },
+      body: JSON.stringify({ amount_minor: 555, currency: 'USD',
+        rail: 'venmo', recipient }) }).then((r) => r.json())));
+  assert.equal(new Set(results.map((r) => r.id)).size, 1);
+  assert.equal(m._records().filter(
+    (r) => r.idempotency_key === 'key-concurrent-1').length, before + 1);
+  assert.ok(results.every((r) => r.status === 'processing'));
 });
