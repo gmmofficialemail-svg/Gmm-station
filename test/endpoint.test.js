@@ -1928,3 +1928,96 @@ test('account update/status and compensation request machinery', async () => {
     assert.equal(body.error, 'COMPENSATION_NOT_APPLICABLE');
   }
 });
+
+test('builder transparency endpoint auth, definitions, computed completion', async () => {
+  let res = await fetch(base + '/v1/builder-transparency');
+  assert.equal(res.status, 401);
+  res = await fetch(base + '/v1/builder-transparency', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = (await res.json()).builder_transparency;
+  assert.equal(j.architecture, 'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY');
+  assert.equal(j.version, '1.0.0');
+  assert.equal(j.architectures_total, 31);
+  assert.equal(j.counted_as_architecture, false);
+  assert.equal(j.integrated_with_everything_else, true);
+  assert.equal(j.builder_controls.length, 10);
+  assert.ok(j.builder_controls.includes('no_silent_implementations'));
+  assert.equal(j.implementation_tracking.length, 10);
+  assert.equal(j.required_disclosure.length, 9);
+  assert.deepEqual(j.implementation_states,
+    ['NOT_STARTED', 'IN_PROGRESS', 'IMPLEMENTED', 'CONFIGURED',
+      'CONNECTED', 'AUTHENTICATED', 'TESTED', 'PRODUCTION_VERIFIED']);
+  assert.equal(j.enforcement.length, 7);
+  assert.ok(j.enforcement.includes('block_false_completion_reports'));
+  assert.equal(j.final_report_requirements.length, 7);
+  assert.equal(j.denominator, 12);
+  assert.equal(j.requirements.length, 12);
+  assert.equal(j.production_verified_count, 0);
+  // 6 TESTED (6/7) + 2 IMPLEMENTED (2/7) + 3 IN_PROGRESS (1/7)
+  // + 1 NOT_STARTED (0) = 43/7 over denominator 12.
+  assert.ok(Math.abs(j.completion_percent - 100 * (43 / 7) / 12) < 1e-9);
+  assert.ok(j.completion_formula.includes('12 requirements'));
+  assert.equal(j.can_claim_complete, false);
+  assert.equal(j.false_completion_blocked, true);
+  assert.equal(j.disclosure_complete, true);
+  assert.ok(j.missing_dependencies.length > 0);
+  assert.ok(j.unverified_connections.length > 0);
+  assert.deepEqual(j.failed_tests, []);
+  assert.ok(j.change_manifest.added_files.some(
+    (f) => f.includes('BuilderTransparency.kt')));
+  assert.equal(j.change_manifest.audit_history_preserved, true);
+  for (const sub of ['manifest', 'requirements', 'traceability',
+      'report', 'final-report']) {
+    const r = await fetch(base + '/v1/builder-transparency/' + sub,
+      { headers: auth });
+    assert.equal(r.status, 200, sub);
+  }
+});
+
+test('builder transparency units: completion math and false completion', () => {
+  const m = require('../server.js');
+  const req = (id, state) => ({ id, state });
+  const c = m.builderCompletion(
+    [req('a', 'PRODUCTION_VERIFIED'), req('b', 'NOT_STARTED')]);
+  assert.equal(c.denominator, 2);
+  assert.equal(c.completion_percent, 50);
+  assert.equal(c.production_verified_count, 1);
+  const report = m.builderTransparencyReport({});
+  assert.equal(report.requirements.every(
+    (r) => r.counted_as_architecture === false), true);
+  assert.equal(report.requirements.every(
+    (r) => r.requested && r.implemented && r.not_implemented &&
+      r.next_required_action), true);
+  const transparency = report.requirements.find(
+    (r) => r.id === 'builder_implementation_transparency');
+  assert.equal(transparency.state, 'IMPLEMENTED');
+});
+
+test('builder transparency in readiness and verification registry', async () => {
+  const m = require('../server.js');
+  const reg = m.verificationRegistry({});
+  assert.equal(reg.total, 33);
+  const gate = reg.items.find(
+    (i) => i.id === 'builder_implementation_transparency');
+  assert.ok(gate);
+  assert.equal(gate.verified, true);
+  assert.deepEqual(gate.prevents, []);
+  // Transparency never blocks outgoing money by itself.
+  const hers = {
+    GMM_OWNER_ID: 'owner', GMM_OWNER_PASSWORD: 'pw',
+    GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
+    GMM_ACCOUNT_ID: 'acct', GMM_WORKLOAD_IDENTITY: 'identity',
+  };
+  assert.deepEqual(m.verificationRegistry(hers).money_blockers, []);
+  const res = await fetch(base + '/v1/readiness', { headers: auth });
+  assert.equal(res.status, 200);
+  const ready = await res.json();
+  assert.equal(ready.builder_transparency.architecture,
+    'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY');
+  assert.equal(ready.builder_transparency.denominator, 12);
+  const vres = await fetch(base + '/v1/verification', { headers: auth });
+  assert.equal(vres.status, 200);
+  const v = await vres.json();
+  assert.equal(v.builder_transparency.denominator, 12);
+  assert.equal(v.verification_registry.total, 33);
+});

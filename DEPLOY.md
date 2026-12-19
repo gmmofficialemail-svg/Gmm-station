@@ -261,3 +261,17 @@ Growth Mastery Minds (`GMM_IMPLEMENTATION_ARCHITECTURE`),
   provider-supported only, original preserved, no reversal claimed without
   provider confirmation.
 - App core tests in package: 110. Station tests: 64/64.
+
+## Builder Implementation Transparency (2026-12-18 audit pass)
+
+`GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY` v1.0.0 is integrated in the same
+Growth Mastery Minds system as everything else. Authenticated routes:
+`GET /v1/builder-transparency` (+ `/manifest`, `/requirements`,
+`/traceability`, `/report`, `/final-report`); included in `/v1/readiness`
+and `/v1/verification`; verification registry gate
+`builder_implementation_transparency` (verified internal, prevents
+nothing, never blocks outgoing money). Counted as architecture: false;
+total stays 31. Exact completion for the current build: 51.19% over a
+denominator of 12 requirements (100 * sum(state_index / 7) / 12); 0 of 12
+production verified; false completion is blocked. Full manifest and
+traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 67/67.

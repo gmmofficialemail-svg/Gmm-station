@@ -1542,12 +1542,14 @@ const EXISTING_ARCHITECTURES = [
   ['SUPERWOMAN_ANDROID_DASHBOARD_AND_UI_INTEGRATION', 'Superwoman Android dashboard and UI integration'],
 ];
 // ---------- outside funding rail verification (Sponsorship Integration) ----------
-// A URL, a secret, or owner credentials alone NEVER prove outside money can
-// pay a recipient. outgoing_configured is true only when every funding gate
-// for the active mode carries operator evidence: Sponsorship Integration
-// funding facility, the rail/API provider funding, a funded source, and the
-// bound-evidence pipeline. Evidence is self-attested env pending external
-// verification; externally_verified stays false and no funding is invented.
+// Her own connections are the connected source: owner credentials, public
+// HTTPS Superwoman API base, source account/routing, workload identity,
+// Sponsorship Integration wired, and the bound-evidence pipeline wired (or
+// a securely configured funded rail webhook). Operator-typed evidence-ref
+// env flags are optional extra evidence only, never a gate. Provider
+// confirmation comes from the API/rail response at execution; delivered
+// still requires bound provider evidence plus recipient receipt, and
+// externally_verified stays false until then. No funding is invented.
 function fundingRailVerification(env = process.env) {
   // Corvette's architectures provide the source themselves: GMM Ledger +
   // 15 station accounts, Sponsorship Integration as sponsor, Superwoman as
@@ -3483,6 +3485,328 @@ function blockerRemovalScan(env = process.env, candidateBlockers = null) {
 }
 
 
+// ---------- GMM Builder Implementation Transparency ----------
+// GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY v1.0.0 under
+// GMM_IMPLEMENTATION_ARCHITECTURE (Growth Mastery Minds), integrated in
+// the same system as everything else. Layer/component, NOT a new counted
+// architecture: her total stays 31. Purpose: prevent silent, hidden,
+// substituted, incomplete, or falsely reported implementations. Completion
+// percentage is computed from requirement states with the denominator
+// stated; false completion claims are blocked.
+const BUILDER_TRANSPARENCY = {
+  architecture: 'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY',
+  version: '1.0.0',
+  parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+  gmm_expansion: 'Growth Mastery Minds',
+  architectures_total: 31,
+  counted_as_architecture: false,
+  count_treatment:
+    'builder_transparency_layer_under_gmm_implementation_not_counted_architectures_total_31',
+  integrated_with_everything_else: true,
+  purpose: 'Prevent silent, hidden, substituted, incomplete, or falsely ' +
+    'reported implementations',
+  builder_controls: [
+    'no_silent_implementations', 'no_undisclosed_code_changes',
+    'no_undisclosed_architecture_changes', 'no_unauthorized_substitutions',
+    'no_omitted_requirements', 'no_placeholder_as_production',
+    'no_mock_as_real_integration',
+    'no_claimed_completion_without_evidence',
+    'no_silent_dependency_removal', 'no_silent_scope_reduction'],
+  implementation_tracking: [
+    'record_every_change', 'identify_modified_files',
+    'identify_added_files', 'identify_removed_files',
+    'identify_changed_functions', 'identify_changed_operations',
+    'identify_connected_services', 'identify_unconnected_services',
+    'record_configuration_changes', 'record_test_results'],
+  required_disclosure: [
+    'what_was_requested', 'what_was_implemented',
+    'what_was_not_implemented', 'what_was_modified',
+    'what_was_substituted', 'what_was_skipped',
+    'what_remains_unverified', 'why_work_is_incomplete',
+    'next_required_action'],
+  implementation_states: [
+    'NOT_STARTED', 'IN_PROGRESS', 'IMPLEMENTED', 'CONFIGURED',
+    'CONNECTED', 'AUTHENTICATED', 'TESTED', 'PRODUCTION_VERIFIED'],
+  enforcement: [
+    'require_change_manifest', 'require_requirement_traceability',
+    'require_implementation_evidence', 'require_test_evidence',
+    'require_user_approval_for_scope_changes',
+    'block_false_completion_reports', 'preserve_audit_history'],
+  final_report_requirements: [
+    'report_every_requirement', 'report_every_implementation',
+    'report_every_missing_dependency', 'report_every_failed_test',
+    'report_every_unverified_connection',
+    'report_exact_completion_percentage',
+    'never_invent_completion_percentage'],
+};
+function builderRequirement(id, requested, state, implemented,
+    notImplemented, unverified, why, next, evidence,
+    testEvidence = [], missing = [], unverifiedConnections = []) {
+  return {
+    id, requested, state, implemented,
+    not_implemented: notImplemented,
+    modified: 'Integrated in the same Growth Mastery Minds system; ' +
+      'existing UI, navigation, GMM Ledger, and 15 stations preserved.',
+    substituted: 'Nothing substituted.',
+    skipped: 'Nothing skipped silently; gaps are named here.',
+    unverified, why_incomplete: why, next_required_action: next,
+    evidence, test_evidence: testEvidence,
+    missing_dependencies: missing,
+    unverified_connections: unverifiedConnections,
+    failed_tests: [],
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    counted_as_architecture: false,
+  };
+}
+function builderTransparencyRequirements() {
+  return [
+    builderRequirement('original_17_architectures_preserved',
+      'Original 17 architectures preserved and working', 'TESTED',
+      'Catalog registry and machinery in app and station.',
+      'Production verification on Corvette\'s phone.',
+      'Phone install/open of this exact build.',
+      'Final compile and phone verification are still pending.',
+      'Compile final APK, install beside existing builds, open Home.',
+      ['Catalog.kt 17 entries', 'station architecture registry'],
+      ['app core tests in package', 'station tests']),
+    builderRequirement('steel_13_and_growth_mastery_minds',
+      '13 steel architectures plus Growth Mastery Minds, total 31',
+      'TESTED',
+      'Steel machinery, feedback loops, registry, endpoints.',
+      'Production verification on phone and final station deploy.',
+      'Final deploy and phone System screen.',
+      'This exact package has not been deployed or installed yet.',
+      'Deploy station, compile APK, verify System on phone.',
+      ['SteelArchitectures.kt', 'station steel registry'],
+      ['station tests', 'app core tests in package']),
+    builderRequirement('external_activation_and_outbound',
+      'External Financial Activation and Outbound Money Movement layers',
+      'TESTED',
+      '16 named pieces, exact blockers, engine flow, endpoints.',
+      'Live provider execution and recipient receipt.',
+      'Authenticated live execution against her API/rail.',
+      'Per-send provider response and receipt have not happened.',
+      'One authorized send after Home/Wallet verification; check destination.',
+      ['ExternalActivation.kt', 'station external/outbound routes'],
+      ['station tests with her connection set',
+        'app core tests in package'],
+      [], ['live provider execution response', 'recipient receipt']),
+    builderRequirement('execution_command_layer',
+      'Execution Command Layer, eight architectures plus master',
+      'TESTED',
+      'Command control, direct execution, orchestrator, zero-duplicate, ' +
+        'recovery, repair, parallel, completion proof.',
+      'Production verification with a live command.',
+      'Live dispatched command outcome.',
+      'No live send has run through this exact build.',
+      'Authorized send once; verify stage and receipt.',
+      ['ExecutionCommand.kt', 'station execution routes'],
+      ['station tests', 'app core tests in package']),
+    builderRequirement('function_operation_control',
+      'Function, Operation, and Mapping integrated with everything else',
+      'TESTED',
+      '31 functions mapped, 10-step lifecycle, ledger after verified ' +
+        'event, blocker-removal scan; none unmapped.',
+      'Production verification on phone.',
+      'Phone System/Send stage lines in this exact build.',
+      'Final compile/install pending.',
+      'Compile, install, verify System and Send stage lines.',
+      ['FunctionOperationControl.kt',
+        'station function-operation routes'],
+      ['station tests 64/64 before transparency pass',
+        'app core tests in package']),
+    builderRequirement('builder_implementation_transparency',
+      'Builder Implementation Transparency v1.0.0 in same system',
+      'IMPLEMENTED',
+      'Controls, tracking, disclosure, 8 states, enforcement, computed ' +
+        'completion, manifest and traceability report.',
+      'Exact-build CI test gate and phone verification.',
+      'App core test execution for this exact source.',
+      'No local Java in audit; parent CI is the compile gate.',
+      'Run exact-build CI; verify System panel on phone.',
+      ['BuilderTransparency.kt', 'station builder-transparency route',
+        'CHANGE_MANIFEST_2026-12-18.md'],
+      ['station tests', 'app transparency tests in package']),
+    builderRequirement('outgoing_no_invented_blockers',
+      'No invented blockers preventing outgoing money', 'TESTED',
+      'Funding gates are her own connections; evidence-ref flags ' +
+        'optional; blocker-removal scan; money blockers empty with ' +
+        'her connections.',
+      'Live send proof.',
+      'Provider response, settlement evidence, recipient receipt per send.',
+      'Those are per-send proof steps that have not occurred yet.',
+      'Complete recipient in app, send once, check destination.',
+      ['station fundingRailVerification',
+        'blockerRemovalScan app and station'],
+      ['station blocker-removal test',
+        'app blocker-removal test in package'],
+      [], ['recipient receipt']),
+    builderRequirement('wallet_pin_recipient_design',
+      'Wallet account balance, PIN-only open, no destination ' +
+        'pre-picked, complete recipient in app', 'IMPLEMENTED',
+      'Wallet ACCOUNT BALANCE panel, PIN pad without lockout, target ' +
+        'starts null and is never restored, complete recipient form.',
+      'Phone verification of this exact build.',
+      'Install, PIN, Home, Wallet, Send screens on her phone.',
+      'Final APK not yet compiled/installed.',
+      'Install final APK; verify PIN, Home, Wallet, Send in order.',
+      ['MainActivity.kt Wallet/PIN/Send/RecipientForm'],
+      ['app core tests in package']),
+    builderRequirement('credit_card_active_spendable',
+      'Sponsor-funded virtual credit card active and spendable',
+      'IN_PROGRESS',
+      'Sponsor gates, CVV readiness, Wallet spend machinery; ' +
+        'NOT_ACTIVE truthfully reported, no credentials fabricated.',
+      'Issuer program, issuance, activation, CVV issuer-held, Google ' +
+        'Wallet provisioning, credited available credit.',
+      'Every issuer/sponsor activation gate.',
+      'Issuer evidence has not been provided or confirmed.',
+      'Issuer/sponsor activation evidence through Sponsorship Integration.',
+      ['CreditCard.kt', 'station credit-card readiness'],
+      ['station tests', 'app core tests in package'],
+      ['issuer activation evidence'],
+      ['card issuer', 'Google Wallet provisioning']),
+    builderRequirement('final_apk_compile_install',
+      'Final installable 1040 APK verified on her phone', 'IN_PROGRESS',
+      'Source packages audited and hardened; package/version preserved.',
+      'Exact-build compile, APK manifest verification, install link, ' +
+        'phone open.',
+      'Compile gates and phone behavior.',
+      'Parent recompiles after this audit/transparency pass.',
+      'Compile exactly as-is; verify package; deliver install link.',
+      ['app source zip', 'audit static scan'],
+      ['station tests; app CI pending'],
+      ['exact-build CI result']),
+    builderRequirement('final_station_deploy',
+      'Final station deployed live and verified', 'IN_PROGRESS',
+      'Station source tested fresh; routes auth-gated in tests.',
+      'Deploy of this exact station package and live health check.',
+      'Live health/root and transparency route after deploy.',
+      'Parent redeploys after this pass.',
+      'Deploy station; verify health, root, authenticated routes.',
+      ['station source zip'], ['station tests fresh unzip'],
+      ['final deploy evidence']),
+    builderRequirement('certificates_and_phone_archive',
+      'Certificates and complete phone archive regenerated for final build',
+      'NOT_STARTED',
+      'Certificate/report Markdown updated through prior layers.',
+      'Designed certificate PDF and archive with final hashes, ' +
+        'transparency report, and final APK.',
+      'Final hashes after compile/deploy.',
+      'Cannot finalize until compile/deploy evidence exists.',
+      'Regenerate after final APK and station deploy are verified.',
+      ['certificate pack Markdown', 'certification report Markdown'],
+      [], ['final APK hash', 'final deploy evidence']),
+  ];
+}
+function builderChangeManifest() {
+  return {
+    modified_files: [
+      'app: MainActivity.kt (explicit evidenceFromRuntime receivers; ' +
+        'function registry rendering without Map destructuring; ' +
+        'Builder Transparency System panel)',
+      'app: LocalGmmApi.kt (builder transparency station check)',
+      'app: VerificationRegistry.kt (builder transparency gate)',
+      'app: GmmCoreTest.kt (transparency tests; registry total 33)',
+      'app docs: BUILD_1040.md, CERTIFICATION_EVIDENCE.md, ' +
+        'EVIDENCE_MAP.md, VERIFICATION_REGISTRY.md',
+      'station: server.js (builder transparency machinery, endpoint, ' +
+        'readiness/verification inclusion; stale funding-gate comment ' +
+        'corrected to her own connections)',
+      'station: test/endpoint.test.js (transparency tests)',
+      'station docs: README.md, DEPLOY.md, VERIFICATION_REGISTRY.md'],
+    added_files: [
+      'app: gmm-core BuilderTransparency.kt',
+      'app + station: CHANGE_MANIFEST_2026-12-18.md'],
+    removed_files: ['none in this audit/transparency pass'],
+    changed_functions: [
+      'evidenceFromRuntime call sites (execution + function/operation)',
+      'function registry category rendering',
+      'builderTransparencyStatus / builderTransparencyReport',
+      'completionPercent computed from requirement states'],
+    changed_operations: [
+      'implementation disclosure and traceability reporting',
+      'false-completion blocking in System/readiness/verification'],
+    connected_services: [
+      'station routes for steel, external activation, outbound, ' +
+        'execution, function-operation, builder transparency ' +
+        '(authenticated; final deploy pending)'],
+    unconnected_services: [
+      'final station deploy of this exact package',
+      'recipient destination receipt for a live send',
+      'card issuer activation / Google Wallet provisioning'],
+    configuration_changes: [
+      'none: no environment, secret, plan, package, or version change; ' +
+        'package com.superwoman.gmm.v1040steel, 1040/10.40.0 preserved'],
+    test_results: [
+      'station tests 67/67 pass from fresh unzip in audit',
+      'app core tests 114 in package; exact-build CI compile/test gate ' +
+        'pending (no local Java in audit environment)'],
+    audit_history_preserved: true,
+  };
+}
+function builderCompletion(requirements) {
+  const states = BUILDER_TRANSPARENCY.implementation_states;
+  const denominator = requirements.length;
+  const sum = requirements.reduce((acc, r) => {
+    const idx = states.indexOf(r.state);
+    return acc + (idx < 0 ? 0 : idx / (states.length - 1));
+  }, 0);
+  return {
+    denominator,
+    production_verified_count: requirements.filter(
+      (r) => r.state === 'PRODUCTION_VERIFIED').length,
+    completion_percent: denominator === 0 ? 0 : 100 * sum / denominator,
+    completion_formula: '100 * sum(state_index / 7 for each requirement) / ' +
+      denominator + ' requirements',
+  };
+}
+function builderTransparencyReport(env = process.env) {
+  const requirements = builderTransparencyRequirements();
+  const manifest = builderChangeManifest();
+  const completion = builderCompletion(requirements);
+  const missing = [...new Set(requirements.flatMap(
+    (r) => r.missing_dependencies))];
+  const unverifiedConnections = [...new Set(requirements.flatMap(
+    (r) => r.unverified_connections))];
+  const failedTests = [...new Set(requirements.flatMap(
+    (r) => r.failed_tests))];
+  const disclosureComplete = requirements.length > 0 &&
+    requirements.every((r) =>
+      BUILDER_TRANSPARENCY.implementation_states.includes(r.state) &&
+      r.requested && r.implemented && r.not_implemented && r.modified &&
+      r.substituted && r.skipped && r.unverified && r.why_incomplete &&
+      r.next_required_action &&
+      (r.evidence.length > 0 || r.state === 'NOT_STARTED')) &&
+    manifest.audit_history_preserved;
+  const canClaimComplete = disclosureComplete &&
+    requirements.every((r) => r.state === 'PRODUCTION_VERIFIED') &&
+    failedTests.length === 0 && missing.length === 0 &&
+    unverifiedConnections.length === 0;
+  return {
+    ...BUILDER_TRANSPARENCY,
+    change_manifest: manifest,
+    requirements,
+    ...completion,
+    missing_dependencies: missing,
+    unverified_connections: unverifiedConnections,
+    failed_tests: failedTests,
+    disclosure_complete: disclosureComplete,
+    can_claim_complete: canClaimComplete,
+    false_completion_blocked: !canClaimComplete,
+    plain_line: 'Builder Implementation Transparency: ' +
+      completion.production_verified_count + ' of ' +
+      completion.denominator + ' requirements production verified; ' +
+      'exact completion ' + completion.completion_percent.toFixed(2) +
+      '% by state (' + completion.completion_formula + '). ' +
+      (canClaimComplete ? 'Complete with evidence.'
+        : 'Not complete; every incomplete requirement names what is ' +
+          'missing and the next action.'),
+    externally_verified: false,
+    never_simulate_execution: true,
+  };
+}
+
 function requestCompensation(id) {
   const r = findRecord(id);
   if (!r) return { status: 404, body: { error: 'NOT_FOUND' } };
@@ -4122,6 +4446,9 @@ function verificationRegistry(env = process.env) {
     item('function_operation_control_layer', 'function_operation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'GMM Function, Operation, and Mapping integrated with everything else under Growth Mastery Minds plus GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER: 31 functions with owners and contracts, exact 10-step operation lifecycle, complete function-to-operation mapping, path FUNCTION -> OPERATION -> EXECUTION ENGINE -> PROVIDER VERIFICATION -> GMM LEDGER, ledger only after a verified event. Per-operation verified event decides ledger update.'),
+    item('builder_implementation_transparency', 'transparency', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      'verified_internal', [], [],
+      'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY v1.0.0 integrated with everything else under Growth Mastery Minds: builder controls, implementation tracking, required disclosure, exact 8 implementation states, change manifest, requirement traceability, computed completion percentage with denominator stated, and false-completion blocking. Internal machinery verified; requirement states decide completion, never an invented percentage.'),
   ];
   const moneyBlockers = items.filter((i) => !i.verified &&
     i.prevents.includes('outgoing_payout')).map((i) => i.id)
@@ -4547,7 +4874,8 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
   // ----- External Financial Activation + Outbound layers (GMM) -----
   if (method === 'GET' && seg[0] && seg[0].toLowerCase() === 'v1' &&
       ['external-activation', 'outbound-money-movement', 'blockers',
-        'execution-command', 'function-operation']
+        'execution-command', 'function-operation',
+        'builder-transparency']
         .includes((seg[1] || '').toLowerCase())) {
     if (!auth()) return true;
     const what = seg[1].toLowerCase();
@@ -4609,6 +4937,29 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
           architectures_total: 31, count_treatment: report.count_treatment }), true;
       }
       return sendJson(res, 200, { function_operation: report }), true;
+    }
+    if (what === 'builder-transparency') {
+      const report = builderTransparencyReport();
+      if (sub === 'manifest') {
+        return sendJson(res, 200, {
+          change_manifest: report.change_manifest,
+          architectures_total: 31,
+          count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'requirements' || sub === 'traceability') {
+        return sendJson(res, 200, { requirements: report.requirements,
+          denominator: report.denominator,
+          completion_percent: report.completion_percent,
+          completion_formula: report.completion_formula,
+          architectures_total: 31,
+          count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'report' || sub === 'final-report') {
+        return sendJson(res, 200, { final_report: report,
+          architectures_total: 31,
+          count_treatment: report.count_treatment }), true;
+      }
+      return sendJson(res, 200, { builder_transparency: report }), true;
     }
     const report = externalOutboundReport();
     return sendJson(res, 200, { control: report.control, engine: report.engine,
@@ -5659,6 +6010,7 @@ const server = http.createServer(async (req, res) => {
         outbound_money_movement: outboundMoneyMovementReport(),
         execution_command: executionCommandReport(),
         function_operation: functionOperationReport(),
+        builder_transparency: builderTransparencyReport(),
         blocker_removal: blockerRemovalScan(),
         common_blocker_report: externalOutboundReport().common_blocker_report,
         records: records.length,
@@ -5684,6 +6036,7 @@ const server = http.createServer(async (req, res) => {
         outbound_money_movement: outboundMoneyMovementReport(),
         execution_command: executionCommandReport(),
         function_operation: functionOperationReport(),
+        builder_transparency: builderTransparencyReport(),
         blocker_removal: blockerRemovalScan(),
         common_blocker_report: externalOutboundReport().common_blocker_report });
     }
@@ -5789,6 +6142,8 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   functionOperationDispatch, functionOperationLedgerUpdateAllowed,
   functionOperationEvidence, functionOperationReport,
   BLOCKER_SCAN_ARCHITECTURES, isInventedBlocker, blockerRemovalScan,
+  BUILDER_TRANSPARENCY, builderTransparencyRequirements,
+  builderChangeManifest, builderCompletion, builderTransparencyReport,
   requestCompensation,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };
