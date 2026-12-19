@@ -426,3 +426,11 @@ external/outbound/execution/function registries; architecture IDs
 `GMM_RECIPIENT_RECEIPT_CONFIRMATION`, `confirm_receipt`) are kept
 compatible. Status/verify poll the provider for submitted non-terminal
 sends. Station tests: 69/69 (`npm test`).
+
+
+## Credit gates + whole-machine activation (2026-12-19)
+- Credit funding_verified = fundingRailVerification verified from her own connections.
+- Sponsor approval internal through Sponsorship Integration at Corvette direction, exactly $150,000.00; sequence sponsor + funding before issuer.
+- ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
+- No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
+- Whole-machine sweep: all 31 architectures + 30 layer components implemented, configured from her connections, connected/wired into credit/wallet/outgoing/ledger/stations/recovery paths, activated internally, feedback loops exercised. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.

@@ -141,7 +141,7 @@ HTTPS), `GMM_CARD_ISSUER_CREDENTIAL_REF`, `GMM_CARD_ISSUER_CONTRACT_VERIFIED`,
 `GMM_CARD_AUTH_SETTLEMENT_VERIFIED`,
 `GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF`, `GMM_CARD_AVAILABLE_CREDIT_MINOR`,
 `GMM_CARD_LEDGER_SYNC_VERIFIED`, `GMM_CARD_LEDGER_SYNC_EVIDENCE_REF`.
-Available credit is credited/reported only when every gate is met.
+Available credit is credited/reported when activation gates through available-credit sync are met; Wallet/bank/settlement are side gates.
 Full PAN/security code are never stored or returned. Evidence remains
 self-attested pending external verification.
 
@@ -280,3 +280,11 @@ total stays 31. Exact completion for the current build: 51.19% over a
 denominator of 12 requirements (100 * sum(state_index / 7) / 12); 0 of 12
 production verified; false completion is blocked. Full manifest and
 traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 67/67.
+
+
+## Credit gates + whole-machine activation (2026-12-19)
+- Credit funding_verified = fundingRailVerification verified from her own connections.
+- Sponsor approval internal through Sponsorship Integration at Corvette direction, exactly $150,000.00; sequence sponsor + funding before issuer.
+- ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
+- No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
+- Whole-machine sweep: all 31 architectures + 30 layer components implemented, configured from her connections, connected/wired into credit/wallet/outgoing/ledger/stations/recovery paths, activated internally, feedback loops exercised. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.

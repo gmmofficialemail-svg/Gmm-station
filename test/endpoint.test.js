@@ -195,7 +195,7 @@ test('http rail webhook is refused, https gate', async () => {
   rail.close();
 });
 
-test('sponsor credit card: NOT_ACTIVE with every gate unmet, no credentials shown', async () => {
+test('sponsor credit card: NOT_ACTIVE, sponsor approved internal, no credentials shown', async () => {
   const unauth = await fetch(base + '/v1/credit-card/readiness');
   assert.equal(unauth.status, 401);
   const res = await fetch(base + '/v1/credit-card/readiness', { headers: auth });
@@ -212,12 +212,17 @@ test('sponsor credit card: NOT_ACTIVE with every gate unmet, no credentials show
   assert.equal(cc.card_display.display_allowed, false);
   assert.equal(cc.card_display.last4, null);
   assert.equal(cc.card_display.full_credentials_on_station, false);
+  // Sponsor approval is internal exactly $150,000; funding needs her
+  // connections (absent in this bare test env); activation unmet only.
+  assert.equal(cc.approved_limit_minor, 15000000);
   assert.deepEqual(cc.unmet_requirements, [
-    'issuer_program_approved', 'sponsor_credit_approved', 'funding_verified',
+    'funding_verified', 'issuer_program_approved',
     'issuer_api_contract_verified', 'real_card_issued',
-    'issuer_activation_confirmed', 'google_wallet_provisioned',
-    'external_bank_linked_verified', 'authorization_settlement_verified',
-    'available_credit_synchronized']);
+    'issuer_activation_confirmed', 'available_credit_synchronized']);
+  assert.deepEqual(cc.post_activation_unmet_requirements, [
+    'google_wallet_provisioned', 'external_bank_linked_verified',
+    'authorization_settlement_verified']);
+  assert.equal(cc.next_required_gate, 'funding_verified');
   const check = await fetch(base + '/v1/credit-card/activation-check',
     { method: 'POST', headers: auth, body: '{}' });
   assert.equal(check.status, 409);
@@ -227,7 +232,7 @@ test('sponsor credit card: NOT_ACTIVE with every gate unmet, no credentials show
   // Sponsor gates are named with evidence state; CVV is not issued and
   // no credential value is ever returned.
   assert.equal(cc.sponsor_gates.length, 10);
-  assert.equal(cc.sponsor_gates_met, 0);
+  assert.equal(cc.sponsor_gates_met, 1);
   assert.equal(cc.sponsor_gates_total, 10);
   assert.ok(cc.sponsor_gates.every((g) => g.architecture === 'Sponsorship Integration'));
   assert.ok(cc.sponsor_gates.every((g) => g.evidence.ref_configured === false));
@@ -252,6 +257,8 @@ test('sponsor credit card: NOT_ACTIVE with every gate unmet, no credentials show
 test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   const { creditCardReadiness } = require('../server.js');
   const full = {
+    GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
+    GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'workload-1',
     GMM_CARD_ISSUER_NAME: 'Issuer Bank', GMM_CARD_ISSUER_PROGRAM_ID: 'prog-1',
     GMM_CARD_NETWORK: 'network', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true',
     GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF: 'program-evidence-1',
@@ -288,26 +295,51 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(pending.card_display.display_allowed, false);
   assert.equal(pending.card_display.last4, null);
   assert.ok(pending.unmet_requirements.includes('issuer_activation_confirmed'));
-  assert.ok(pending.unmet_requirements.includes('google_wallet_provisioned'));
+  assert.ok(!pending.unmet_requirements.includes('google_wallet_provisioned'));
   assert.equal(pending.lifecycle_stage, 'issued_pending_activation');
   assert.equal(pending.available_credit_minor, null);
   assert.equal(pending.credited_available_credit_minor, null);
-  // Out-of-order evidence cannot skip sponsor approval/funding/issuance.
+  // Sponsor approval is internal; removing her funding connections blocks.
   const skipped = creditCardReadiness({ ...full,
-    GMM_SPONSOR_CREDIT_APPROVED: 'false' });
+    GMM_OWNER_ID: '', GMM_OWNER_PASSWORD: '' });
   assert.equal(skipped.status, 'NOT_ACTIVE');
-  assert.equal(skipped.lifecycle_stage, 'issuer_program_approved_pending_sponsor_approval');
+  assert.equal(skipped.lifecycle_stage, 'sponsor_approved_pending_funding');
+  assert.equal(skipped.next_required_gate, 'funding_verified');
   assert.equal(skipped.card_display.last4, null);
-  // One evidence ref reused everywhere proves nothing beyond its gate.
+  // Funding is her connections, not an evidence ref: reused ref is extra
+  // evidence only and does not block; issuer refs must still be distinct.
   const reused = creditCardReadiness({ ...full,
-    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'approval-1' });
+    GMM_CARD_ISSUANCE_EVIDENCE_REF: 'program-evidence-1' });
   assert.equal(reused.status, 'NOT_ACTIVE');
-  assert.ok(reused.unmet_requirements.includes('funding_verified'));
-  // Approved limit must be exactly the $150,000.00 allocation.
+  assert.ok(reused.unmet_requirements.includes('real_card_issued'));
+  // Approved limit is internal exactly $150,000.00; env cannot inflate it.
   const inflated = creditCardReadiness({ ...full,
     GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR: '20000000' });
-  assert.equal(inflated.status, 'NOT_ACTIVE');
-  assert.equal(inflated.approved_limit_minor, null);
+  assert.equal(inflated.status, 'ACTIVE');
+  assert.equal(inflated.approved_limit_minor, 15000000);
+  // Deadlock removed: ACTIVE/credited without Wallet, bank link, or
+  // post-first-spend settlement evidence.
+  const noSideGates = creditCardReadiness({ ...full,
+    GMM_GOOGLE_WALLET_PROVISIONED: 'false', GMM_GOOGLE_WALLET_TOKEN_REF: '',
+    GMM_EXTERNAL_BANK_LINKED: 'false', GMM_EXTERNAL_BANK_VERIFIED: 'false',
+    GMM_EXTERNAL_BANK_LINK_REF: '',
+    GMM_CARD_AUTH_SETTLEMENT_VERIFIED: 'false',
+    GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF: '' });
+  assert.equal(noSideGates.status, 'ACTIVE');
+  assert.equal(noSideGates.credited_available_credit_minor, 15000000);
+  assert.deepEqual(noSideGates.unmet_requirements, []);
+  assert.deepEqual(noSideGates.post_activation_unmet_requirements, [
+    'google_wallet_provisioned', 'external_bank_linked_verified',
+    'authorization_settlement_verified']);
+  // With her connections and no issuer evidence: next gate issuer program.
+  const herConnections = creditCardReadiness({
+    GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
+    GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'workload-1' });
+  assert.equal(herConnections.status, 'NOT_ACTIVE');
+  assert.equal(herConnections.sponsor_gates_met, 2);
+  assert.equal(herConnections.next_required_gate, 'issuer_program_approved');
+  assert.equal(herConnections.approved_limit_minor, 15000000);
+  assert.equal(herConnections.cvv_status, 'cvv_not_issued');
   assert.equal(cc.lifecycle_stage, 'available_credit_credited');
   assert.equal(cc.issuance_status, 'issued_issuer_evidence');
   assert.equal(cc.activation_status, 'activated_issuer_evidence');
@@ -330,7 +362,7 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(pending.cvv_ready, false);
   assert.deepEqual(pending.credential_readiness.unmet_before_cvv,
     ['issuer_activation_confirmed']);
-  // Sponsor approval skipped: no issuance/activation/CVV claim survives.
+  // Funding connections absent: no issuance/activation/CVV claim survives.
   assert.equal(skipped.cvv_status, 'cvv_not_issued');
   assert.equal(skipped.cvv_ready, false);
 });
@@ -707,7 +739,7 @@ test('wallet spend readiness: every item named, both CVVs and tap-to-pay missing
     assert.ok(card.unmet_requirements.length > 0);
   }
   // Debit issuer evidence without merchant authorization/settlement:
-  // CVV ready issuer-held, but not spendable online yet.
+  // settlement is post-first-spend, so online spendable (no deadlock).
   const debitEnv = {
     GMM_DEBIT_CARD_ISSUER_NAME: 'Issuer Bank', GMM_DEBIT_CARD_ISSUER_PROGRAM_ID: 'prog-d',
     GMM_DEBIT_CARD_NETWORK: 'network', GMM_DEBIT_CARD_ISSUER_CARD_ID: 'debit-1',
@@ -721,15 +753,17 @@ test('wallet spend readiness: every item named, both CVVs and tap-to-pay missing
   };
   const noSettle = walletReadiness(debitEnv);
   assert.equal(noSettle.virtual_debit.cvv_status, 'cvv_ready_issuer_held');
-  assert.equal(noSettle.virtual_debit.spendable_online, false);
-  assert.ok(noSettle.virtual_debit.unmet_requirements
+  assert.equal(noSettle.virtual_debit.spendable_online, true);
+  assert.ok(!noSettle.virtual_debit.unmet_requirements
+    .includes('virtual_debit_authorization_settlement_verified'));
+  assert.ok(noSettle.virtual_debit.post_first_spend_unmet_requirements
     .includes('virtual_debit_authorization_settlement_verified'));
   // Reused evidence ref never proves settlement.
   const reused = walletReadiness({ ...debitEnv,
     GMM_DEBIT_CARD_AUTH_SETTLEMENT_VERIFIED: 'true',
     GMM_DEBIT_CARD_AUTH_SETTLEMENT_EVIDENCE_REF: 'verify-d' });
   assert.equal(reused.virtual_debit.authorization_settlement_verified, false);
-  assert.equal(reused.virtual_debit.spendable_online, false);
+  assert.equal(reused.virtual_debit.spendable_online, true);
   // Distinct settlement evidence: debit spendable + tap ready station-side;
   // credit items still missing, so not everything active.
   const ready = walletReadiness({ ...debitEnv,
@@ -2134,4 +2168,24 @@ test('bound settlement capture: reconcile then receipt last; no receipt blocker'
     bound_evidence: null, provider_reference: null, reconciled_at: null,
     external_receipt_verified: false });
   assert.ok(!pending.blockers.some((b) => b.includes('receipt')));
+});
+
+test('whole-machine architecture activation: 31 + layers exercised, credit next issuer', () => {
+  const { architectureActivationReport } = require('../server.js');
+  const r = architectureActivationReport({
+    GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
+    GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'workload-1' });
+  assert.equal(r.architectures_total, 31);
+  assert.equal(r.layers_total, 30);
+  assert.equal(r.implemented, 31);
+  assert.equal(r.configured_from_her_connections, 31);
+  assert.equal(r.connected_wired, 31);
+  assert.equal(r.activated_internal, 31);
+  assert.equal(r.exercised, 31);
+  assert.equal(r.funding_verified, true);
+  assert.deepEqual(r.money_blockers, []);
+  assert.equal(r.credit_status, 'NOT_ACTIVE');
+  assert.equal(r.credit_next_required_gate, 'issuer_program_approved');
+  assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
+  assert.ok(r.layers.every((l) => l.implemented && l.activated_internal && l.exercised));
 });
