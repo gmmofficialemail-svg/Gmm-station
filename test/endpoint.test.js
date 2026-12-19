@@ -2287,3 +2287,116 @@ test('real debit card issuance: exact blocker, wallet wired, no manufactured cre
   assert.ok(ready.issuer_supplies.includes('checking_link'));
   assert.ok(!JSON.stringify(ready).includes('server-side-only'));
 });
+
+test('card usability + GMM issuer architecture: exact blockers, no simulated activation', async () => {
+  const unauth = await fetch(base + '/v1/cards/usability');
+  assert.equal(unauth.status, 401);
+  const res = await fetch(base + '/v1/cards/usability', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  for (const kind of ['debit', 'credit']) {
+    assert.equal(j.card_usability[kind].blocker, 'ISSUER_PROGRAM_REQUIRED');
+    assert.equal(j.card_usability[kind].state, 'NOT_CONNECTED');
+    assert.equal(j.card_usability[kind].usable, false);
+    assert.equal(j.card_usability[kind].pan_stored, false);
+    assert.equal(j.card_usability[kind].cvv_stored, false);
+    assert.equal(j.card_usability[kind].simulated_approval_allowed, false);
+    assert.equal(j.card_usability[kind].fake_active_status_allowed, false);
+  }
+  assert.equal(j.card_usability.activation_config.environment, 'PRODUCTION');
+  assert.equal(j.card_usability.activation_config.simulator, false);
+  assert.equal(j.card_usability.activation_config.issuerAuthority, 'GMM');
+  for (const path of ['/v1/debit-card/verify', '/v1/credit-card/verify',
+      '/v1/debit-card/usability-activate', '/v1/credit-card/usability-activate',
+      '/v1/debit-card/status', '/v1/credit-card/status',
+      '/v1/debit-card/authorize-purchase', '/v1/credit-card/authorize-purchase',
+      '/v1/cards/activate-both']) {
+    const r = await fetch(base + path, { method: 'POST', headers: auth,
+      body: JSON.stringify({ verification_session: 'vs1', amount_minor: 100,
+        merchant_id: 'm1', idempotency_key: 'buy-1' }) });
+    assert.equal(r.status, 409, path);
+    assert.equal((await r.json()).error, 'ISSUER_PROGRAM_REQUIRED', path);
+  }
+  const wallet = await (await fetch(base + '/v1/wallet/readiness', { headers: auth })).json();
+  assert.equal(wallet.wallet.virtual_debit.card_usability.blocker, 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(wallet.wallet.sponsor_credit.card_usability.blocker, 'ISSUER_PROGRAM_REQUIRED');
+
+  const { GMM_CARD_ACTIVATION, cardUsabilityBlocker, GmmCardUsabilityService,
+    GMMIssuerArchitecture } = require('../server.js');
+  assert.equal(GMM_CARD_ACTIVATION.allowSimulatedApproval, false);
+  assert.equal(cardUsabilityBlocker({}), 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(cardUsabilityBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_CARD_ISSUER_PROGRAM_ID: 'p1', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true' }),
+    'PROCESSOR_TOKEN_REQUIRED');
+  assert.equal(cardUsabilityBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_CARD_ISSUER_PROGRAM_ID: 'p1', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true',
+    GMM_CARD_PROCESSOR_TOKEN: 'tok1' }), 'ISSUER_ACCOUNT_REFERENCE_REQUIRED');
+  assert.equal(cardUsabilityBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_CARD_ISSUER_PROGRAM_ID: 'p1', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true',
+    GMM_CARD_PROCESSOR_TOKEN: 'tok1', GMM_CARD_ISSUER_ACCOUNT_REFERENCE: 'acct1' }),
+    'GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED');
+
+  // Separate adapters; purchase declines unless issuer confirms ACTIVE.
+  const mk = (state) => ({
+    verifyCard: async () => ({ success: true, state: 'PENDING_VERIFICATION' }),
+    activateCard: async () => ({ success: true, state: 'ACTIVE' }),
+    getCardStatus: async () => ({ success: state === 'ACTIVE', state }),
+    authorizePurchase: async () => ({ decision: 'APPROVED', authorizationRef: 'a1' }),
+  });
+  const svc = new GmmCardUsabilityService({
+    debitIssuer: mk('INACTIVE'), creditIssuer: mk('ACTIVE') });
+  const debitCard = { cardRef: 'd1', accountRef: 'acct1', kind: 'DEBIT' };
+  const creditCard = { cardRef: 'c1', accountRef: 'acct1', kind: 'CREDIT' };
+  await assert.rejects(() => svc.activate(debitCard, ''), /ISSUER_VERIFICATION_REQUIRED/);
+  const declined = await svc.authorize(debitCard,
+    { amountMinor: 100, currency: 'USD', merchantId: 'm1', idempotencyKey: 'k1' });
+  assert.equal(declined.decision, 'DECLINED');
+  assert.equal(declined.reason, 'CARD_NOT_CONFIRMED_ACTIVE');
+  const approved = await svc.authorize(creditCard,
+    { amountMinor: 100, currency: 'USD', merchantId: 'm1', idempotencyKey: 'k2' });
+  assert.equal(approved.decision, 'APPROVED');
+  await assert.rejects(() => svc.authorize(creditCard,
+    { amountMinor: 0, currency: 'USD', merchantId: 'm1', idempotencyKey: 'k3' }),
+    /INVALID_PURCHASE/);
+
+  // Unified activation: dependency, facility, network confirm, ledger.
+  assert.throws(() => new GMMIssuerArchitecture({}),
+    /GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED/);
+  const ledgerEntries = [];
+  const cards = {
+    d1: { id: 'd1', type: 'DEBIT', status: 'PENDING', processorToken: 'tok-d', programId: 'dp1' },
+    c1: { id: 'c1', type: 'CREDIT', status: 'PENDING', processorToken: 'tok-c', programId: 'cp1' },
+  };
+  const database = { transaction: async (fn) => fn({
+    cards: { findForUpdate: async ({ cardId }) => cards[cardId] || null,
+      update: async (id, patch) => Object.assign(cards[id], patch) },
+    accounts: { findById: async () => ({ status: 'ACTIVE',
+      depositAccountEnabled: true, issuerAccountReference: 'acct1' }) },
+    creditFacilities: { findApproved: async () => ({ availableCredit: 15000000 }) },
+  }) };
+  const networkCalls = [];
+  const arch = new GMMIssuerArchitecture({ database,
+    ledger: { recordCardActivation: async (e) => ledgerEntries.push(e) },
+    cardNetwork: {
+      activate: async (req) => { networkCalls.push('activate:' + req.cardReference);
+        return { status: 'ACTIVE', reference: 'ref-' + req.cardReference }; },
+      getStatus: async (ref) => { networkCalls.push('status:' + ref);
+        return { status: 'ACTIVE' }; },
+    } });
+  const both = await arch.activateBoth(
+    { debitCardId: 'd1', creditCardId: 'c1', accountId: 'acct1' });
+  assert.equal(both.bothActive, true);
+  assert.deepEqual(networkCalls,
+    ['activate:tok-d', 'status:tok-d', 'activate:tok-c', 'status:tok-c']);
+  assert.equal(ledgerEntries.length, 2);
+  assert.equal(cards.d1.status, 'ACTIVE');
+  // Unconfirmed network activation never records or fakes ACTIVE.
+  cards.c1.status = 'PENDING';
+  const arch2 = new GMMIssuerArchitecture({ database,
+    ledger: { recordCardActivation: async (e) => ledgerEntries.push(e) },
+    cardNetwork: { activate: async () => ({ status: 'PENDING' }),
+      getStatus: async () => ({ status: 'PENDING' }) } });
+  await assert.rejects(() => arch2.activate('c1', 'acct1'), /ACTIVATION_NOT_CONFIRMED/);
+  assert.equal(cards.c1.status, 'PENDING');
+  assert.equal(ledgerEntries.length, 2);
+});

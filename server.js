@@ -1467,6 +1467,332 @@ class SuperwomanCardIssuance {
     return this.issuer.createSecureCredentialSession(issuerCardId, customerAuthorization);
   }
 }
+
+// ---------- GMM CARD USABILITY + GMM ISSUER ARCHITECTURE ----------
+// Corvette-supplied codes (saved exact in architecture transcripts):
+// GMM Card Usability Architecture (debit + credit, backend only, no
+// PAN/CVV storage, no simulated issuer approvals), GMM Issuer
+// Architecture (unified debit/credit activation, no simulated activation
+// or fabricated issuer status), and GMM_CARD_ACTIVATION config below,
+// verbatim. Separate debit/credit issuer adapters; they never share
+// assumed activation rules. A purchase authorizes only when the issuer
+// itself confirms the card ACTIVE.
+const GMM_CARD_ACTIVATION = Object.freeze({
+  environment: 'PRODUCTION',
+  simulator: false,
+  issuerAuthority: 'GMM',
+  activateDebit: true,
+  activateCredit: true,
+  verifyWithIssuer: true,
+  enableAuthorizedPurchases: true,
+  recordConfirmedActivation: true,
+  allowSimulatedApproval: false,
+  allowFakeActiveStatus: false
+});
+const CARD_TYPES = Object.freeze({ DEBIT: 'DEBIT', CREDIT: 'CREDIT' });
+const CARD_STATUS = Object.freeze({
+  ACTIVE: 'ACTIVE', INACTIVE: 'INACTIVE', BLOCKED: 'BLOCKED', PENDING: 'PENDING'
+});
+function cardUsabilityConfig(env = process.env, kind = 'credit') {
+  const debit = kind === 'debit' || kind === 'virtual_debit' || kind === 'DEBIT';
+  const p = debit ? 'GMM_DEBIT_CARD_' : 'GMM_CARD_';
+  const issuance = realCardIssuanceConfig(env, debit ? 'debit' : 'credit');
+  return {
+    kind: debit ? 'DEBIT' : 'CREDIT',
+    cardKind: debit ? 'virtual_debit' : 'sponsor_credit',
+    // Provider-issued token/reference only; never a PAN.
+    cardRef: envText(env, p + 'PROCESSOR_TOKEN') ||
+      envText(env, p + 'ISSUER_CARD_ID'),
+    accountRef: envText(env, p + 'ISSUER_ACCOUNT_REFERENCE') ||
+      envText(env, 'GMM_ISSUER_ACCOUNT_REFERENCE'),
+    programId: issuance.programId,
+    programApproved: issuance.programApproved,
+    issuerId: issuance.issuerId,
+    apiConfigured: !!(issuance.apiBase && issuance.credentialConfigured),
+  };
+}
+function cardUsabilityBlocker(env = process.env, kind = 'credit') {
+  const c = cardUsabilityConfig(env, kind);
+  if (!c.issuerId || !c.programId) return 'ISSUER_PROGRAM_REQUIRED';
+  if (!c.programApproved) return 'CARD_PROGRAM_NOT_APPROVED';
+  if (!c.cardRef) return 'PROCESSOR_TOKEN_REQUIRED';
+  if (!c.accountRef) return 'ISSUER_ACCOUNT_REFERENCE_REQUIRED';
+  if (!c.apiConfigured) return 'GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED';
+  return null;
+}
+function cardUsabilityReadiness(env = process.env, kind = 'credit') {
+  const c = cardUsabilityConfig(env, kind);
+  const blocker = cardUsabilityBlocker(env, kind);
+  return {
+    architecture: 'GMM_CARD_USABILITY_ARCHITECTURE',
+    issuer_architecture: 'GMM_ISSUER_ARCHITECTURE',
+    activation_config: { ...GMM_CARD_ACTIVATION },
+    card_kind: c.cardKind, card_type: c.kind,
+    backend_only: true,
+    separate_issuer_adapters: true,
+    configured: !blocker, blocker, exact_blocker: blocker,
+    state: blocker ? 'NOT_CONNECTED' : 'PENDING_VERIFICATION',
+    usable: false, // only an issuer-confirmed ACTIVE status makes it usable
+    purchase_authorization: 'issuer_active_only',
+    program_id_configured: !!c.programId,
+    program_approved: c.programApproved,
+    processor_token_configured: !!c.cardRef,
+    issuer_account_reference_configured: !!c.accountRef,
+    issuer_api_configured: c.apiConfigured,
+    pan_stored: false, cvv_stored: false,
+    simulated_approval_allowed: false, fake_active_status_allowed: false,
+    externally_verified: false,
+  };
+}
+function sanitizeIssuerResult(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  const states = ['NOT_CONNECTED', 'PENDING_VERIFICATION', 'INACTIVE', 'ACTIVE', 'SUSPENDED'];
+  const stateRaw = String(o.state || o.status || '').toUpperCase();
+  const state = states.includes(stateRaw) ? stateRaw
+    : stateRaw === 'BLOCKED' ? 'SUSPENDED' : 'PENDING_VERIFICATION';
+  const success = o.success === true || state === 'ACTIVE';
+  // PAN/CVV fields, if wrongly returned, are dropped here and never kept.
+  return { success, state,
+    issuerReference: String(o.issuerReference || o.issuer_reference ||
+      o.reference || '').trim() || undefined,
+    reason: String(o.reason || '').trim() || undefined };
+}
+function sanitizeAuthorizationResult(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  const d = String(o.decision || '').toUpperCase();
+  return { decision: ['APPROVED', 'DECLINED', 'PENDING'].includes(d) ? d : 'PENDING',
+    authorizationRef: String(o.authorizationRef || o.authorization_ref ||
+      o.reference || '').trim() || undefined,
+    reason: String(o.reason || '').trim() || undefined };
+}
+// CardIssuerAdapter per kind, against that kind's configured issuer API.
+function createCardIssuerAdapter(env = process.env, fetchImpl = fetchKeepAlive, kind = 'credit') {
+  const debit = kind === 'debit' || kind === 'virtual_debit' || kind === 'DEBIT';
+  const issuanceKind = debit ? 'debit' : 'credit';
+  const c = realCardIssuanceConfig(env, issuanceKind);
+  async function call(method, pathSuffix, body, idempotencyKey) {
+    if (!c.apiBase || !c.credentialConfigured) {
+      throw new Error('GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED');
+    }
+    await assertPublicHttpsUrl(c.apiBase + pathSuffix);
+    const headers = { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + envText(env, c.credentialEnv) };
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    const res = await fetchImpl(c.apiBase + pathSuffix, { method, headers,
+      body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text || '{}'); } catch {}
+    if (res.status < 200 || res.status >= 300) {
+      const e = new Error('ISSUER_API_' + res.status); e.status = res.status; throw e;
+    }
+    return json || {};
+  }
+  const refPath = (card) => '/cards/' + encodeURIComponent(card.cardRef);
+  return {
+    async verifyCard(card) {
+      return sanitizeIssuerResult(await call('POST', refPath(card) + '/verify',
+        { accountRef: card.accountRef, kind: card.kind }));
+    },
+    async activateCard(card, verificationSession) {
+      return sanitizeIssuerResult(await call('POST', refPath(card) + '/activate',
+        { accountRef: card.accountRef, kind: card.kind, verificationSession }));
+    },
+    async authorizePurchase(card, purchase) {
+      return sanitizeAuthorizationResult(await call('POST',
+        refPath(card) + '/authorize',
+        { accountRef: card.accountRef, kind: card.kind, purchase },
+        purchase.idempotencyKey));
+    },
+    async getCardStatus(card) {
+      return sanitizeIssuerResult(await call('GET', refPath(card) + '/status'));
+    },
+    // cardNetwork surface for GMMIssuerArchitecture.
+    async activate({ cardReference, programId, accountReference, idempotencyKey }) {
+      const r = sanitizeIssuerResult(await call('POST',
+        '/cards/' + encodeURIComponent(cardReference) + '/activate',
+        { programId, accountReference }, idempotencyKey));
+      return { status: r.state === 'ACTIVE' ? 'ACTIVE' : r.state,
+        reference: r.issuerReference };
+    },
+    async getStatus(cardReference) {
+      const r = sanitizeIssuerResult(await call('GET',
+        '/cards/' + encodeURIComponent(cardReference) + '/status'));
+      return { status: r.state === 'ACTIVE' ? 'ACTIVE' : r.state,
+        reference: r.issuerReference };
+    },
+  };
+}
+// GmmCardUsabilityService: supplied logic, separate adapters per kind.
+class GmmCardUsabilityService {
+  constructor(providers) { this.providers = providers; }
+  issuer(kind) {
+    return kind === 'DEBIT' ? this.providers.debitIssuer
+      : this.providers.creditIssuer;
+  }
+  async verify(card) { return this.issuer(card.kind).verifyCard(card); }
+  async activate(card, verificationSession) {
+    if (!verificationSession) throw new Error('ISSUER_VERIFICATION_REQUIRED');
+    const issuer = this.issuer(card.kind);
+    const verification = await issuer.verifyCard(card);
+    if (!verification.success) {
+      return { success: false, state: 'PENDING_VERIFICATION',
+        reason: verification.reason ?? 'ISSUER_VERIFICATION_FAILED' };
+    }
+    return issuer.activateCard(card, verificationSession);
+  }
+  async checkUsability(card) {
+    return this.issuer(card.kind).getCardStatus(card);
+  }
+  async authorize(card, purchase) {
+    if (!purchase.idempotencyKey || !purchase.merchantId ||
+        !Number.isSafeInteger(purchase.amountMinor) || purchase.amountMinor <= 0) {
+      throw new Error('INVALID_PURCHASE');
+    }
+    const status = await this.checkUsability(card);
+    if (!status.success || status.state !== 'ACTIVE') {
+      return { decision: 'DECLINED', reason: 'CARD_NOT_CONFIRMED_ACTIVE' };
+    }
+    return this.issuer(card.kind).authorizePurchase(card, purchase);
+  }
+}
+// GMMIssuerArchitecture: supplied unified activation, mounted inside the
+// existing GMM card/issuer service. Transaction, account/facility/deposit
+// checks, cardNetwork activate + independent getStatus confirmation, and
+// a ledger record only for issuer-confirmed activation.
+class GMMIssuerArchitecture {
+  constructor({ database, ledger, cardNetwork } = {}) {
+    if (!database || !ledger || !cardNetwork) {
+      throw new Error('GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED');
+    }
+    this.database = database; this.ledger = ledger;
+    this.cardNetwork = cardNetwork;
+  }
+  async activate(cardId, accountId) {
+    if (!cardId || !accountId) throw new Error('CARD_AND_ACCOUNT_REQUIRED');
+    return this.database.transaction(async (tx) => {
+      const card = await tx.cards.findForUpdate({ cardId, accountId });
+      if (!card) throw new Error('CARD_NOT_FOUND');
+      if (!Object.values(CARD_TYPES).includes(card.type)) {
+        throw new Error('INVALID_CARD_TYPE');
+      }
+      if (card.status === CARD_STATUS.BLOCKED) throw new Error('CARD_BLOCKED');
+      if (card.status === CARD_STATUS.ACTIVE) {
+        return { cardId, type: card.type, status: CARD_STATUS.ACTIVE, verified: true };
+      }
+      const account = await tx.accounts.findById(accountId);
+      if (!account || account.status !== 'ACTIVE') {
+        throw new Error('ACCOUNT_NOT_ACTIVE');
+      }
+      if (card.type === CARD_TYPES.CREDIT) {
+        const facility = await tx.creditFacilities.findApproved(accountId);
+        if (!facility || facility.availableCredit <= 0) {
+          throw new Error('APPROVED_AVAILABLE_CREDIT_REQUIRED');
+        }
+      }
+      if (card.type === CARD_TYPES.DEBIT) {
+        if (!account.depositAccountEnabled) {
+          throw new Error('DEBIT_ACCOUNT_NOT_ELIGIBLE');
+        }
+      }
+      if (!card.processorToken) throw new Error('PROCESSOR_TOKEN_REQUIRED');
+      if (!card.programId) throw new Error('ISSUER_PROGRAM_REQUIRED');
+      if (!account.issuerAccountReference) {
+        throw new Error('ISSUER_ACCOUNT_REFERENCE_REQUIRED');
+      }
+      const result = await this.cardNetwork.activate({
+        cardReference: card.processorToken,
+        programId: card.programId,
+        accountReference: account.issuerAccountReference,
+        idempotencyKey: `GMM-CARD-ACTIVATE-${card.id}` });
+      if (!result || result.status !== CARD_STATUS.ACTIVE) {
+        throw new Error('ACTIVATION_NOT_CONFIRMED');
+      }
+      const confirmation = await this.cardNetwork.getStatus(card.processorToken);
+      if (!confirmation || confirmation.status !== CARD_STATUS.ACTIVE) {
+        throw new Error('ISSUER_STATUS_VERIFICATION_FAILED');
+      }
+      await tx.cards.update(card.id, { status: CARD_STATUS.ACTIVE,
+        activatedAt: new Date().toISOString() });
+      await this.ledger.recordCardActivation({ cardId: card.id, accountId,
+        cardType: card.type, status: CARD_STATUS.ACTIVE,
+        issuerReference: result.reference });
+      return { cardId, type: card.type, status: CARD_STATUS.ACTIVE, verified: true };
+    });
+  }
+  async activateBoth({ debitCardId, creditCardId, accountId }) {
+    const debit = await this.activate(debitCardId, accountId);
+    const credit = await this.activate(creditCardId, accountId);
+    return { debit, credit, bothActive: debit.verified && credit.verified };
+  }
+}
+// Station wiring: database/ledger over durable collections; cardNetwork is
+// the per-kind issuer adapter. Activation records persist masked only.
+function gmmIssuerDatabase(env = process.env) {
+  const debitCfg = cardUsabilityConfig(env, 'debit');
+  const creditCfg = cardUsabilityConfig(env, 'credit');
+  const credit = creditCardReadiness(env);
+  const cardsById = {
+    'virtual-debit': { id: 'virtual-debit', type: 'DEBIT', status: 'PENDING',
+      processorToken: debitCfg.cardRef, programId: debitCfg.programId },
+    'sponsor-credit': { id: 'sponsor-credit', type: 'CREDIT', status: 'PENDING',
+      processorToken: creditCfg.cardRef, programId: creditCfg.programId },
+  };
+  for (const rec of (collections.cards || [])) {
+    if (rec && rec.card_activation && cardsById[rec.card_activation.card_id]) {
+      cardsById[rec.card_activation.card_id].status =
+        rec.card_activation.status === 'ACTIVE' ? 'ACTIVE' : 'PENDING';
+    }
+  }
+  const account = { id: 'gmm-checking', status: 'ACTIVE',
+    depositAccountEnabled: true,
+    issuerAccountReference: creditCfg.accountRef || debitCfg.accountRef };
+  return {
+    async transaction(fn) { return fn(this._tx(cardsById, account, credit)); },
+    _tx(cardsById, account, credit) {
+      return {
+        cards: {
+          async findForUpdate({ cardId }) { return cardsById[cardId] || null; },
+          async update(id, patch) { Object.assign(cardsById[id], patch); },
+        },
+        accounts: { async findById(id) {
+          return id === account.id ? account : null; } },
+        creditFacilities: { async findApproved() {
+          const available = credit.credited_available_credit_minor ??
+            (credit.approved_limit_minor && credit.funding_verified
+              ? credit.approved_limit_minor : 0);
+          return available > 0 ? { availableCredit: available } : null; } },
+      };
+    },
+  };
+}
+function gmmIssuerLedger() {
+  return {
+    async recordCardActivation(entry) {
+      collections.cards = collections.cards || [];
+      collections.cards.push({ card_activation: {
+        card_id: entry.cardId, account_id: entry.accountId,
+        card_type: entry.cardType, status: entry.status,
+        issuer_reference: entry.issuerReference || null,
+        recorded_at: new Date().toISOString() } });
+      saveRecords();
+    },
+  };
+}
+function createGmmCardServices(env = process.env, fetchImpl = fetchKeepAlive) {
+  const debitIssuer = createCardIssuerAdapter(env, fetchImpl, 'debit');
+  const creditIssuer = createCardIssuerAdapter(env, fetchImpl, 'credit');
+  return {
+    usability: new GmmCardUsabilityService({ debitIssuer, creditIssuer }),
+    issuerArchitecture: (kind) => new GMMIssuerArchitecture({
+      database: gmmIssuerDatabase(env), ledger: gmmIssuerLedger(),
+      cardNetwork: kind === 'debit' ? debitIssuer : creditIssuer }),
+  };
+}
+function cardReferenceFromEnv(env, kind) {
+  const c = cardUsabilityConfig(env, kind);
+  return { cardRef: c.cardRef, accountRef: c.accountRef, kind: c.kind };
+}
+
 function issuanceRequestFromEnv(env, idempotencyKey, kind = 'credit') {
   const c = realCardIssuanceConfig(env, kind);
   return {
@@ -1576,6 +1902,7 @@ function walletCardEvidence(env, prefix, kind) {
     cvv_ready: cvvReady,
     cvv_ready_issuer_held: cvvReady,
     real_card_issuance: realCardIssuanceReadiness(env, kind === 'virtual_debit' ? 'debit' : 'credit'),
+    card_usability: cardUsabilityReadiness(env, kind === 'virtual_debit' ? 'debit' : 'credit'),
     cvv_generated_by_station: false,
     cvv_on_station: false,
     cvv_stored: false,
@@ -6575,6 +6902,10 @@ const server = http.createServer(async (req, res) => {
           const card = await svc.activate(issuerCardId);
           return sendJson(res, 200, { issued_card: card });
         }
+        if (pathname.endsWith('/retrieve')) {
+          const card = await svc.getCard(issuerCardId);
+          return sendJson(res, 200, { issued_card: card });
+        }
         const authorization = String(body.customer_authorization ||
           body.customerAuthorization || '').trim();
         if (!authorization) {
@@ -6590,6 +6921,90 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, known.includes(code) ? 409 : 502,
           { error: known.includes(code) ? code : 'ISSUER_API_ERROR',
             real_card_issuance: realCardIssuanceReadiness(process.env, kind) });
+      }
+    }
+
+    if (req.method === 'GET' && ['/v1/credit-card/usability',
+        '/v1/debit-card/usability', '/v1/cards/usability'].includes(pathname)) {
+      if (!authorize(req, res)) return;
+      if (pathname === '/v1/cards/usability') {
+        return sendJson(res, 200, { card_usability: {
+          debit: cardUsabilityReadiness(process.env, 'debit'),
+          credit: cardUsabilityReadiness(process.env, 'credit'),
+          activation_config: { ...GMM_CARD_ACTIVATION } } });
+      }
+      const kind = pathname.includes('debit') ? 'debit' : 'credit';
+      return sendJson(res, 200, { card_usability: cardUsabilityReadiness(process.env, kind) });
+    }
+    if (req.method === 'POST' && ['/v1/credit-card/verify', '/v1/debit-card/verify',
+        '/v1/credit-card/usability-activate', '/v1/debit-card/usability-activate',
+        '/v1/credit-card/status', '/v1/debit-card/status',
+        '/v1/credit-card/authorize-purchase', '/v1/debit-card/authorize-purchase',
+        '/v1/cards/activate-both'].includes(pathname)) {
+      if (!authorize(req, res)) return;
+      let body;
+      try { body = JSON.parse(await readBody(req) || '{}'); }
+      catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+      const kind = pathname.includes('debit') ? 'debit' : 'credit';
+      const blocker = pathname.endsWith('activate-both')
+        ? (cardUsabilityBlocker(process.env, 'debit') ||
+           cardUsabilityBlocker(process.env, 'credit'))
+        : cardUsabilityBlocker(process.env, kind);
+      if (blocker) return sendJson(res, 409, { error: blocker,
+        card_usability: cardUsabilityReadiness(process.env, kind) });
+      try {
+        const services = createGmmCardServices(process.env, fetchKeepAlive);
+        const card = cardReferenceFromEnv(process.env, kind);
+        if (pathname.endsWith('/verify')) {
+          return sendJson(res, 200, { issuer_result: await services.usability.verify(card) });
+        }
+        if (pathname.endsWith('/status')) {
+          const result = await services.usability.checkUsability(card);
+          return sendJson(res, 200, { issuer_result: result,
+            usable: !!(result.success && result.state === 'ACTIVE') });
+        }
+        if (pathname.endsWith('/authorize-purchase')) {
+          const purchase = { amountMinor: body.amount_minor ?? body.amountMinor,
+            currency: String(body.currency || 'USD'),
+            merchantId: String(body.merchant_id || body.merchantId || ''),
+            idempotencyKey: String(body.idempotency_key || body.idempotencyKey || '') };
+          const result = await services.usability.authorize(card, purchase);
+          return sendJson(res, result.decision === 'APPROVED' ? 200 : 409,
+            { authorization: result });
+        }
+        if (pathname.endsWith('activate-both')) {
+          // Unified activation per kind through its own adapter/network.
+          const debit = await services.issuerArchitecture('debit')
+            .activate('virtual-debit', 'gmm-checking');
+          const credit = await services.issuerArchitecture('credit')
+            .activate('sponsor-credit', 'gmm-checking');
+          return sendJson(res, 200, { debit, credit,
+            bothActive: debit.verified && credit.verified });
+        }
+        // usability-activate: verify-then-activate, then unified record.
+        const session = String(body.verification_session ||
+          body.verificationSession || '').trim();
+        if (!session) return sendJson(res, 422, { error: 'ISSUER_VERIFICATION_REQUIRED' });
+        const result = await services.usability.activate(card, session);
+        if (!result.success || result.state !== 'ACTIVE') {
+          return sendJson(res, 409, { issuer_result: result,
+            error: result.reason || 'ACTIVATION_NOT_CONFIRMED' });
+        }
+        const recorded = await services.issuerArchitecture(kind).activate(
+          kind === 'debit' ? 'virtual-debit' : 'sponsor-credit', 'gmm-checking');
+        return sendJson(res, 200, { issuer_result: result, activation: recorded });
+      } catch (e) {
+        const code = String(e && e.message || 'ISSUER_API_ERROR');
+        const known = ['ISSUER_VERIFICATION_REQUIRED', 'INVALID_PURCHASE',
+          'GMM_ISSUER_DEPENDENCY_NOT_CONFIGURED', 'CARD_AND_ACCOUNT_REQUIRED',
+          'CARD_NOT_FOUND', 'INVALID_CARD_TYPE', 'CARD_BLOCKED',
+          'ACCOUNT_NOT_ACTIVE', 'APPROVED_AVAILABLE_CREDIT_REQUIRED',
+          'DEBIT_ACCOUNT_NOT_ELIGIBLE', 'PROCESSOR_TOKEN_REQUIRED',
+          'ISSUER_PROGRAM_REQUIRED', 'ISSUER_ACCOUNT_REFERENCE_REQUIRED',
+          'ACTIVATION_NOT_CONFIRMED', 'ISSUER_STATUS_VERIFICATION_FAILED'];
+        return sendJson(res, known.includes(code) ? 409 : 502,
+          { error: known.includes(code) ? code : 'ISSUER_API_ERROR',
+            card_usability: cardUsabilityReadiness(process.env, kind) });
       }
     }
     if (req.method === 'POST' && pathname === '/v1/credit-card/credential-check') {
@@ -6646,7 +7061,11 @@ if (require.main === module) {
 module.exports = { server, _records: () => records, _collections: () => collections,
   creditCardReadiness, walletReadiness, realCardIssuanceConfig,
   realCardIssuanceBlocker, realCardIssuanceReadiness, createRealCardIssuer,
-  SuperwomanCardIssuance, sanitizeIssuedCard, sanitizeSecureCredentialSession, architectureRegistry, moneyStateFor, selectFastestRail,
+  SuperwomanCardIssuance, sanitizeIssuedCard, sanitizeSecureCredentialSession,
+  GMM_CARD_ACTIVATION, CARD_TYPES, CARD_STATUS, cardUsabilityConfig,
+  cardUsabilityBlocker, cardUsabilityReadiness, createCardIssuerAdapter,
+  GmmCardUsabilityService, GMMIssuerArchitecture, createGmmCardServices,
+  sanitizeIssuerResult, sanitizeAuthorizationResult, architectureRegistry, moneyStateFor, selectFastestRail,
   configuredRails, outboundConfig, computeFeeMinor, retryTransient, isTransientError,
   moneySources, moneyInfrastructure, collectCycleStatus, seededAccounts,
   sanitizeCollectionRecord, sanitizeLast4, luhnValid, cardExpiryValid, boundProviderEvidence,
