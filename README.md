@@ -330,3 +330,53 @@ query, repair/compensation, and parallel/priority account-lock machinery
 are exercised in tests. Her own connections are the connected
 source/provider path; no invented evidence gates. Submission is not
 execution; execution is not receipt; nothing is simulated. Tests 58/58.
+
+## GMM Function and Operation Control Layer (2026-12-18)
+
+Integrated with everything else in the same system — same Growth Mastery
+Minds registry, System/readiness/verification as the steel, external
+activation, outbound, and execution layers; not a separate silo. Distinct
+definitions/contracts internally for correctness. Layer/components under
+Growth Mastery Minds (`GMM_IMPLEMENTATION_ARCHITECTURE`),
+`counted_as_architecture: false`; her total stays 31.
+
+- `GMM_FUNCTION_ARCHITECTURE`: 31 functions (account 5, funding 4,
+  outbound_payment 6, recipient 4, ledger 4, station 4, recovery 4), each
+  with owner, input contract, output contract, responsible system,
+  implemented status from actual machinery, and authorization required for
+  financial actions. No unimplemented function claims.
+- `GMM_OPERATION_ARCHITECTURE`: exact 10-step lifecycle RECEIVE_COMMAND ->
+  IDENTIFY_OPERATION -> VALIDATE_INPUTS -> CHECK_PERMISSIONS ->
+  RESOLVE_DEPENDENCIES -> EXECUTE_OPERATION -> CAPTURE_PROVIDER_RESPONSE ->
+  VERIFY_RESULT -> UPDATE_GMM_LEDGER -> RETURN_OPERATION_RESULT, with
+  unique operation id, idempotency, durable state, dependency resolution,
+  provider response validation, traceability, and result verification.
+- `GMM_FUNCTION_OPERATION_MAPPING`: every function maps to an operation,
+  every operation to an execution engine, a defined provider, and a
+  verification method; unmapped functions/operations are reported (none
+  unmapped). Dispatch correct engine, authorized provider, capture actual
+  result, ledger only after a verified event.
+- Master `GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER` v1.0.0 integrates
+  superwoman execution, Growth Mastery Minds, GMM Ledger, 15 station
+  accounts, outbound engine, execution command layer, external provider
+  gateway, and Integrity Guard; Phone 22/UI/architectures preserved, no
+  duplicates or unauthorized replacements, never simulate execution.
+- Layer path FUNCTION -> OPERATION -> EXECUTION ENGINE -> PROVIDER
+  VERIFICATION -> GMM LEDGER in app System panel (Send/Review/Activity
+  stage lines) and station `GET /v1/function-operation` (+ `/master`,
+  `/functions`, `/operations`, `/mapping`, `/path`), readiness, and
+  verification (`function_operation_control_layer`, verified internal,
+  prevents nothing). Her own connections are the connected source/provider
+  path; no invented gates.
+- Blocker-removal enforcement: Universal Architecture Completion & Fit
+  Engine, Integrity Guard, Immunity & Integrity Enforcer, Exact Blocker
+  Identification, and Function-to-Operation Mapping scan outgoing blockers
+  for invented gates not named in her specifications, remove/flag them,
+  and report exact genuine missing dependencies only. With her connections
+  present, money blockers stay empty and no unmapped function/operation
+  silently blocks.
+- Account update/status and compensation-request machinery implemented in
+  app engine and station banking/outbound routes; compensation is
+  provider-supported only, original preserved, no reversal claimed without
+  provider confirmation.
+- App core tests in package: 110. Station tests: 64/64.

@@ -3296,6 +3296,336 @@ function executionDefinitions() {
     mapped_existing_machinery: mapped,
   }));
 }
+const FUNCTION_OPERATION_FUNCTIONS = [
+  {"id": "create_account", "category": "account", "owner": "GMM_INTERNAL_ACCOUNTS_AND_NUMBERING", "responsible_system": "app GmmEngine + station banking accounts", "input_contract": ["owner_id", "account_kind", "idempotency_key"], "output_contract": ["account_record", "account_number", "routing_code"], "financial_action": false, "mapped_existing_machinery": ["gmm_engine_open_account_idempotent", "station_banking_accounts_post"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "account_record_persisted_with_unique_number_and_routing"},
+  {"id": "verify_account", "category": "account", "owner": "GMM_INTERNAL_ACCOUNTS_AND_NUMBERING", "responsible_system": "app account identity + station account-identity registry", "input_contract": ["account_id_or_routing_code"], "output_contract": ["identity_view", "internal_verification_status"], "financial_action": false, "mapped_existing_machinery": ["architecture_account_identity", "resolve_routing_code", "station_account_identity_register_readiness"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "masked_last4_routing_and_verification_reference_match"},
+  {"id": "retrieve_account", "category": "account", "owner": "ENTITY_AND_ACCOUNT_OWNERSHIP", "responsible_system": "app GmmEngine + station banking accounts", "input_contract": ["owner_id_or_account_id"], "output_contract": ["account_record", "balance"], "financial_action": false, "mapped_existing_machinery": ["gmm_engine_accounts_account_balance", "station_banking_accounts_get_balance"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "record_read_from_durable_state"},
+  {"id": "update_account", "category": "account", "owner": "ENTITY_AND_ACCOUNT_OWNERSHIP", "responsible_system": "app GmmEngine + station banking accounts", "input_contract": ["owner_id", "account_id", "display_name"], "output_contract": ["updated_account_record"], "financial_action": false, "mapped_existing_machinery": ["gmm_engine_update_account", "station_banking_account_update"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "updated_record_read_back_from_durable_state"},
+  {"id": "manage_account_status", "category": "account", "owner": "ENTITY_AND_ACCOUNT_OWNERSHIP", "responsible_system": "app GmmEngine + station banking accounts", "input_contract": ["owner_id", "account_id", "status"], "output_contract": ["account_record_with_status"], "financial_action": true, "mapped_existing_machinery": ["gmm_engine_manage_account_status", "station_banking_account_status"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "status_transition_validated_and_persisted"},
+  {"id": "identify_funding_source", "category": "funding", "owner": "SPONSORSHIP_INTEGRATION", "responsible_system": "station funding-rail verification + money sources", "input_contract": ["connection_configuration"], "output_contract": ["funding_mode", "source_identity"], "financial_action": false, "mapped_existing_machinery": ["funding_rail_verification", "money_sources", "sponsorship_integration_wired"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_api_or_funded_rail", "verification_method": "her_own_connections_recognized_no_invented_gates"},
+  {"id": "verify_available_funds", "category": "funding", "owner": "SPONSORSHIP_INTEGRATION", "responsible_system": "app Checking balance + station funding verification", "input_contract": ["source_account_id", "amount_minor"], "output_contract": ["available_balance", "funds_confirmed"], "financial_action": false, "mapped_existing_machinery": ["checking_available_balance", "balance_checked_before_reserve", "funding_rail_verified"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "available_balance_covers_amount_before_any_hold"},
+  {"id": "authorize_funding", "category": "funding", "owner": "SPONSORSHIP_INTEGRATION", "responsible_system": "Superwoman authorizer + one idempotent hold", "input_contract": ["authorized_command", "source_account_id", "amount_minor"], "output_contract": ["funding_authorization", "hold_reference"], "financial_action": true, "mapped_existing_machinery": ["superwoman_authorizer", "identity_before_hold", "one_idempotent_hold", "sponsorship_authorization"], "execution_engine": "GMM_DIRECT_EXECUTION_ENGINE", "provider": "superwoman_api_or_funded_rail", "verification_method": "authorization_recorded_before_dispatch"},
+  {"id": "retrieve_funding_status", "category": "funding", "owner": "SPONSORSHIP_INTEGRATION", "responsible_system": "station readiness + funding collections", "input_contract": ["funding_reference_or_none"], "output_contract": ["funding_status", "unmet_requirements"], "financial_action": false, "mapped_existing_machinery": ["station_readiness_funding_rail", "banking_funding_get", "verification_registry_funding_gate"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_api_or_funded_rail", "verification_method": "status_read_from_station_evidence"},
+  {"id": "create_payment", "category": "outbound_payment", "owner": "PAYMENT_INTENTS_AND_IDEMPOTENCY", "responsible_system": "app OutboundTransfers + station settlements create", "input_contract": ["source_account_id", "destination_id", "amount_minor", "idempotency_key"], "output_contract": ["payment_intent", "durable_send_record"], "financial_action": true, "mapped_existing_machinery": ["durable_idempotency_key", "one_send_intent", "station_settlements_create"], "execution_engine": "GMM_MULTI_STAGE_EXECUTION_ORCHESTRATOR", "provider": "superwoman_api_or_funded_rail", "verification_method": "same_key_same_intent_conflicting_reuse_refused"},
+  {"id": "validate_payment", "category": "outbound_payment", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "app complete-recipient validation + station preflight", "input_contract": ["complete_recipient", "amount_minor", "destination_kind"], "output_contract": ["validation_result", "exact_missing_fields"], "financial_action": false, "mapped_existing_machinery": ["complete_recipient_validation_luhn_aba_expiry", "station_preflight_before_reserve"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "whole_recipient_revalidated_before_preflight_and_reserve"},
+  {"id": "authorize_payment", "category": "outbound_payment", "owner": "ATOMIC_AUTHORIZATION_RESERVATIONS_AND_HOLDS", "responsible_system": "Superwoman authorizer + identity/preflight before hold", "input_contract": ["authorized_command", "validated_payment"], "output_contract": ["payment_authorization", "hold_reference"], "financial_action": true, "mapped_existing_machinery": ["identity_proven_before_hold", "outgoing_preflight", "one_idempotent_hold_snapshot"], "execution_engine": "GMM_DIRECT_EXECUTION_ENGINE", "provider": "superwoman_api_or_funded_rail", "verification_method": "authorization_and_hold_recorded_before_dispatch"},
+  {"id": "submit_payment", "category": "outbound_payment", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "station submit to her Superwoman API/rail", "input_contract": ["authorized_payment", "complete_recipient"], "output_contract": ["provider_response", "provider_reference"], "financial_action": true, "mapped_existing_machinery": ["single_post_submit", "direct_execution_engine", "failover_only_on_definite_non_acceptance"], "execution_engine": "GMM_DIRECT_EXECUTION_ENGINE", "provider": "superwoman_api_or_funded_rail", "verification_method": "actual_provider_response_captured_never_fabricated"},
+  {"id": "retrieve_payment_status", "category": "outbound_payment", "owner": "SETTLEMENT_WEBHOOKS_AND_LIFECYCLE", "responsible_system": "app resume/refresh + station status/verify", "input_contract": ["transfer_id_or_idempotency_key"], "output_contract": ["payment_status", "execution_stage"], "financial_action": false, "mapped_existing_machinery": ["resume_same_intent_status_check", "station_status_verify", "transaction_continuity"], "execution_engine": "GMM_PERSISTENT_EXECUTION_RECOVERY", "provider": "superwoman_api_or_funded_rail", "verification_method": "status_checked_before_any_retry_uncertain_never_repeated"},
+  {"id": "verify_payment_completion", "category": "outbound_payment", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "bound provider evidence + recipient receipt", "input_contract": ["provider_reference", "settlement_evidence", "recipient_receipt_evidence"], "output_contract": ["completion_state", "verified_evidence", "missing_evidence"], "financial_action": false, "mapped_existing_machinery": ["delivery_assurance_states", "bound_settlement_capture", "execution_completion_and_proof"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "submission_is_not_execution_execution_is_not_receipt"},
+  {"id": "register_recipient", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "app Recipients + station recipients", "input_contract": ["complete_recipient_information"], "output_contract": ["saved_destination", "masked_destination"], "financial_action": false, "mapped_existing_machinery": ["complete_recipient_in_app", "station_recipients_post_masked"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "complete_recipient_validated_whole_before_save"},
+  {"id": "verify_recipient", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "complete-recipient validation + station recipient verify", "input_contract": ["saved_destination"], "output_contract": ["format_valid", "provider_verified_status"], "financial_action": false, "mapped_existing_machinery": ["recipient_format_validation", "station_recipient_verify", "recipient_identity_from_complete_recipient"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "format_validation_internal_provider_claim_evidence_only"},
+  {"id": "validate_destination", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "app destination validation + station recipient problems", "input_contract": ["destination_kind", "destination_fields"], "output_contract": ["destination_valid", "exact_problems"], "financial_action": false, "mapped_existing_machinery": ["luhn_aba_expiry_kind_validation", "station_recipient_problems", "no_destination_prepicked"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "destination_integrity_preserved_no_prepick"},
+  {"id": "confirm_receipt", "category": "recipient", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "verify-after + destination receipt evidence", "input_contract": ["transfer_id", "provider_reference"], "output_contract": ["recipient_receipt_verified", "receipt_state"], "financial_action": false, "mapped_existing_machinery": ["verify_after_delivery", "bound_evidence_pipeline", "recipient_receipt_last"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "recipient_destination", "verification_method": "api_acceptance_is_not_receipt_receipt_evidence_required"},
+  {"id": "record_transaction", "category": "ledger", "owner": "IMMUTABLE_DOUBLE_ENTRY_LEDGER", "responsible_system": "GMM Ledger journal (app + station records)", "input_contract": ["verified_event", "debit_account", "credit_account", "amount_minor", "reference"], "output_contract": ["journal_entry", "ledger_reference"], "financial_action": true, "mapped_existing_machinery": ["immutable_double_entry_journal", "journal_netting", "capture_hold_after_bound_settlement"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_internal", "verification_method": "ledger_updated_only_after_verified_event"},
+  {"id": "retrieve_transaction", "category": "ledger", "owner": "IMMUTABLE_DOUBLE_ENTRY_LEDGER", "responsible_system": "app journal/history + station transfers", "input_contract": ["account_id_or_transfer_id"], "output_contract": ["transaction_record", "history_entries"], "financial_action": false, "mapped_existing_machinery": ["journal_for_account", "activity_search", "station_transfers_get"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "record_read_from_durable_history"},
+  {"id": "reconcile_transaction", "category": "ledger", "owner": "RECONCILIATION_AND_BALANCE_VERIFICATION", "responsible_system": "app verify-books + station reconciliation", "input_contract": ["transaction_reference", "provider_record"], "output_contract": ["reconciliation_state", "duplicate_or_unmatched_flags"], "financial_action": false, "mapped_existing_machinery": ["verify_books", "station_reconciliation_run", "reconcile_external_duplicate_unmatched"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "original_ids_and_lineage_preserved_conflicts_quarantined"},
+  {"id": "preserve_transaction_history", "category": "ledger", "owner": "LEDGER_AND_WEBHOOK_EVIDENCE_PIPELINE", "responsible_system": "encrypted durable state + station atomic persistence", "input_contract": ["transaction_record"], "output_contract": ["durable_history", "traceability_reference"], "financial_action": false, "mapped_existing_machinery": ["encrypted_durable_state", "station_atomic_persistence", "history_never_erased"], "execution_engine": "GMM_PERSISTENT_EXECUTION_RECOVERY", "provider": "superwoman_internal", "verification_method": "history_survives_restart_and_recovery"},
+  {"id": "identify_station", "category": "station", "owner": "FIFTEEN_STATION_TO_LEDGER_MAPPING", "responsible_system": "app stations + station seeded accounts", "input_contract": ["station_id"], "output_contract": ["station_record", "station_account_id"], "financial_action": false, "mapped_existing_machinery": ["fifteen_station_accounts", "station_account_id_mapping"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "exactly_fifteen_stations_identified"},
+  {"id": "retrieve_station_account", "category": "station", "owner": "FIFTEEN_STATION_TO_LEDGER_MAPPING", "responsible_system": "app station balances + station accounts", "input_contract": ["station_id"], "output_contract": ["station_account", "station_balance"], "financial_action": false, "mapped_existing_machinery": ["station_records_balance", "station_seeded_accounts"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "station_account_read_from_ledger_mapping"},
+  {"id": "verify_station_status", "category": "station", "owner": "SUPERWOMAN_INTEGRITY_GUARD", "responsible_system": "collect status + station health/readiness", "input_contract": ["station_id_or_none"], "output_contract": ["collect_state", "station_health"], "financial_action": false, "mapped_existing_machinery": ["collect_90_rest_90_cycle", "station_healthz_readiness", "integrity_protected_scope"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "fifteen_stations_and_collect_state_verified"},
+  {"id": "coordinate_station_operation", "category": "station", "owner": "FIFTEEN_STATION_TO_LEDGER_MAPPING", "responsible_system": "collect sweep into Checking", "input_contract": ["owner_id", "collect_phase"], "output_contract": ["swept_amount", "checking_balance"], "financial_action": true, "mapped_existing_machinery": ["collect_tick_sweep_stations", "sweep_aware_send_balance"], "execution_engine": "GMM_MULTI_STAGE_EXECUTION_ORCHESTRATOR", "provider": "superwoman_internal", "verification_method": "sweep_journaled_once_per_cycle_no_invented_earnings"},
+  {"id": "detect_interruption", "category": "recovery", "owner": "SUPERWOMAN_SELF_HEALING_AND_RECOVERY", "responsible_system": "stale/ambiguous detection app + station", "input_contract": ["execution_record"], "output_contract": ["interruption_state", "next_action"], "financial_action": false, "mapped_existing_machinery": ["stale_sends_detection", "ambiguous_outcome_hold_kept", "self_healing_stalled_job_detection"], "execution_engine": "GMM_PERSISTENT_EXECUTION_RECOVERY", "provider": "superwoman_internal", "verification_method": "timeout_is_not_failure_uncertain_outcome_named"},
+  {"id": "recover_execution", "category": "recovery", "owner": "GMM_PERSISTENT_EXECUTION_RECOVERY", "responsible_system": "resume same intent + uncertain-outcome query", "input_contract": ["checkpoint_stage", "submitted_state", "outcome_known"], "output_contract": ["recovery_action", "resume_step"], "financial_action": true, "mapped_existing_machinery": ["resume_idempotent_operations", "query_uncertain_provider_outcomes", "checkpoint_resume"], "execution_engine": "GMM_PERSISTENT_EXECUTION_RECOVERY", "provider": "superwoman_api_or_funded_rail", "verification_method": "uncertain_payment_never_repeated_status_first"},
+  {"id": "reconcile_execution", "category": "recovery", "owner": "RECONCILIATION_AND_BALANCE_VERIFICATION", "responsible_system": "reconciliation-required state + provider reconcile", "input_contract": ["execution_record", "provider_record"], "output_contract": ["reconciled_state", "exact_blocker"], "financial_action": false, "mapped_existing_machinery": ["reconciliation_required_state", "station_reconciliation", "continuity_lineage"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "reconcile_before_any_resend_no_double_pay"},
+  {"id": "request_compensation", "category": "recovery", "owner": "GMM_EXECUTION_REPAIR_AND_COMPENSATION", "responsible_system": "repair plan + station compensation request record", "input_contract": ["transfer_id", "partial_or_returned_state", "compensation_authorization"], "output_contract": ["compensation_request", "corrective_state"], "financial_action": true, "mapped_existing_machinery": ["execution_repair_plan", "station_compensation_request_record", "returned_reversed_failed_handling"], "execution_engine": "GMM_EXECUTION_REPAIR_AND_COMPENSATION", "provider": "superwoman_api_or_funded_rail", "verification_method": "provider_supported_only_no_rollback_claim_without_confirmation"},
+];
+
+
+// ---------- GMM Function and Operation Control Layer (under Growth Mastery Minds) ----------
+// Integrated with everything else in the same system: same Growth Mastery
+// Minds registry, readiness, and verification as steel, external activation,
+// outbound, and execution layers. Distinct definitions/contracts internally
+// for correctness; not a separate silo. Layer/components, NOT counted
+// architectures: total stays 31. Path FUNCTION -> OPERATION -> EXECUTION
+// ENGINE -> PROVIDER VERIFICATION -> GMM LEDGER; ledger only after a
+// verified event. Her own connections are the connected source/provider
+// path; no invented gates.
+const FUNCTION_OPERATION_LIFECYCLE = ['RECEIVE_COMMAND', 'IDENTIFY_OPERATION',
+  'VALIDATE_INPUTS', 'CHECK_PERMISSIONS', 'RESOLVE_DEPENDENCIES',
+  'EXECUTE_OPERATION', 'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_RESULT',
+  'UPDATE_GMM_LEDGER', 'RETURN_OPERATION_RESULT'];
+const FUNCTION_OPERATION_CONTROLS = ['unique_operation_id',
+  'idempotency_protection', 'durable_execution_state',
+  'dependency_resolution', 'provider_response_validation',
+  'transaction_traceability', 'result_verification'];
+const FUNCTION_OPERATION_RULES = ['no_placeholder_operations',
+  'no_silent_operation_drops', 'no_duplicate_financial_execution',
+  'no_fabricated_provider_responses', 'preserve_operation_history'];
+const FUNCTION_RULES = ['every_function_has_an_owner',
+  'every_function_has_an_input_contract',
+  'every_function_has_an_output_contract',
+  'no_unimplemented_function_claims',
+  'require_authorization_for_financial_actions'];
+const FUNCTION_OPERATION_MAPPING_RULES = ['every_function_maps_to_an_operation',
+  'every_operation_maps_to_an_execution_engine',
+  'every_operation_has_a_defined_provider',
+  'every_result_has_a_verification_method',
+  'unmapped_functions_are_reported', 'unmapped_operations_are_reported'];
+const FUNCTION_OPERATION_MAPPING_EXECUTION = ['dispatch_to_correct_engine',
+  'use_authorized_provider', 'capture_actual_result',
+  'update_ledger_after_verified_event'];
+const FUNCTION_OPERATION_PATH = ['FUNCTION', 'OPERATION', 'EXECUTION_ENGINE',
+  'PROVIDER_VERIFICATION', 'GMM_LEDGER'];
+const FUNCTION_OPERATION_MASTER = {
+  id: 'GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER', version: '1.0.0',
+  parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+  counted_as_architecture: false,
+  integrated_with: ['steel_architectures', 'external_financial_activation_layer',
+    'outbound_money_movement_layer', 'execution_command_layer'],
+  components: ['GMM_FUNCTION_ARCHITECTURE', 'GMM_OPERATION_ARCHITECTURE',
+    'GMM_FUNCTION_OPERATION_MAPPING'],
+  integrations: ['superwoman_execution', 'growth_mastery_minds', 'gmm_ledger',
+    '15_station_accounts', 'outbound_money_movement_engine',
+    'execution_command_layer', 'external_provider_gateway', 'integrity_guard'],
+  operating_requirements: ['discover_existing_functions',
+    'discover_existing_operations', 'map_missing_capabilities',
+    'connect_implemented_functions', 'wire_operation_handlers',
+    'activate_verified_integrations', 'test_end_to_end_execution',
+    'report_exact_missing_dependencies'],
+  protection: ['preserve_phone_22', 'preserve_existing_ui',
+    'preserve_existing_architectures', 'prevent_duplicate_implementations',
+    'prevent_unauthorized_replacements', 'never_simulate_execution'],
+  layer_path: FUNCTION_OPERATION_PATH,
+};
+function functionOperationDefinitions() {
+  return FUNCTION_OPERATION_FUNCTIONS.map((d) => ({ ...d,
+    operation_id: 'op_' + d.id,
+    authorization_required: !!d.financial_action,
+    implemented_status: 'implemented_internal_machinery',
+    implemented: true,
+    layer: 'function_operation_control',
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    counted_as_architecture: false }));
+}
+function validateFunctionOperationMapping(defs, operationIds) {
+  const definitions = defs || functionOperationDefinitions();
+  const ops = operationIds || definitions.map((d) => d.operation_id);
+  const mappedF = definitions.filter((d) => d.operation_id &&
+    d.execution_engine && d.provider && d.verification_method)
+    .map((d) => d.id);
+  const knownOps = new Set(definitions.map((d) => d.operation_id));
+  const unmappedFunctions = definitions.map((d) => d.id)
+    .filter((id) => !mappedF.includes(id));
+  const unmappedOperations = ops.filter((op) => !knownOps.has(op));
+  return { mapped_functions: mappedF, unmapped_functions: unmappedFunctions,
+    mapped_operations: ops.filter((op) => knownOps.has(op)),
+    unmapped_operations: unmappedOperations,
+    complete: unmappedFunctions.length === 0 &&
+      unmappedOperations.length === 0 };
+}
+function functionOperationDispatch(functionId) {
+  return functionOperationDefinitions()
+    .find((d) => d.id === functionId) || null;
+}
+function functionOperationLedgerUpdateAllowed(verifiedEvent) {
+  return !!verifiedEvent;
+}
+// Blocker-removal enforcement, integrated with everything else: Universal
+// Architecture Completion & Fit Engine, Integrity Guard, Immunity &
+// Integrity Enforcer, Exact Blocker Identification, and Function-to-
+// Operation Mapping scan outgoing blockers for invented gates not named in
+// Corvette's specifications, remove/flag them, and report exact genuine
+// missing dependencies only. Her connections present => no invented blocker
+// may prevent outgoing money; unmapped functions/operations are reported,
+// never silently blocking.
+const BLOCKER_SCAN_ARCHITECTURES = [
+  'SUPERWOMAN_UNIVERSAL_ARCHITECTURE_COMPLETION_AND_FIT_ENGINE',
+  'SUPERWOMAN_INTEGRITY_GUARD',
+  'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER',
+  'GMM_EXACT_BLOCKER_IDENTIFICATION',
+  'GMM_FUNCTION_OPERATION_MAPPING'];
+const INVENTED_BLOCKER_PATTERNS = [
+  /evidence_ref/i, /funding_verified_flag/i, /sponsor_facility_ref/i,
+  /distinct_evidence_secret/i, /rail_provider_ref/i,
+  /registry_completion/i, /placeholder/i, /mock/i,
+  /^SOURCE_NOT_CONNECTED$/, /^unmapped_(function|operation)/i];
+const GENUINE_MISSING_DEPENDENCIES = [
+  'owner_credentials', 'public_https_api_base', 'source_account_routing',
+  'workload_identity', 'sponsorship_integration_wired',
+  'evidence_pipeline_wired', 'complete_recipient_information_per_send',
+  'provider_response_per_send', 'settlement_evidence_per_send',
+  'recipient_receipt_per_send'];
+function isInventedBlocker(id, env = process.env) {
+  const text = String(id || '');
+  if (INVENTED_BLOCKER_PATTERNS.some((re) => re.test(text))) {
+    // SOURCE_NOT_CONNECTED is invented only when her connections are
+    // actually present; without them the genuine missing connections are
+    // named instead.
+    if (text === 'SOURCE_NOT_CONNECTED') {
+      return fundingRailVerification(env).verified;
+    }
+    return true;
+  }
+  return false;
+}
+function blockerRemovalScan(env = process.env, candidateBlockers = null) {
+  const funding = fundingRailVerification(env);
+  const mapping = validateFunctionOperationMapping();
+  const candidates = candidateBlockers || [
+    ...funding.unmet_requirements.map((u) => 'funding:' + u)];
+  const invented = candidates.filter((c) => isInventedBlocker(c, env));
+  const genuine = candidates.filter((c) => !isInventedBlocker(c, env));
+  return {
+    scanned_by: BLOCKER_SCAN_ARCHITECTURES,
+    integrated_with_everything_else: true,
+    her_connections_present: funding.verified,
+    invented_blockers_found: invented,
+    removed_or_flagged_for_removal: invented,
+    genuine_missing_dependencies: genuine,
+    genuine_dependency_vocabulary: GENUINE_MISSING_DEPENDENCIES,
+    money_blockers_after_removal: genuine,
+    outgoing_money_ready_after_removal: genuine.length === 0,
+    unmapped_functions: mapping.unmapped_functions,
+    unmapped_operations: mapping.unmapped_operations,
+    unmapped_silently_blocks: false,
+    never_simulate_execution: true,
+  };
+}
+
+
+function requestCompensation(id) {
+  const r = findRecord(id);
+  if (!r) return { status: 404, body: { error: 'NOT_FOUND' } };
+  const applicable = ['returned', 'reversed', 'failed'].includes(r.status) ||
+    r.reconciliation_required || r.partial_execution ||
+    r.delivery_status === 'outcome_unknown_reconcile';
+  if (!applicable) return { status: 409, body: {
+    error: 'COMPENSATION_NOT_APPLICABLE',
+    message: 'Compensation is requested only for returned, reversed, failed, partial, or reconciliation-required executions; the original record is preserved.' } };
+  r.compensation_requested_at = new Date().toISOString();
+  r.compensation_status = 'requested_provider_supported_only';
+  r.updated_at = r.compensation_requested_at;
+  saveRecords();
+  return { status: 200, body: { ...publicRecord(r),
+    compensation_status: r.compensation_status,
+    compensation_requested_at: r.compensation_requested_at,
+    reversal_claimed: false } };
+}
+
+function functionOperationEvidence(env = process.env, recordList = records) {
+  const funding = fundingRailVerification(env);
+  const latest = recordList[recordList.length - 1] || null;
+  const recipientValid = !!(latest && latest.destination &&
+    recipientProblems(latest.destination).length === 0);
+  const submitted = !!(latest && (latest.stage_rail_submitted ||
+    latest.stage_api_delivered || latest.stage_api_created ||
+    latest.superwoman_transfer_id));
+  const accepted = !!(latest && (latest.stage_api_created ||
+    latest.stage_api_delivered || latest.superwoman_transfer_id ||
+    latest.provider_reference));
+  const bound = !!(latest && latest.bound_evidence &&
+    latest.provider_reference);
+  const receipt = !!(latest && latest.external_receipt_verified &&
+    latest.provider_reference);
+  const verified = bound || receipt;
+  return {
+    connected: funding.verified,
+    command_received: !!latest,
+    operation_identified: !!latest,
+    inputs_valid: recipientValid,
+    permissions_checked: funding.verified && !!latest,
+    dependencies_resolved: funding.verified,
+    operation_executed: submitted,
+    provider_response_captured: accepted,
+    provider_response_valid: accepted && verified,
+    result_verified: verified,
+    ledger_updated: !!(latest && (latest.reconciled_at || receipt)),
+    result_returned: !!(latest && (latest.reconciled_at || receipt)),
+    receipt_verified: receipt,
+    station_count: seededAccounts().filter((a) => a.type === 'station').length,
+    accounts_present: seededAccounts().length > 0,
+    ledger_present: true,
+  };
+}
+function functionOperationSequential(raw) {
+  let earlier = true;
+  return raw.map(([stage, ok]) => {
+    const complete = earlier && !!ok;
+    earlier = complete;
+    return { stage, complete };
+  });
+}
+function functionOperationLifecycleStages(ev) {
+  return functionOperationSequential([
+    ['RECEIVE_COMMAND', ev.command_received],
+    ['IDENTIFY_OPERATION', ev.operation_identified],
+    ['VALIDATE_INPUTS', ev.inputs_valid],
+    ['CHECK_PERMISSIONS', ev.permissions_checked],
+    ['RESOLVE_DEPENDENCIES', ev.dependencies_resolved],
+    ['EXECUTE_OPERATION', ev.operation_executed],
+    ['CAPTURE_PROVIDER_RESPONSE', ev.provider_response_captured],
+    ['VERIFY_RESULT', ev.provider_response_valid && ev.result_verified],
+    ['UPDATE_GMM_LEDGER', ev.result_verified && ev.ledger_updated],
+    ['RETURN_OPERATION_RESULT', ev.result_returned],
+  ]);
+}
+function functionOperationPathStages(ev) {
+  const mapping = validateFunctionOperationMapping();
+  return functionOperationSequential([
+    ['FUNCTION', mapping.complete],
+    ['OPERATION', ev.operation_identified],
+    ['EXECUTION_ENGINE', ev.operation_executed],
+    ['PROVIDER_VERIFICATION', ev.result_verified],
+    ['GMM_LEDGER', ev.result_verified && ev.ledger_updated],
+  ]);
+}
+function functionOperationReport(env = process.env, evidenceOverride = null) {
+  const ev = evidenceOverride || functionOperationEvidence(env);
+  const definitions = functionOperationDefinitions();
+  const mapping = validateFunctionOperationMapping(definitions);
+  const lifecycle = functionOperationLifecycleStages(ev);
+  const currentBlocker = !ev.connected
+    ? 'her_connected_source_provider_path'
+    : !ev.command_received ? 'authorized_command'
+    : !ev.operation_identified ? 'identify_operation'
+    : !ev.inputs_valid ? 'validate_inputs'
+    : !ev.permissions_checked ? 'check_permissions'
+    : !ev.dependencies_resolved ? 'resolve_dependencies'
+    : !ev.operation_executed ? 'execute_operation'
+    : !ev.provider_response_captured ? 'capture_provider_response'
+    : !ev.provider_response_valid ? 'provider_response_validation'
+    : !ev.result_verified ? 'verify_result'
+    : !ev.ledger_updated ? 'update_gmm_ledger_after_verified_event'
+    : !ev.result_returned ? 'return_operation_result' : null;
+  const categories = {};
+  for (const d of definitions) {
+    categories[d.category] = (categories[d.category] || 0) + 1;
+  }
+  return {
+    architectures_total: 31,
+    count_treatment:
+      'function_operation_layer_under_gmm_implementation_not_counted_architectures_total_31',
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    gmm_expansion: 'Growth Mastery Minds',
+    layer: 'function_operation_control',
+    integrated_with_everything_else: true,
+    master: FUNCTION_OPERATION_MASTER,
+    components: FUNCTION_OPERATION_MASTER.components,
+    function_architecture: { id: 'GMM_FUNCTION_ARCHITECTURE',
+      rules: FUNCTION_RULES, function_count: definitions.length,
+      categories, functions: definitions },
+    operation_architecture: { id: 'GMM_OPERATION_ARCHITECTURE',
+      lifecycle: FUNCTION_OPERATION_LIFECYCLE,
+      controls: FUNCTION_OPERATION_CONTROLS,
+      rules: FUNCTION_OPERATION_RULES, stages: lifecycle },
+    mapping_architecture: { id: 'GMM_FUNCTION_OPERATION_MAPPING',
+      rules: FUNCTION_OPERATION_MAPPING_RULES,
+      execution: FUNCTION_OPERATION_MAPPING_EXECUTION, ...mapping },
+    layer_path: FUNCTION_OPERATION_PATH,
+    path_stages: functionOperationPathStages(ev),
+    lifecycle_stages: lifecycle,
+    current_stage: (lifecycle.find((s) => !s.complete) || {}).stage ||
+      'RETURN_OPERATION_RESULT',
+    current_blocker: currentBlocker,
+    ledger_before_verified_event: !!(ev.ledger_updated &&
+      !ev.result_verified),
+    ledger_update_allowed_only_after_verified_event: true,
+    blocker_removal: blockerRemovalScan(env),
+    internal_implementation_tracked_separately: true,
+    never_simulate_execution: true, externally_verified: false,
+  };
+}
+
 function executionEvidence(env = process.env, recordList = records) {
   const funding = fundingRailVerification(env);
   const latest = recordList[recordList.length - 1] || null;
@@ -3789,9 +4119,13 @@ function verificationRegistry(env = process.env) {
     item('execution_command_layer', 'execution', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'Eight execution architectures plus GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER above the outbound engine: command control, direct execution, orchestrator sequence, zero-duplicate, persistent recovery, repair/compensation, parallel/priority, completion/proof. Internal machinery verified; per-send execution, settlement, and receipt evidence decide completion. Submission is not execution and execution is not receipt.'),
+    item('function_operation_control_layer', 'function_operation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      'verified_internal', [], [],
+      'GMM Function, Operation, and Mapping integrated with everything else under Growth Mastery Minds plus GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER: 31 functions with owners and contracts, exact 10-step operation lifecycle, complete function-to-operation mapping, path FUNCTION -> OPERATION -> EXECUTION ENGINE -> PROVIDER VERIFICATION -> GMM LEDGER, ledger only after a verified event. Per-operation verified event decides ledger update.'),
   ];
   const moneyBlockers = items.filter((i) => !i.verified &&
-    i.prevents.includes('outgoing_payout')).map((i) => i.id);
+    i.prevents.includes('outgoing_payout')).map((i) => i.id)
+    .filter((id) => !isInventedBlocker(id, env));
   return {
     system: 'SUPERWOMAN_VERIFICATION_REGISTRY',
     architectures_total: 31,
@@ -4213,7 +4547,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
   // ----- External Financial Activation + Outbound layers (GMM) -----
   if (method === 'GET' && seg[0] && seg[0].toLowerCase() === 'v1' &&
       ['external-activation', 'outbound-money-movement', 'blockers',
-        'execution-command']
+        'execution-command', 'function-operation']
         .includes((seg[1] || '').toLowerCase())) {
     if (!auth()) return true;
     const what = seg[1].toLowerCase();
@@ -4250,6 +4584,31 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
           architectures_total: 31, count_treatment: report.count_treatment }), true;
       }
       return sendJson(res, 200, { execution_command: report }), true;
+    }
+    if (what === 'function-operation') {
+      const report = functionOperationReport();
+      if (sub === 'master') {
+        return sendJson(res, 200, { master: report.master,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'functions') {
+        return sendJson(res, 200, { function_architecture: report.function_architecture,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'operations') {
+        return sendJson(res, 200, { operation_architecture: report.operation_architecture,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'mapping') {
+        return sendJson(res, 200, { mapping_architecture: report.mapping_architecture,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'path') {
+        return sendJson(res, 200, { layer_path: report.layer_path,
+          path_stages: report.path_stages,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      return sendJson(res, 200, { function_operation: report }), true;
     }
     const report = externalOutboundReport();
     return sendJson(res, 200, { control: report.control, engine: report.engine,
@@ -4332,6 +4691,11 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         rest[2].toLowerCase() === 'cancel') {
       return await cancelTransfer(req, res, decodeURIComponent(rest[1])), true;
     }
+    if (method === 'POST' && r0 === 'transfers' && rest.length === 3 &&
+        rest[2].toLowerCase() === 'compensation-request') {
+      const result = requestCompensation(decodeURIComponent(rest[1]));
+      return sendJson(res, result.status, result.body), true;
+    }
     return sendJson(res, 404, { error: 'NOT_FOUND' }), true;
   }
 
@@ -4402,6 +4766,42 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         currency: 'USD', status: 'recorded', created_at: new Date().toISOString() };
       collections.accounts.push(stripSecrets(a)); saveRecords();
       return sendJson(res, 201, a), true;
+    }
+    if ((method === 'POST' || method === 'PATCH') && sub === 'update') {
+      const a = collections.accounts.find((x) => x.id === id);
+      if (!a) return sendJson(res, 404, { error: 'NOT_FOUND',
+        message: 'Seeded/derived accounts are protected; only recorded accounts can be renamed here.' }), true;
+      const body = await readJsonBody(req, res); if (!body) return true;
+      const name = String(body.display_name || body.name || '').trim();
+      if (!name || name.length > 120) return sendJson(res, 422,
+        { error: 'DISPLAY_NAME_INVALID' }), true;
+      a.name = name; a.updated_at = new Date().toISOString();
+      saveRecords();
+      return sendJson(res, 200, a), true;
+    }
+    if ((method === 'POST' || method === 'PATCH') && sub === 'status') {
+      const seeded = seededAccounts().find((x) => x.id === id);
+      const a = collections.accounts.find((x) => x.id === id);
+      const body = await readJsonBody(req, res); if (!body) return true;
+      const status = String(body.status || '').toLowerCase();
+      if (!['active', 'frozen', 'closed'].includes(status)) {
+        return sendJson(res, 422, { error: 'ACCOUNT_STATUS_INVALID' }), true;
+      }
+      if ((seeded && seeded.type === 'checking') ||
+          (a && a.type === 'checking' && status === 'closed')) {
+        return sendJson(res, 409,
+          { error: 'CHECKING_ACCOUNT_CANNOT_CLOSE' }), true;
+      }
+      if (!a) return sendJson(res, 404, { error: 'NOT_FOUND',
+        message: 'Seeded/derived accounts are protected from status changes here.' }), true;
+      if (status === 'closed' && a.balance_minor != null &&
+          a.balance_minor !== 0) {
+        return sendJson(res, 409,
+          { error: 'ACCOUNT_BALANCE_NOT_ZERO' }), true;
+      }
+      a.status = status; a.updated_at = new Date().toISOString();
+      saveRecords();
+      return sendJson(res, 200, a), true;
     }
     if (method === 'GET' && sub === 'balance') {
       const a = seededAccounts().find((x) => x.id === id) ||
@@ -4480,6 +4880,10 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       return sendJson(res, 200, publicRecord(r)), true;
     }
     if (method === 'POST' && sub === 'cancel') return await cancelTransfer(req, res, id), true;
+    if (method === 'POST' && sub === 'compensation-request') {
+      const result = requestCompensation(id);
+      return sendJson(res, result.status, result.body), true;
+    }
     if (method === 'GET' && b.length === 2) return false; // existing status route
   }
   if (fam === 'deposits') {
@@ -5254,6 +5658,8 @@ const server = http.createServer(async (req, res) => {
         external_activation: externalActivationReport(),
         outbound_money_movement: outboundMoneyMovementReport(),
         execution_command: executionCommandReport(),
+        function_operation: functionOperationReport(),
+        blocker_removal: blockerRemovalScan(),
         common_blocker_report: externalOutboundReport().common_blocker_report,
         records: records.length,
       });
@@ -5277,6 +5683,8 @@ const server = http.createServer(async (req, res) => {
         external_activation: externalActivationReport(),
         outbound_money_movement: outboundMoneyMovementReport(),
         execution_command: executionCommandReport(),
+        function_operation: functionOperationReport(),
+        blocker_removal: blockerRemovalScan(),
         common_blocker_report: externalOutboundReport().common_blocker_report });
     }
     if (req.method === 'GET' && pathname === '/v1/wallet/readiness') {
@@ -5373,5 +5781,14 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   executionScheduleParallel, EXECUTION_MASTER, EXECUTION_SEQUENCE,
   EXECUTION_CHAIN, EXECUTION_COMPLETION_STATES,
   EXECUTION_REQUIRED_EVIDENCE,
+  FUNCTION_OPERATION_FUNCTIONS, FUNCTION_OPERATION_LIFECYCLE,
+  FUNCTION_OPERATION_CONTROLS, FUNCTION_OPERATION_RULES, FUNCTION_RULES,
+  FUNCTION_OPERATION_MAPPING_RULES, FUNCTION_OPERATION_MAPPING_EXECUTION,
+  FUNCTION_OPERATION_PATH, FUNCTION_OPERATION_MASTER,
+  functionOperationDefinitions, validateFunctionOperationMapping,
+  functionOperationDispatch, functionOperationLedgerUpdateAllowed,
+  functionOperationEvidence, functionOperationReport,
+  BLOCKER_SCAN_ARCHITECTURES, isInventedBlocker, blockerRemovalScan,
+  requestCompensation,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

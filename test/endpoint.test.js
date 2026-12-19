@@ -1745,3 +1745,186 @@ test('execution her connections connected; readiness/registry include layer',
       { headers: auth })).json();
     assert.equal(verification.execution_command.architectures.length, 8);
   });
+
+test('function-operation endpoint auth, master, functions, mapping, path',
+  async () => {
+    let res = await fetch(base + '/v1/function-operation');
+    assert.equal(res.status, 401);
+    res = await fetch(base + '/v1/function-operation', { headers: auth });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    const fo = j.function_operation;
+    assert.equal(fo.architectures_total, 31);
+    assert.equal(fo.integrated_with_everything_else, true);
+    assert.equal(fo.master.id, 'GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER');
+    assert.equal(fo.master.counted_as_architecture, false);
+    assert.deepEqual(fo.components, ['GMM_FUNCTION_ARCHITECTURE',
+      'GMM_OPERATION_ARCHITECTURE', 'GMM_FUNCTION_OPERATION_MAPPING']);
+    assert.deepEqual(fo.layer_path, ['FUNCTION', 'OPERATION',
+      'EXECUTION_ENGINE', 'PROVIDER_VERIFICATION', 'GMM_LEDGER']);
+    const master = await (await fetch(
+      base + '/v1/function-operation/master', { headers: auth })).json();
+    assert.equal(master.master.version, '1.0.0');
+    const fns = await (await fetch(
+      base + '/v1/function-operation/functions', { headers: auth })).json();
+    assert.equal(fns.function_architecture.function_count, 31);
+    const mapping = await (await fetch(
+      base + '/v1/function-operation/mapping', { headers: auth })).json();
+    assert.equal(mapping.mapping_architecture.complete, true);
+    const pathRes = await (await fetch(
+      base + '/v1/function-operation/path', { headers: auth })).json();
+    assert.equal(pathRes.path_stages.length, 5);
+  });
+
+test('function registry completeness, contracts, owners, counts', () => {
+  const m = require('../server.js');
+  const defs = m.functionOperationDefinitions();
+  assert.equal(defs.length, 31);
+  const counts = {};
+  for (const d of defs) counts[d.category] = (counts[d.category] || 0) + 1;
+  assert.deepEqual(counts, { account: 5, funding: 4, outbound_payment: 6,
+    recipient: 4, ledger: 4, station: 4, recovery: 4 });
+  for (const d of defs) {
+    assert.ok(d.owner && d.responsible_system, d.id);
+    assert.ok(d.input_contract.length >= 1, d.id);
+    assert.ok(d.output_contract.length >= 1, d.id);
+    assert.equal(d.implemented, true, d.id);
+    assert.equal(d.counted_as_architecture, false, d.id);
+    assert.equal(d.authorization_required, !!d.financial_action, d.id);
+    assert.ok(d.mapped_existing_machinery.length >= 1, d.id);
+  }
+  assert.deepEqual(m.FUNCTION_RULES, ['every_function_has_an_owner',
+    'every_function_has_an_input_contract',
+    'every_function_has_an_output_contract',
+    'no_unimplemented_function_claims',
+    'require_authorization_for_financial_actions']);
+});
+
+test('operation lifecycle order, controls, rules; ledger after verified',
+  () => {
+    const m = require('../server.js');
+    assert.deepEqual(m.FUNCTION_OPERATION_LIFECYCLE, ['RECEIVE_COMMAND',
+      'IDENTIFY_OPERATION', 'VALIDATE_INPUTS', 'CHECK_PERMISSIONS',
+      'RESOLVE_DEPENDENCIES', 'EXECUTE_OPERATION',
+      'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_RESULT', 'UPDATE_GMM_LEDGER',
+      'RETURN_OPERATION_RESULT']);
+    assert.equal(m.FUNCTION_OPERATION_CONTROLS.length, 7);
+    assert.deepEqual(m.FUNCTION_OPERATION_RULES, ['no_placeholder_operations',
+      'no_silent_operation_drops', 'no_duplicate_financial_execution',
+      'no_fabricated_provider_responses', 'preserve_operation_history']);
+    assert.equal(m.functionOperationLedgerUpdateAllowed(false), false);
+    assert.equal(m.functionOperationLedgerUpdateAllowed(true), true);
+    const ev = { connected: true, command_received: true,
+      operation_identified: true, inputs_valid: true,
+      permissions_checked: true, dependencies_resolved: true,
+      operation_executed: true, provider_response_captured: true,
+      provider_response_valid: false, result_verified: false,
+      ledger_updated: true, result_returned: true,
+      receipt_verified: false, station_count: 15,
+      accounts_present: true, ledger_present: true };
+    const report = m.functionOperationReport({}, ev);
+    const ledgerStage = report.lifecycle_stages
+      .find((s) => s.stage === 'UPDATE_GMM_LEDGER');
+    assert.equal(ledgerStage.complete, false);
+    assert.equal(report.ledger_before_verified_event, true);
+  });
+
+test('mapping completeness, unmapped reported, dispatch correct engine',
+  () => {
+    const m = require('../server.js');
+    const mapping = m.validateFunctionOperationMapping();
+    assert.equal(mapping.complete, true);
+    assert.deepEqual(mapping.unmapped_functions, []);
+    assert.deepEqual(mapping.unmapped_operations, []);
+    const broken = m.functionOperationDefinitions()
+      .map((d) => d.id === 'create_payment' ? { ...d, provider: '' } : d);
+    const bad = m.validateFunctionOperationMapping(broken,
+      [...broken.map((d) => d.operation_id), 'op_unknown']);
+    assert.deepEqual(bad.unmapped_functions, ['create_payment']);
+    assert.deepEqual(bad.unmapped_operations, ['op_unknown']);
+    assert.equal(bad.complete, false);
+    const dispatched = m.functionOperationDispatch('submit_payment');
+    assert.equal(dispatched.operation_id, 'op_submit_payment');
+    assert.ok(dispatched.execution_engine && dispatched.provider &&
+      dispatched.verification_method);
+    assert.equal(m.functionOperationDispatch('nope'), null);
+  });
+
+test('blocker removal: her connections, money blockers empty, no invented',
+  async () => {
+    const m = require('../server.js');
+    const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
+      GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
+      GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
+    const scan = m.blockerRemovalScan(hers, ['SOURCE_NOT_CONNECTED',
+      'GMM_API_FUNDING_VERIFIED_evidence_ref', 'registry_completion',
+      'unmapped_function:create_payment']);
+    assert.equal(scan.her_connections_present, true);
+    assert.equal(scan.invented_blockers_found.length, 4);
+    assert.deepEqual(scan.genuine_missing_dependencies, []);
+    assert.deepEqual(scan.money_blockers_after_removal, []);
+    assert.equal(scan.outgoing_money_ready_after_removal, true);
+    assert.equal(scan.unmapped_silently_blocks, false);
+    assert.deepEqual(scan.unmapped_functions, []);
+    assert.deepEqual(scan.scanned_by, [
+      'SUPERWOMAN_UNIVERSAL_ARCHITECTURE_COMPLETION_AND_FIT_ENGINE',
+      'SUPERWOMAN_INTEGRITY_GUARD',
+      'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER',
+      'GMM_EXACT_BLOCKER_IDENTIFICATION',
+      'GMM_FUNCTION_OPERATION_MAPPING']);
+    const registry = m.verificationRegistry(hers);
+    assert.deepEqual(registry.money_blockers, []);
+    assert.equal(registry.outgoing_money_ready, true);
+    const fo = m.functionOperationReport(hers,
+      m.functionOperationEvidence(hers, []));
+    assert.equal(fo.current_blocker, 'authorized_command');
+    assert.deepEqual(fo.blocker_removal.money_blockers_after_removal, []);
+    const readiness = await (await fetch(base + '/v1/readiness',
+      { headers: auth })).json();
+    assert.equal(readiness.function_operation.function_architecture
+      .function_count, 31);
+    assert.ok(readiness.blocker_removal.scanned_by.length === 5);
+    const ids = readiness.verification_registry.items.map((i) => i.id);
+    assert.ok(ids.includes('function_operation_control_layer'));
+    const verification = await (await fetch(base + '/v1/verification',
+      { headers: auth })).json();
+    assert.equal(verification.function_operation.master.id,
+      'GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER');
+  });
+
+test('account update/status and compensation request machinery', async () => {
+  const created = await (await fetch(base + '/api/v1/accounts', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ type: 'savings', name: 'Old Name' }) })).json();
+  assert.ok(created.id);
+  let res = await fetch(base + '/api/v1/accounts/' + created.id + '/update', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ display_name: 'New Name' }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).name, 'New Name');
+  res = await fetch(base + '/api/v1/accounts/' + created.id + '/status', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ status: 'frozen' }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'frozen');
+  res = await fetch(base + '/api/v1/accounts/checking/status', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ status: 'closed' }) });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'CHECKING_ACCOUNT_CANNOT_CLOSE');
+  const m = require('../server.js');
+  const rec = m._records()[0];
+  assert.ok(rec);
+  res = await fetch(base + '/api/v1/outbound/transfers/' +
+    encodeURIComponent(rec.id) + '/compensation-request', {
+    method: 'POST', headers: auth, body: '{}' });
+  const body = await res.json();
+  if (res.status === 200) {
+    assert.equal(body.compensation_status,
+      'requested_provider_supported_only');
+    assert.equal(body.reversal_claimed, false);
+  } else {
+    assert.equal(res.status, 409);
+    assert.equal(body.error, 'COMPENSATION_NOT_APPLICABLE');
+  }
+});
