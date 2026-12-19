@@ -1,0 +1,34 @@
+name: Superwoman unpack
+
+on:
+  push:
+    paths:
+      - ".github/workflows/superwoman-unpack.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack
+        env:
+          ZIP: Superwoman_station_deploy_2026-12-17.zip
+          EXPECTED: "81ea5b92c87b2506e69026b32328d836c25ce0d85d86db033316f274704b5937"
+        run: |
+          set -eu
+          test "$(stat -c%s "$ZIP")" = "139990"
+          ACTUAL="$(sha256sum "$ZIP" | awk '{print $1}')"
+          echo "SHA256: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
+          unzip -o "$ZIP"
+          rm "$ZIP" .github/workflows/superwoman-unpack.yml
+      - name: Commit deployment
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy Superwoman station"
+          git push
