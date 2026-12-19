@@ -1285,6 +1285,7 @@ function creditCardReadiness(env = process.env) {
     sponsor_gates_met: gates.filter((g) => g.met).length,
     sponsor_gates_total: gates.length,
     credential_readiness: credentialReadiness,
+    real_card_issuance: realCardIssuanceReadiness(env),
     cvv_status: cvvStatus,
     cvv_ready: cvvReady,
     cvv_ready_issuer_held: cvvReady,
@@ -1302,6 +1303,163 @@ function creditCardReadiness(env = process.env) {
   };
 }
 
+
+
+// ---------- REAL CREDIT CARD ISSUANCE & CREDENTIAL PROVISIONING ----------
+// Corvette-supplied production integration architecture (saved exact in
+// architecture transcripts). Issuer supplies card number, expiration,
+// CVV/CVC, activation, and credit facility. GMM does not manufacture card
+// credentials: this adapter only calls a configured real issuer API and
+// sanitizes every answer to masked fields. PAN/CVV are stripped if an
+// issuer wrongly returns them; they are never stored, logged, or returned.
+// Credentials are shown only through the issuer secure credential session.
+function realCardIssuanceConfig(env = process.env) {
+  const apiBase = envText(env, 'GMM_CARD_ISSUER_API_BASE_URL');
+  return {
+    issuerId: envText(env, 'GMM_CARD_ISSUER_ID'),
+    programId: envText(env, 'GMM_CARD_ISSUER_PROGRAM_ID'),
+    programApproved: envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED'),
+    customerId: envText(env, 'GMM_CARD_CUSTOMER_ID') || 'corvette',
+    issuerCustomerId: envText(env, 'GMM_CARD_ISSUER_CUSTOMER_ID'),
+    apiBase: apiBase && isPublicHttpsUrl(apiBase) ? apiBase.replace(/\/+$/, '') : null,
+    // Server-side issuer credential (secret). Presence only is reported.
+    credentialConfigured: !!envText(env, 'GMM_CARD_ISSUER_API_CREDENTIAL'),
+  };
+}
+function realCardIssuanceBlocker(env = process.env) {
+  const c = realCardIssuanceConfig(env);
+  if (!c.issuerId || !c.programId) return 'ISSUER_PROGRAM_REQUIRED';
+  if (!c.programApproved) return 'CARD_PROGRAM_NOT_APPROVED';
+  if (!c.issuerCustomerId) return 'ISSUER_CUSTOMER_REQUIRED';
+  if (!c.apiBase || !c.credentialConfigured) return 'ISSUER_API_NOT_CONFIGURED';
+  return null;
+}
+function realCardIssuanceReadiness(env = process.env) {
+  const c = realCardIssuanceConfig(env);
+  const blocker = realCardIssuanceBlocker(env);
+  return {
+    architecture: 'SUPERWOMAN_REAL_CREDIT_CARD_ISSUANCE_AND_CREDENTIAL_PROVISIONING',
+    issuer_supplies: ['card_number', 'expiration_date', 'cvv_cvc', 'card_activation', 'credit_facility'],
+    gmm_manufactures_credentials: false,
+    configured: !blocker,
+    blocker,
+    exact_blocker: blocker,
+    next_required_gate: blocker === 'ISSUER_CUSTOMER_REQUIRED' ? 'issuer_customer'
+      : blocker ? 'issuer_program_approved' : null,
+    issuer_id_configured: !!c.issuerId,
+    program_id_configured: !!c.programId,
+    program_approved: c.programApproved,
+    issuer_customer_configured: !!c.issuerCustomerId,
+    issuer_api_configured: !!(c.apiBase && c.credentialConfigured),
+    credential_reveal: 'issuer_secure_credential_session_only',
+    cvv_on_station: false, cvv_stored: false, full_pan_on_station: false,
+    externally_verified: false,
+  };
+}
+function sanitizeIssuedCard(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  const id = String(o.issuerCardId || o.issuer_card_id || o.id || '').trim();
+  if (!id || id.length > 200 || /\s/.test(id)) throw new Error('ISSUER_CARD_ID_REQUIRED');
+  const statusRaw = String(o.status || 'PENDING').toUpperCase();
+  const status = ['PENDING', 'ACTIVE', 'DECLINED'].includes(statusRaw) ? statusRaw : 'PENDING';
+  const last4Raw = digits(o.last4);
+  const month = Number(o.expirationMonth ?? o.expiration_month);
+  const year = Number(o.expirationYear ?? o.expiration_year);
+  const limit = Number(o.creditLimit ?? o.credit_limit);
+  // Deliberately drop card_number/pan/cvv/cvc/security_code if present.
+  return {
+    issuerCardId: id, status,
+    last4: /^\d{4}$/.test(last4Raw) ? last4Raw : null,
+    expirationMonth: Number.isInteger(month) && month >= 1 && month <= 12 ? month : null,
+    expirationYear: Number.isInteger(year) && year >= 2020 && year <= 2100 ? year : null,
+    creditLimit: Number.isFinite(limit) && limit >= 0 ? limit : null,
+    currency: String(o.currency || 'USD').toUpperCase() === 'USD' ? 'USD' : 'USD',
+  };
+}
+function sanitizeSecureCredentialSession(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  const sessionId = String(o.sessionId || o.session_id || '').trim();
+  const presentationUrl = String(o.presentationUrl || o.presentation_url || '').trim();
+  const expiresAt = String(o.expiresAt || o.expires_at || '').trim();
+  if (!sessionId) throw new Error('SECURE_SESSION_ID_REQUIRED');
+  if (!isPublicHttpsUrl(presentationUrl)) throw new Error('SECURE_SESSION_URL_NOT_PUBLIC_HTTPS');
+  if (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= Date.now()) {
+    throw new Error('SECURE_SESSION_EXPIRED');
+  }
+  return { sessionId, presentationUrl, expiresAt };
+}
+// RealCardIssuer adapter: generic issuer REST contract, server-side only.
+function createRealCardIssuer(env = process.env, fetchImpl = fetchKeepAlive) {
+  const c = realCardIssuanceConfig(env);
+  async function call(method, pathSuffix, body, idempotencyKey) {
+    if (!c.apiBase || !c.credentialConfigured) throw new Error('ISSUER_API_NOT_CONFIGURED');
+    await assertPublicHttpsUrl(c.apiBase + pathSuffix);
+    const headers = { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + envText(env, 'GMM_CARD_ISSUER_API_CREDENTIAL') };
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    const res = await fetchImpl(c.apiBase + pathSuffix, { method, headers,
+      body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text || '{}'); } catch {}
+    if (res.status < 200 || res.status >= 300) {
+      const e = new Error('ISSUER_API_' + res.status); e.status = res.status; throw e;
+    }
+    return json || {};
+  }
+  return {
+    async verifyProgram(programId) {
+      const j = await call('GET', '/programs/' + encodeURIComponent(programId));
+      return j.approved === true || j.status === 'APPROVED' || j.verified === true;
+    },
+    async issueCard(request) {
+      return sanitizeIssuedCard(await call('POST', '/cards', {
+        cardholder: request.cardholder, program: request.program,
+        idempotencyKey: request.idempotencyKey }, request.idempotencyKey));
+    },
+    async activateCard(issuerCardId) {
+      return sanitizeIssuedCard(await call('POST',
+        '/cards/' + encodeURIComponent(issuerCardId) + '/activate', {}));
+    },
+    async retrieveCard(issuerCardId) {
+      return sanitizeIssuedCard(await call('GET',
+        '/cards/' + encodeURIComponent(issuerCardId)));
+    },
+    async createSecureCredentialSession(issuerCardId, customerAuthorization) {
+      return sanitizeSecureCredentialSession(await call('POST',
+        '/cards/' + encodeURIComponent(issuerCardId) + '/credential-sessions',
+        { customerAuthorization }));
+    },
+  };
+}
+// SuperwomanCardIssuance: exact supplied validation order.
+class SuperwomanCardIssuance {
+  constructor(issuer) { this.issuer = issuer; }
+  async issue(request) {
+    if (!request.cardholder || !request.cardholder.issuerCustomerId) {
+      throw new Error('ISSUER_CUSTOMER_REQUIRED');
+    }
+    if (!request.program || !request.program.approved) {
+      throw new Error('CARD_PROGRAM_NOT_APPROVED');
+    }
+    const approved = await this.issuer.verifyProgram(request.program.programId);
+    if (!approved) throw new Error('ISSUER_PROGRAM_UNVERIFIED');
+    return this.issuer.issueCard(request);
+  }
+  async activate(issuerCardId) { return this.issuer.activateCard(issuerCardId); }
+  async getCard(issuerCardId) { return this.issuer.retrieveCard(issuerCardId); }
+  async getCredentials(issuerCardId, customerAuthorization) {
+    if (!customerAuthorization) throw new Error('CARDHOLDER_AUTHORIZATION_REQUIRED');
+    return this.issuer.createSecureCredentialSession(issuerCardId, customerAuthorization);
+  }
+}
+function issuanceRequestFromEnv(env, idempotencyKey) {
+  const c = realCardIssuanceConfig(env);
+  return {
+    cardholder: { customerId: c.customerId, issuerCustomerId: c.issuerCustomerId },
+    program: { programId: c.programId, issuerId: c.issuerId, approved: c.programApproved },
+    idempotencyKey,
+  };
+}
 
 // ---------- wallet compatibility / card linking evidence ----------
 // Evidence registry only: issuer names, networks, non-secret references and
@@ -6361,6 +6519,58 @@ const server = http.createServer(async (req, res) => {
         sponsor_gates: readiness.sponsor_gates,
         credential_readiness: readiness.credential_readiness });
     }
+
+    if (req.method === 'GET' && pathname === '/v1/credit-card/issuance') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { real_card_issuance: realCardIssuanceReadiness(),
+        credit_card: creditCardReadiness() });
+    }
+    if (req.method === 'POST' && ['/v1/credit-card/issue',
+        '/v1/credit-card/activate', '/v1/credit-card/credential-session'].includes(pathname)) {
+      if (!authorize(req, res)) return;
+      let body;
+      try { body = JSON.parse(await readBody(req) || '{}'); }
+      catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+      const blocker = realCardIssuanceBlocker();
+      if (blocker) return sendJson(res, 409, { error: blocker,
+        real_card_issuance: realCardIssuanceReadiness(),
+        credit_card: creditCardReadiness() });
+      try {
+        const svc = new SuperwomanCardIssuance(createRealCardIssuer());
+        if (pathname.endsWith('/issue')) {
+          const key = String(body.idempotency_key || body.idempotencyKey || '').trim();
+          if (!key || key.length > 200) {
+            return sendJson(res, 422, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+          }
+          const card = await svc.issue(issuanceRequestFromEnv(process.env, key));
+          return sendJson(res, 200, { issued_card: card,
+            real_card_issuance: realCardIssuanceReadiness() });
+        }
+        const issuerCardId = String(body.issuer_card_id || body.issuerCardId ||
+          envText(process.env, 'GMM_CARD_ISSUER_CARD_ID') || '').trim();
+        if (!issuerCardId) return sendJson(res, 409, { error: 'ISSUER_CARD_ID_REQUIRED',
+          real_card_issuance: realCardIssuanceReadiness() });
+        if (pathname.endsWith('/activate')) {
+          const card = await svc.activate(issuerCardId);
+          return sendJson(res, 200, { issued_card: card });
+        }
+        const authorization = String(body.customer_authorization ||
+          body.customerAuthorization || '').trim();
+        if (!authorization) {
+          return sendJson(res, 422, { error: 'CARDHOLDER_AUTHORIZATION_REQUIRED' });
+        }
+        const session = await svc.getCredentials(issuerCardId, authorization);
+        return sendJson(res, 200, { secure_credential_session: session });
+      } catch (e) {
+        const code = String(e && e.message || 'ISSUER_API_ERROR');
+        const known = ['ISSUER_CUSTOMER_REQUIRED', 'CARD_PROGRAM_NOT_APPROVED',
+          'ISSUER_PROGRAM_UNVERIFIED', 'CARDHOLDER_AUTHORIZATION_REQUIRED',
+          'ISSUER_API_NOT_CONFIGURED', 'ISSUER_CARD_ID_REQUIRED'];
+        return sendJson(res, known.includes(code) ? 409 : 502,
+          { error: known.includes(code) ? code : 'ISSUER_API_ERROR',
+            real_card_issuance: realCardIssuanceReadiness() });
+      }
+    }
     if (req.method === 'POST' && pathname === '/v1/credit-card/credential-check') {
       if (!authorize(req, res)) return;
       // Evaluation only: reports CVV readiness (issuer-held) and names the
@@ -6413,7 +6623,9 @@ if (require.main === module) {
   });
 }
 module.exports = { server, _records: () => records, _collections: () => collections,
-  creditCardReadiness, walletReadiness, architectureRegistry, moneyStateFor, selectFastestRail,
+  creditCardReadiness, walletReadiness, realCardIssuanceConfig,
+  realCardIssuanceBlocker, realCardIssuanceReadiness, createRealCardIssuer,
+  SuperwomanCardIssuance, sanitizeIssuedCard, sanitizeSecureCredentialSession, architectureRegistry, moneyStateFor, selectFastestRail,
   configuredRails, outboundConfig, computeFeeMinor, retryTransient, isTransientError,
   moneySources, moneyInfrastructure, collectCycleStatus, seededAccounts,
   sanitizeCollectionRecord, sanitizeLast4, luhnValid, cardExpiryValid, boundProviderEvidence,

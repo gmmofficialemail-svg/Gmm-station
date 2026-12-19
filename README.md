@@ -434,3 +434,15 @@ sends. Station tests: 69/69 (`npm test`).
 - ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
 - No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
 - Whole-machine sweep: all 31 architectures + 30 layer components implemented, configured from her connections, connected/wired into credit/wallet/outgoing/ledger/stations/recovery paths, activated internally, feedback loops exercised. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.
+
+Real Credit Card Issuance & Credential Provisioning: authenticated
+GET /v1/credit-card/issuance, POST /v1/credit-card/issue,
+/activate, /credential-session. Issuer supplies PAN/expiry/CVV/activation/
+facility via configured issuer API (GMM_CARD_ISSUER_ID,
+GMM_CARD_ISSUER_PROGRAM_ID, GMM_CARD_ISSUER_PROGRAM_APPROVED,
+GMM_CARD_ISSUER_CUSTOMER_ID, GMM_CARD_ISSUER_API_BASE_URL,
+GMM_CARD_ISSUER_API_CREDENTIAL server-side only). GMM manufactures no
+credentials; PAN/CVV stripped, never stored/logged/returned plain; reveal
+only through issuer secure credential session. Exact blocker when absent:
+ISSUER_PROGRAM_REQUIRED, then CARD_PROGRAM_NOT_APPROVED, then
+ISSUER_CUSTOMER_REQUIRED, then ISSUER_API_NOT_CONFIGURED.

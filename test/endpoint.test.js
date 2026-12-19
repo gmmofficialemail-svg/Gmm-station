@@ -2189,3 +2189,62 @@ test('whole-machine architecture activation: 31 + layers exercised, credit next 
   assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
   assert.ok(r.layers.every((l) => l.implemented && l.activated_internal && l.exercised));
 });
+
+test('real card issuance: exact blocker, no manufactured credentials', async () => {
+  const unauth = await fetch(base + '/v1/credit-card/issuance');
+  assert.equal(unauth.status, 401);
+  const res = await fetch(base + '/v1/credit-card/issuance', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.real_card_issuance.gmm_manufactures_credentials, false);
+  assert.equal(j.real_card_issuance.blocker, 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(j.real_card_issuance.cvv_on_station, false);
+  assert.equal(j.credit_card.real_card_issuance.blocker, 'ISSUER_PROGRAM_REQUIRED');
+  const issue = await fetch(base + '/v1/credit-card/issue', { method: 'POST',
+    headers: auth, body: JSON.stringify({ idempotency_key: 'issue-1' }) });
+  assert.equal(issue.status, 409);
+  assert.equal((await issue.json()).error, 'ISSUER_PROGRAM_REQUIRED');
+});
+
+test('real card issuance: supplied validation order and sanitization', async () => {
+  const { SuperwomanCardIssuance, sanitizeIssuedCard,
+    sanitizeSecureCredentialSession, realCardIssuanceBlocker } = require('../server.js');
+  assert.equal(realCardIssuanceBlocker({}), 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(realCardIssuanceBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_CARD_ISSUER_PROGRAM_ID: 'p1' }), 'CARD_PROGRAM_NOT_APPROVED');
+  assert.equal(realCardIssuanceBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_CARD_ISSUER_PROGRAM_ID: 'p1', GMM_CARD_ISSUER_PROGRAM_APPROVED: 'true' }),
+    'ISSUER_CUSTOMER_REQUIRED');
+  const calls = [];
+  const issuer = {
+    verifyProgram: async (id) => { calls.push('verify:' + id); return true; },
+    issueCard: async (req) => { calls.push('issue:' + req.idempotencyKey);
+      return sanitizeIssuedCard({ issuerCardId: 'card-1', status: 'PENDING',
+        last4: '1234', expirationMonth: 12, expirationYear: 2030,
+        creditLimit: 150000, currency: 'USD',
+        card_number: '4111111111111111', cvv: '999' }); },
+    activateCard: async () => sanitizeIssuedCard({ issuerCardId: 'card-1', status: 'ACTIVE' }),
+    retrieveCard: async () => sanitizeIssuedCard({ issuerCardId: 'card-1', status: 'ACTIVE' }),
+    createSecureCredentialSession: async () => sanitizeSecureCredentialSession({
+      sessionId: 's1', presentationUrl: 'https://issuer.example.com/reveal',
+      expiresAt: new Date(Date.now() + 60000).toISOString(), cvv: '999' }),
+  };
+  const svc = new SuperwomanCardIssuance(issuer);
+  await assert.rejects(() => svc.issue({ cardholder: { customerId: 'c', issuerCustomerId: '' },
+    program: { programId: 'p1', issuerId: 'i1', approved: true }, idempotencyKey: 'k1' }),
+    /ISSUER_CUSTOMER_REQUIRED/);
+  await assert.rejects(() => svc.issue({ cardholder: { customerId: 'c', issuerCustomerId: 'ic1' },
+    program: { programId: 'p1', issuerId: 'i1', approved: false }, idempotencyKey: 'k1' }),
+    /CARD_PROGRAM_NOT_APPROVED/);
+  const card = await svc.issue({ cardholder: { customerId: 'c', issuerCustomerId: 'ic1' },
+    program: { programId: 'p1', issuerId: 'i1', approved: true }, idempotencyKey: 'k1' });
+  assert.deepEqual(calls, ['verify:p1', 'issue:k1']);
+  assert.equal(card.last4, '1234');
+  assert.ok(!JSON.stringify(card).includes('4111111111111111'));
+  assert.ok(!('cvv' in card));
+  await assert.rejects(() => svc.getCredentials('card-1', ''),
+    /CARDHOLDER_AUTHORIZATION_REQUIRED/);
+  const session = await svc.getCredentials('card-1', 'owner-authorized');
+  assert.equal(session.sessionId, 's1');
+  assert.ok(!('cvv' in session));
+});
