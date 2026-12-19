@@ -1,0 +1,36 @@
+name: Unpack Superwoman station
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/unpack-superwoman.yml"
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack exact zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="Superwoman_station_deploy_2026-12-17.zip"
+          test "$(stat -c%s "$zip")" = "149287"
+          echo "10a122ce85f6847a0590878e01b45de4cea0c937f2d7c67d598b779270575930  $zip" | sha256sum -c -
+          unzip -t "$zip"
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("Superwoman_station_deploy_2026-12-17.zip") as z:
+              for n in z.namelist():
+                  if n.startswith(("/", "../")) or "/../" in n:
+                      raise SystemExit(f"Unsafe path: {n}")
+                  print(n)
+          PY
+          unzip -o "$zip"
+          rm "$zip" ".github/workflows/unpack-superwoman.yml"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy Superwoman station exactly as provided"
+          git push
