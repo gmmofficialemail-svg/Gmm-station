@@ -1560,3 +1560,188 @@ test('readiness and verification registry include both layers', async () => {
   assert.equal(verification.outbound_money_movement.engine.id,
     'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE');
 });
+
+test('execution command layer: auth, eight architectures, master, chain', async () => {
+  assert.equal((await fetch(base + '/v1/execution-command')).status, 401);
+  const res = await fetch(base + '/v1/execution-command', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = (await res.json()).execution_command;
+  assert.equal(j.architectures_total, 31);
+  assert.match(j.count_treatment, /not_counted/);
+  assert.equal(j.parent_architecture, 'GMM_IMPLEMENTATION_ARCHITECTURE');
+  assert.equal(j.sits_above, 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE');
+  assert.equal(j.master.id, 'GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER');
+  assert.equal(j.master.version, '1.0.0');
+  assert.equal(j.master.mode, 'AUTHORIZED_REAL_WORLD_EXECUTION');
+  assert.equal(j.architectures.length, 8);
+  assert.ok(j.architectures.every((a) => a.counted_as_architecture === false &&
+    a.internal_implementation_status === 'implemented_internal_machinery' &&
+    a.capabilities.length && a.requirements.length && a.rules.length &&
+    a.mapped_existing_machinery.length));
+  assert.deepEqual(j.chain.map((s) => s.stage), [
+    'COMMAND_RECEIVED', 'EXECUTION_VALIDATED', 'EXECUTION_DISPATCHED',
+    'EXECUTION_MONITORED', 'MONEY_MOVEMENT_VERIFIED', 'RECEIPT_VERIFIED',
+    'LEDGER_RECONCILED']);
+  assert.deepEqual(j.sequence.map((s) => s.stage), [
+    'VALIDATE_COMMAND', 'VERIFY_SOURCE', 'VERIFY_RECIPIENT',
+    'AUTHORIZE_OPERATION', 'DISPATCH_PROVIDER_REQUEST',
+    'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_SETTLEMENT',
+    'VERIFY_RECIPIENT_RECEIPT', 'RECONCILE_GMM_LEDGER',
+    'COMPLETE_EXECUTION']);
+  assert.equal(j.submission_is_execution, false);
+  assert.equal(j.execution_is_receipt, false);
+  const master = await (await fetch(base + '/v1/execution-command/master',
+    { headers: auth })).json();
+  assert.equal(master.master.execution_architectures.length, 8);
+  assert.ok(Object.values(master.master.completion)
+    .every((v) => v === 'VERIFY'));
+  const chain = await (await fetch(base + '/v1/execution-command/chain',
+    { headers: auth })).json();
+  assert.equal(chain.chain.length, 7);
+  assert.equal(chain.sequence.length, 10);
+  assert.ok(chain.current_blocker);
+});
+
+test('execution units: acceptance, duplicate, conflicting reuse', () => {
+  const m = require('../server.js');
+  const ev = { command_id_present: true, command_authorized: true,
+    scope_valid: true, source_verified: true, recipient_verified: true,
+    funds_confirmed: true, provider_authenticated: true,
+    provider_identity_present: true, provider_submitted: false,
+    provider_accepted: false, provider_executed: false,
+    provider_reference_present: false, provider_status_present: false,
+    settlement_evidence: false, recipient_receipt_evidence: false,
+    ledger_reconciled: false, partial_detected: false,
+    compensation_authorized: false, provider_supports_compensation: false,
+    corrective_verified: false };
+  const command = { command_id: 'cmd-1', idempotency_key: 'key-1',
+    fingerprint: 'fp-1', account_id: 'checking', amount_minor: 150000,
+    priority: 5 };
+  const accepted = m.executionAcceptCommand(command, ev);
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.dispatch_engine, 'GMM_DIRECT_EXECUTION_ENGINE');
+  const refused = m.executionAcceptCommand(command,
+    { ...ev, recipient_verified: false });
+  assert.equal(refused.accepted, false);
+  assert.deepEqual(refused.blockers, ['verified_recipient']);
+  assert.equal(m.executionDuplicateDecision(command, { ...command }),
+    'SAME_EFFECT');
+  assert.equal(m.executionDuplicateDecision(command,
+    { ...command, fingerprint: 'fp-other', amount_minor: 1 }),
+    'CONFLICTING_REUSE_REJECTED');
+  assert.equal(m.executionDuplicateDecision(command,
+    { ...command, command_id: 'cmd-2', idempotency_key: 'key-2' }), 'NEW');
+  const report = m.executionCommandReport({}, ev);
+  assert.equal(report.current_blocker, 'dispatch_provider_request');
+  assert.equal(report.completion.state, 'AUTHORIZED');
+});
+
+test('execution units: orchestrator progress, recovery, repair, parallel', () => {
+  const m = require('../server.js');
+  const progress = m.executionOrchestratorProgress([
+    'VALIDATE_COMMAND', 'VERIFY_SOURCE', 'VERIFY_RECIPIENT',
+    'VERIFY_SETTLEMENT']);
+  assert.deepEqual(progress.completed_steps,
+    ['VALIDATE_COMMAND', 'VERIFY_SOURCE', 'VERIFY_RECIPIENT']);
+  assert.equal(progress.resume_step, 'AUTHORIZE_OPERATION');
+  assert.deepEqual(progress.out_of_order_steps, ['VERIFY_SETTLEMENT']);
+  assert.equal(m.executionOrchestratorProgress(m.EXECUTION_SEQUENCE).complete,
+    true);
+  assert.equal(m.executionRecover('DISPATCH_PROVIDER_REQUEST', true, false,
+    false), 'QUERY_PROVIDER_STATUS');
+  assert.equal(m.executionRecover('VERIFY_SOURCE', false, true, false),
+    'RESUME_IDEMPOTENT');
+  assert.equal(m.executionRecover('RECONCILE_GMM_LEDGER', true, true, false),
+    'RECONCILE');
+  assert.equal(m.executionRecover('COMPLETE_EXECUTION', true, true, true),
+    'NO_ACTION_COMPLETE');
+  const completed = m.EXECUTION_SEQUENCE.slice(0, 5);
+  const plan = m.executionRepairPlan(completed,
+    ['DISPATCH_PROVIDER_REQUEST'], true, true, false);
+  assert.equal(plan.partial, true);
+  assert.deepEqual(plan.uncompleted_steps, m.EXECUTION_SEQUENCE.slice(5));
+  assert.equal(plan.compensation_allowed, true);
+  assert.equal(plan.automatic_reversal_allowed, false);
+  assert.equal(plan.preserve_original, true);
+  assert.equal(m.executionRepairPlan(completed, [], true, false, false)
+    .compensation_allowed, false);
+  const scheduled = m.executionScheduleParallel([
+    { command_id: 'cmd-a', account_id: 'acct-1', amount_minor: 600,
+      priority: 1 },
+    { command_id: 'cmd-b', account_id: 'acct-1', amount_minor: 600,
+      priority: 10 },
+    { command_id: 'cmd-c', account_id: 'acct-2', amount_minor: 500,
+      priority: 5 },
+  ], { 'acct-1': 1000, 'acct-2': 500 }, 2);
+  assert.deepEqual(scheduled.ordered.map((t) => t.command_id),
+    ['cmd-b', 'cmd-c']);
+  assert.deepEqual(scheduled.parallel_first_wave.map((t) => t.command_id),
+    ['cmd-b', 'cmd-c']);
+  assert.deepEqual(scheduled.deferred.map((t) => t.command_id), ['cmd-a']);
+  assert.equal(scheduled.reserved_by_account['acct-1'], 600);
+});
+
+test('execution completion proof: submission not execution not receipt', () => {
+  const m = require('../server.js');
+  const baseEv = { command_id_present: true, command_authorized: true,
+    scope_valid: true, source_verified: true, recipient_verified: true,
+    funds_confirmed: true, provider_authenticated: true,
+    provider_identity_present: true, provider_submitted: true,
+    provider_accepted: false, provider_executed: false,
+    provider_reference_present: false, provider_status_present: false,
+    settlement_evidence: false, recipient_receipt_evidence: false,
+    ledger_reconciled: false, partial_detected: false,
+    compensation_authorized: false, provider_supports_compensation: false,
+    corrective_verified: false };
+  let report = m.executionCommandReport({}, baseEv);
+  assert.equal(report.completion.state, 'SUBMITTED');
+  assert.equal(report.completion.final_complete, false);
+  assert.equal(report.current_blocker, 'capture_provider_response');
+  report = m.executionCommandReport({}, { ...baseEv,
+    provider_accepted: true, provider_executed: true,
+    provider_reference_present: true, provider_status_present: true,
+    settlement_evidence: true });
+  assert.equal(report.completion.state, 'SETTLED');
+  assert.equal(report.completion.final_complete, false);
+  assert.equal(report.current_blocker, 'recipient_receipt_evidence');
+  report = m.executionCommandReport({}, { ...baseEv,
+    provider_accepted: true, provider_executed: true,
+    provider_reference_present: true, provider_status_present: true,
+    settlement_evidence: true, recipient_receipt_evidence: true,
+    ledger_reconciled: true });
+  assert.equal(report.completion.state, 'RECONCILED');
+  assert.equal(report.completion.final_complete, true);
+  assert.equal(report.current_blocker, null);
+  assert.ok(report.chain.every((s) => s.complete));
+  assert.ok(report.sequence.every((s) => s.complete));
+  assert.ok(report.architectures.every((a) => a.complete_for_this_send));
+});
+
+test('execution her connections connected; readiness/registry include layer',
+  async () => {
+    const m = require('../server.js');
+    const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
+      GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
+      GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
+    const ev = m.executionEvidence(hers, []);
+    assert.equal(ev.source_verified, true);
+    assert.equal(ev.funds_confirmed, true);
+    assert.equal(ev.provider_authenticated, true);
+    const report = m.executionCommandReport(hers, ev);
+    assert.notEqual(report.current_blocker, 'verified_source');
+    assert.equal(report.current_blocker, 'authorized_command');
+    const readiness = await (await fetch(base + '/v1/readiness',
+      { headers: auth })).json();
+    assert.equal(readiness.execution_command.architectures.length, 8);
+    assert.equal(readiness.execution_command.master.id,
+      'GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER');
+    const ids = readiness.verification_registry.items.map((i) => i.id);
+    assert.ok(ids.includes('execution_command_layer'));
+    const gate = readiness.verification_registry.items
+      .find((i) => i.id === 'execution_command_layer');
+    assert.equal(gate.status, 'verified_internal');
+    assert.deepEqual(gate.prevents, []);
+    const verification = await (await fetch(base + '/v1/verification',
+      { headers: auth })).json();
+    assert.equal(verification.execution_command.architectures.length, 8);
+  });

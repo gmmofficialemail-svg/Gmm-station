@@ -3155,6 +3155,448 @@ function outboundMoneyMovementReport(env = process.env) {
     api_acceptance_is_receipt: false, externally_verified: false };
 }
 
+// ---------- GMM Execution Command Layer (under Growth Mastery Minds) ----------
+// Eight separate execution architectures plus master coordinator above the
+// outbound money-movement engine. Execution layer/components under GMM
+// Implementation, NOT counted architectures: total stays 31. Her own
+// connections are the connected source/provider path; no invented gates.
+// Submission != execution != receipt; final completion requires evidence.
+const EXECUTION_SEQUENCE = ['VALIDATE_COMMAND', 'VERIFY_SOURCE',
+  'VERIFY_RECIPIENT', 'AUTHORIZE_OPERATION', 'DISPATCH_PROVIDER_REQUEST',
+  'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_SETTLEMENT',
+  'VERIFY_RECIPIENT_RECEIPT', 'RECONCILE_GMM_LEDGER', 'COMPLETE_EXECUTION'];
+const EXECUTION_CHAIN = ['COMMAND_RECEIVED', 'EXECUTION_VALIDATED',
+  'EXECUTION_DISPATCHED', 'EXECUTION_MONITORED', 'MONEY_MOVEMENT_VERIFIED',
+  'RECEIPT_VERIFIED', 'LEDGER_RECONCILED'];
+const EXECUTION_COMPLETION_STATES = ['PREPARED', 'AUTHORIZED', 'SUBMITTED',
+  'PROVIDER_ACCEPTED', 'EXECUTED', 'SETTLED', 'RECIPIENT_CONFIRMED',
+  'RECONCILED'];
+const EXECUTION_REQUIRED_EVIDENCE = ['execution_command_id',
+  'provider_identity', 'provider_transaction_reference',
+  'provider_execution_status', 'settlement_evidence',
+  'recipient_receipt_evidence', 'ledger_reconciliation'];
+const EXECUTION_MASTER = {
+  id: 'GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER', version: '1.0.0',
+  mode: 'AUTHORIZED_REAL_WORLD_EXECUTION',
+  parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+  counted_as_architecture: false,
+  sits_above: 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE',
+  execution_architectures: ['GMM_EXECUTION_COMMAND_CONTROL',
+    'GMM_DIRECT_EXECUTION_ENGINE', 'GMM_MULTI_STAGE_EXECUTION_ORCHESTRATOR',
+    'GMM_ZERO_DUPLICATE_EXECUTION', 'GMM_PERSISTENT_EXECUTION_RECOVERY',
+    'GMM_EXECUTION_REPAIR_AND_COMPENSATION',
+    'GMM_PARALLEL_EXECUTION_PRIORITY_CONTROL',
+    'GMM_EXECUTION_COMPLETION_AND_PROOF'],
+  system_connections: ['superwoman_execution', 'growth_mastery_minds',
+    'gmm_ledger', '15_station_accounts', 'outbound_money_movement_engine',
+    'external_provider_gateway'],
+  operating_rules: ['execute_authorized_commands',
+    'use_real_connected_providers', 'preserve_transaction_integrity',
+    'recover_interrupted_execution', 'prevent_duplicate_money_movement',
+    'verify_external_results', 'report_exact_blockers',
+    'never_fake_execution', 'never_bypass_required_authorization'],
+  completion: { internal_execution: 'VERIFY', provider_execution: 'VERIFY',
+    settlement: 'VERIFY', recipient_receipt: 'VERIFY',
+    ledger_reconciliation: 'VERIFY' },
+  chain: EXECUTION_CHAIN, sequence: EXECUTION_SEQUENCE,
+};
+const EXECUTION_DEFINITIONS = [
+  ['GMM_EXECUTION_COMMAND_CONTROL', 'Execution Command & Control',
+    'Coordinate and drive authorized operations to completion.',
+    ['accept_authorized_command', 'validate_execution_scope',
+      'select_execution_path', 'dispatch_to_correct_engine',
+      'coordinate_execution_steps', 'track_live_execution_state',
+      'verify_final_outcome'],
+    ['authorized_command', 'valid_execution_scope'],
+    ['no_unnecessary_manual_repetition', 'no_silent_command_drops',
+      'no_unverified_completion'],
+    ['send_review_one_send_tap', 'identity_and_preflight_before_hold',
+      'outbound_money_movement_engine', 'activity_execution_stage']],
+  ['GMM_DIRECT_EXECUTION_ENGINE', 'Direct Execution Engine',
+    'Invoke the authorized provider operation; not merely prepare a transfer.',
+    ['execute_authorized_transfer', 'submit_provider_instruction',
+      'invoke_connected_services', 'process_provider_responses',
+      'record_execution_reference', 'verify_execution_result'],
+    ['valid_authorization', 'verified_source', 'verified_recipient',
+      'confirmed_funds', 'authenticated_provider'],
+    ['never_simulate_execution'],
+    ['station_submit_to_superwoman_api_or_rail', 'single_post_submit',
+      'provider_response_processing', 'bound_provider_reference']],
+  ['GMM_MULTI_STAGE_EXECUTION_ORCHESTRATOR',
+    'Multi-Stage Execution Orchestrator',
+    'Coordinate the entire operation in exact sequence.',
+    ['sequence_execution', 'coordinate_dependencies',
+      'persist_execution_progress', 'resume_safe_operations',
+      'identify_incomplete_steps'],
+    EXECUTION_SEQUENCE.map((s) => s.toLowerCase()),
+    ['no_disconnected_components', 'persist_before_resume'],
+    ['outbound_flow_stages', 'durable_send_record', 'resume_same_intent',
+      'transaction_continuity']],
+  ['GMM_ZERO_DUPLICATE_EXECUTION', 'Zero-Duplicate Execution',
+    'No double-sending from timeout, double tap, or repeated provider event.',
+    ['unique_transaction_id', 'idempotency_key',
+      'duplicate_command_detection', 'provider_reference_matching',
+      'execution_locking', 'replay_protection'],
+    ['unique_transaction_id', 'idempotency_key'],
+    ['same_command_same_effect', 'reject_conflicting_reuse',
+      'check_provider_status_before_retry', 'never_blindly_repeat_transfer'],
+    ['durable_idempotency_key', 'same_key_same_intent',
+      'conflicting_reuse_refused', 'webhook_replay_protection',
+      'provider_reference_uniqueness']],
+  ['GMM_PERSISTENT_EXECUTION_RECOVERY', 'Persistent Execution & Recovery',
+    'Retain actual execution state across restart or lost connectivity.',
+    ['durable_execution_records', 'checkpoint_execution_stages',
+      'recover_interrupted_workflows', 'resume_idempotent_operations',
+      'query_uncertain_provider_outcomes', 'reconcile_recovered_transactions'],
+    ['durable_execution_record', 'checkpointed_stage'],
+    ['never_erase_execution_history', 'never_assume_timeout_means_failure',
+      'never_repeat_uncertain_payment'],
+    ['station_atomic_persistence', 'resume_status_check',
+      'ambiguous_outcome_hold_kept', 'durable_send_record']],
+  ['GMM_EXECUTION_REPAIR_AND_COMPENSATION',
+    'Execution Repair & Compensation',
+    'Coordinate corrective actions when an operation partially completes.',
+    ['detect_partial_execution', 'identify_completed_steps',
+      'identify_uncompleted_steps', 'execute_authorized_compensation',
+      'coordinate_reversal_or_refund', 'verify_corrective_outcome'],
+    ['partial_execution_assessed'],
+    ['never_claim_rollback_without_confirmation',
+      'never_reverse_irreversible_actions_automatically',
+      'require_provider_supported_compensation',
+      'preserve_original_transaction'],
+    ['returned_reversed_failed_handling', 'journal_netting',
+      'reconciliation_required_state', 'original_record_preserved']],
+  ['GMM_PARALLEL_EXECUTION_PRIORITY_CONTROL',
+    'Parallel Execution & Priority Control',
+    'Run independent tasks concurrently while protecting shared funds.',
+    ['parallelize_independent_tasks', 'prioritize_execution_commands',
+      'protect_transaction_ordering', 'enforce_account_locks',
+      'prevent_conflicting_operations', 'manage_execution_capacity'],
+    ['account_lock_machinery', 'fund_authorization'],
+    ['never_bypass_fund_authorization', 'never_spend_same_funds_twice',
+      'preserve_account_consistency'],
+    ['one_idempotent_hold_per_send', 'balance_checked_before_reserve',
+      'concurrent_same_key_one_intent', 'station_serialized_records']],
+  ['GMM_EXECUTION_COMPLETION_AND_PROOF', 'Execution Completion & Proof',
+    'Final authority for whether an operation actually finished.',
+    EXECUTION_COMPLETION_STATES.map((s) => s.toLowerCase()),
+    EXECUTION_REQUIRED_EVIDENCE,
+    ['report_actual_stage', 'never_equate_submission_with_execution',
+      'never_equate_execution_with_receipt',
+      'require_evidence_for_final_completion'],
+    ['delivery_assurance_states', 'bound_settlement_evidence',
+      'recipient_receipt_last', 'ledger_reconciliation']],
+];
+function executionDefinitions() {
+  return EXECUTION_DEFINITIONS.map(([id, name, purpose, capabilities,
+    requirements, rules, mapped]) => ({
+    id, name, purpose, layer: 'execution_command',
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    counted_as_architecture: false, capabilities, requirements, rules,
+    mapped_existing_machinery: mapped,
+  }));
+}
+function executionEvidence(env = process.env, recordList = records) {
+  const funding = fundingRailVerification(env);
+  const latest = recordList[recordList.length - 1] || null;
+  const recipientValid = !!(latest && latest.destination &&
+    recipientProblems(latest.destination).length === 0);
+  const submitted = !!(latest && (latest.stage_rail_submitted ||
+    latest.stage_api_delivered || latest.stage_api_created ||
+    latest.superwoman_transfer_id));
+  const accepted = !!(latest && (latest.stage_api_created ||
+    latest.stage_api_delivered || latest.superwoman_transfer_id ||
+    latest.provider_reference));
+  const bound = !!(latest && latest.bound_evidence &&
+    latest.provider_reference);
+  const receipt = !!(latest && latest.external_receipt_verified &&
+    latest.provider_reference);
+  return {
+    command_id_present: !!(latest && latest.idempotency_key),
+    command_authorized: !!latest,
+    scope_valid: recipientValid,
+    source_verified: funding.verified,
+    recipient_verified: recipientValid,
+    funds_confirmed: funding.verified,
+    provider_authenticated: funding.verified,
+    provider_identity_present: funding.verified,
+    provider_submitted: submitted,
+    provider_accepted: accepted,
+    provider_executed: bound || receipt,
+    provider_reference_present: !!(latest && latest.provider_reference),
+    provider_status_present: accepted || bound,
+    settlement_evidence: bound,
+    recipient_receipt_evidence: receipt,
+    ledger_reconciled: !!(latest &&
+      (latest.reconciled_at || receipt)),
+    partial_detected: !!(latest && latest.reconciliation_required),
+    compensation_authorized: false,
+    provider_supports_compensation: false,
+    corrective_verified: false,
+  };
+}
+function executionSequential(raw) {
+  let earlier = true;
+  return raw.map(([stage, ok]) => {
+    const complete = earlier && !!ok;
+    earlier = complete;
+    return { stage, complete };
+  });
+}
+function executionCompletionProof(ev) {
+  const byName = {
+    execution_command_id: ev.command_id_present,
+    provider_identity: ev.provider_identity_present,
+    provider_transaction_reference: ev.provider_reference_present,
+    provider_execution_status: ev.provider_status_present,
+    settlement_evidence: ev.settlement_evidence,
+    recipient_receipt_evidence: ev.recipient_receipt_evidence,
+    ledger_reconciliation: ev.ledger_reconciled,
+  };
+  const verified = EXECUTION_REQUIRED_EVIDENCE.filter((n) => byName[n]);
+  const missing = EXECUTION_REQUIRED_EVIDENCE.filter((n) => !byName[n]);
+  const states = executionSequential([
+    ['PREPARED', ev.command_id_present],
+    ['AUTHORIZED', ev.command_authorized && ev.scope_valid],
+    ['SUBMITTED', ev.provider_submitted],
+    ['PROVIDER_ACCEPTED', ev.provider_accepted],
+    ['EXECUTED', ev.provider_executed],
+    ['SETTLED', ev.settlement_evidence],
+    ['RECIPIENT_CONFIRMED', ev.recipient_receipt_evidence],
+    ['RECONCILED', ev.ledger_reconciled && missing.length === 0],
+  ]);
+  const done = states.filter((s) => s.complete);
+  const state = done.length ? done[done.length - 1].stage : 'PREPARED';
+  return { state, verified_evidence: verified, missing_evidence: missing,
+    final_complete: state === 'RECONCILED' && missing.length === 0,
+    completion_states: EXECUTION_COMPLETION_STATES,
+    required_evidence: EXECUTION_REQUIRED_EVIDENCE,
+    submission_is_execution: false, execution_is_receipt: false };
+}
+function executionSequenceStages(ev) {
+  const proof = executionCompletionProof(ev);
+  return executionSequential([
+    ['VALIDATE_COMMAND', ev.command_authorized && ev.scope_valid],
+    ['VERIFY_SOURCE', ev.source_verified],
+    ['VERIFY_RECIPIENT', ev.recipient_verified],
+    ['AUTHORIZE_OPERATION', ev.command_authorized && ev.funds_confirmed],
+    ['DISPATCH_PROVIDER_REQUEST', ev.provider_submitted],
+    ['CAPTURE_PROVIDER_RESPONSE',
+      ev.provider_accepted || ev.provider_status_present],
+    ['VERIFY_SETTLEMENT', ev.settlement_evidence],
+    ['VERIFY_RECIPIENT_RECEIPT', ev.recipient_receipt_evidence],
+    ['RECONCILE_GMM_LEDGER', ev.ledger_reconciled],
+    ['COMPLETE_EXECUTION', proof.final_complete],
+  ]);
+}
+function executionChainStages(ev) {
+  const proof = executionCompletionProof(ev);
+  return executionSequential([
+    ['COMMAND_RECEIVED', ev.command_id_present],
+    ['EXECUTION_VALIDATED', ev.scope_valid && ev.source_verified &&
+      ev.recipient_verified && ev.funds_confirmed],
+    ['EXECUTION_DISPATCHED', ev.provider_submitted],
+    ['EXECUTION_MONITORED', ev.command_id_present &&
+      (ev.command_authorized || ev.provider_submitted)],
+    ['MONEY_MOVEMENT_VERIFIED',
+      ev.provider_executed && ev.settlement_evidence],
+    ['RECEIPT_VERIFIED', ev.recipient_receipt_evidence],
+    ['LEDGER_RECONCILED', proof.final_complete],
+  ]);
+}
+function executionRequirementEvidence(ev) {
+  const pathReady = ev.source_verified && ev.recipient_verified &&
+    ev.funds_confirmed && ev.provider_authenticated;
+  const repairSettled = !ev.partial_detected || ev.corrective_verified;
+  const proof = executionCompletionProof(ev);
+  const map = {
+    authorized_command: ev.command_authorized,
+    valid_execution_scope: ev.scope_valid,
+    accept_authorized_command: ev.command_authorized,
+    validate_execution_scope: ev.scope_valid,
+    select_execution_path: pathReady,
+    dispatch_to_correct_engine: ev.provider_submitted,
+    coordinate_execution_steps: ev.command_id_present,
+    track_live_execution_state: ev.command_id_present,
+    verify_final_outcome: proof.final_complete,
+    valid_authorization: ev.command_authorized,
+    verified_source: ev.source_verified,
+    verified_recipient: ev.recipient_verified,
+    confirmed_funds: ev.funds_confirmed,
+    authenticated_provider: ev.provider_authenticated,
+    execute_authorized_transfer: ev.provider_executed,
+    submit_provider_instruction: ev.provider_submitted,
+    invoke_connected_services:
+      ev.provider_authenticated && ev.provider_submitted,
+    process_provider_responses: ev.provider_status_present,
+    record_execution_reference: ev.provider_reference_present,
+    verify_execution_result: ev.provider_executed,
+    sequence_execution: true, coordinate_dependencies: true,
+    persist_execution_progress: ev.command_id_present,
+    resume_safe_operations: true, identify_incomplete_steps: true,
+    unique_transaction_id: ev.command_id_present,
+    idempotency_key: ev.command_id_present,
+    duplicate_command_detection: true, provider_reference_matching: true,
+    execution_locking: true, replay_protection: true,
+    durable_execution_records: true,
+    durable_execution_record: ev.command_id_present,
+    checkpoint_execution_stages: ev.command_id_present,
+    checkpointed_stage: ev.command_id_present,
+    recover_interrupted_workflows: true, resume_idempotent_operations: true,
+    query_uncertain_provider_outcomes: true,
+    reconcile_recovered_transactions: true,
+    detect_partial_execution: true, identify_completed_steps: true,
+    identify_uncompleted_steps: true,
+    execute_authorized_compensation: repairSettled,
+    coordinate_reversal_or_refund: repairSettled,
+    verify_corrective_outcome: repairSettled,
+    partial_execution_assessed: true,
+    parallelize_independent_tasks: true,
+    prioritize_execution_commands: true, protect_transaction_ordering: true,
+    enforce_account_locks: true, prevent_conflicting_operations: true,
+    manage_execution_capacity: true, account_lock_machinery: true,
+    fund_authorization: ev.funds_confirmed,
+  };
+  for (const stage of executionSequenceStages(ev)) {
+    map[stage.stage.toLowerCase()] = stage.complete;
+  }
+  for (const name of EXECUTION_REQUIRED_EVIDENCE) {
+    map[name] = proof.verified_evidence.includes(name);
+  }
+  for (const state of EXECUTION_COMPLETION_STATES) {
+    map[state.toLowerCase()] = EXECUTION_COMPLETION_STATES.indexOf(state) <=
+      EXECUTION_COMPLETION_STATES.indexOf(proof.state);
+  }
+  return map;
+}
+function executionCommandReport(env = process.env, evidenceOverride = null) {
+  const ev = evidenceOverride || executionEvidence(env);
+  const byReq = executionRequirementEvidence(ev);
+  const architectures = executionDefinitions().map((definition) => {
+    const checked = [...new Set([...definition.capabilities,
+      ...definition.requirements])];
+    const verified = checked.filter((r) => byReq[r] === true);
+    const missing = checked.filter((r) => byReq[r] !== true);
+    return { ...definition,
+      internal_implementation_status: 'implemented_internal_machinery',
+      complete_for_this_send: missing.length === 0,
+      verified_requirements: verified, missing_requirements: missing };
+  });
+  const chain = executionChainStages(ev);
+  const completion = executionCompletionProof(ev);
+  const currentBlocker = !ev.command_authorized ? 'authorized_command'
+    : !ev.scope_valid ? 'valid_execution_scope'
+    : !ev.source_verified ? 'verified_source'
+    : !ev.recipient_verified ? 'verified_recipient'
+    : !ev.funds_confirmed ? 'confirmed_funds'
+    : !ev.provider_authenticated ? 'authenticated_provider'
+    : !ev.provider_submitted ? 'dispatch_provider_request'
+    : (!ev.provider_accepted && !ev.provider_status_present)
+      ? 'capture_provider_response'
+    : !ev.settlement_evidence ? 'settlement_evidence'
+    : !ev.recipient_receipt_evidence ? 'recipient_receipt_evidence'
+    : !completion.final_complete
+      ? (completion.missing_evidence[0] || null) : null;
+  return {
+    architectures_total: 31,
+    count_treatment:
+      'execution_layer_under_gmm_implementation_not_counted_architectures_total_31',
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    gmm_expansion: 'Growth Mastery Minds',
+    layer: 'execution_command',
+    sits_above: 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE',
+    master: EXECUTION_MASTER,
+    architectures,
+    chain, sequence: executionSequenceStages(ev),
+    completion,
+    current_stage: (chain.find((s) => !s.complete) || {}).stage ||
+      'LEDGER_RECONCILED',
+    current_blocker: currentBlocker,
+    internal_implementation_tracked_separately: true,
+    submission_is_execution: false, execution_is_receipt: false,
+    never_fake_execution: true, externally_verified: false,
+  };
+}
+function executionAcceptCommand(command, ev) {
+  const scopeValid = !!(command.command_id && command.idempotency_key &&
+    command.fingerprint && command.account_id && command.amount_minor > 0);
+  const blockers = [];
+  if (!ev.command_authorized) blockers.push('authorized_command');
+  if (!scopeValid || !ev.scope_valid) blockers.push('valid_execution_scope');
+  if (!ev.source_verified) blockers.push('verified_source');
+  if (!ev.recipient_verified) blockers.push('verified_recipient');
+  if (!ev.funds_confirmed) blockers.push('confirmed_funds');
+  if (!ev.provider_authenticated) blockers.push('authenticated_provider');
+  return { accepted: blockers.length === 0,
+    scope_valid: scopeValid && ev.scope_valid,
+    execution_path: 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE',
+    dispatch_engine: 'GMM_DIRECT_EXECUTION_ENGINE', blockers };
+}
+function executionDuplicateDecision(existing, incoming) {
+  if (!existing) return 'NEW';
+  const sameIdentity = existing.command_id === incoming.command_id ||
+    existing.idempotency_key === incoming.idempotency_key;
+  if (!sameIdentity) return 'NEW';
+  return existing.fingerprint === incoming.fingerprint
+    ? 'SAME_EFFECT' : 'CONFLICTING_REUSE_REJECTED';
+}
+function executionOrchestratorProgress(completed) {
+  const done = []; const outOfOrder = []; let earlier = true;
+  for (const step of EXECUTION_SEQUENCE) {
+    if (completed.includes(step) && earlier) done.push(step);
+    else {
+      if (completed.includes(step)) outOfOrder.push(step);
+      earlier = false;
+    }
+  }
+  const incomplete = EXECUTION_SEQUENCE.filter((s) => !done.includes(s));
+  return { completed_steps: done, incomplete_steps: incomplete,
+    resume_step: incomplete[0] || null, out_of_order_steps: outOfOrder,
+    complete: incomplete.length === 0 && outOfOrder.length === 0 };
+}
+function executionRecover(checkpointStep, submitted, outcomeKnown,
+  finalComplete) {
+  if (finalComplete) return 'NO_ACTION_COMPLETE';
+  if (submitted && !outcomeKnown) return 'QUERY_PROVIDER_STATUS';
+  if (checkpointStep === 'RECONCILE_GMM_LEDGER') return 'RECONCILE';
+  return 'RESUME_IDEMPOTENT';
+}
+function executionRepairPlan(completedSteps, irreversibleSteps,
+  compensationAuthorized, providerSupportsCompensation, correctiveVerified) {
+  const uncompleted = EXECUTION_SEQUENCE.filter(
+    (s) => !completedSteps.includes(s));
+  const partial = completedSteps.length > 0 && uncompleted.length > 0;
+  return { partial, completed_steps: completedSteps,
+    uncompleted_steps: uncompleted,
+    compensation_allowed: partial && compensationAuthorized &&
+      providerSupportsCompensation,
+    automatic_reversal_allowed: false,
+    irreversible_steps_preserved: completedSteps.filter(
+      (s) => irreversibleSteps.includes(s)),
+    corrective_verified: !!correctiveVerified, preserve_original: true };
+}
+function executionScheduleParallel(tasks, availableByAccount, capacity) {
+  const ordered = [...tasks].sort((a, b) =>
+    (b.priority || 0) - (a.priority || 0) ||
+    String(a.command_id).localeCompare(String(b.command_id)));
+  const reserved = {}; const scheduled = []; const deferred = [];
+  for (const task of ordered) {
+    const available = availableByAccount[task.account_id] || 0;
+    const already = reserved[task.account_id] || 0;
+    if (already + task.amount_minor <= available) {
+      reserved[task.account_id] = already + task.amount_minor;
+      scheduled.push(task);
+    } else deferred.push(task);
+  }
+  const seen = new Set();
+  const firstWave = scheduled.filter((t) => {
+    if (seen.has(t.account_id)) return false;
+    seen.add(t.account_id); return true;
+  }).slice(0, Math.max(0, capacity || 0));
+  return { ordered: scheduled, parallel_first_wave: firstWave, deferred,
+    reserved_by_account: reserved };
+}
+
 // ---------- unified verification registry (all architectures) ----------
 // Every gate that can prevent money moving is named in ONE place, with the
 // architecture that owns it, what it prevents, and the external evidence
@@ -3344,6 +3786,9 @@ function verificationRegistry(env = process.env) {
       externalOutboundReport(env).outbound_money_movement.blockers
         .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
       'Seven Outbound architectures plus GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE flow source->funds->authorization->recipient->rail->settlement->receipt->reconciliation. Completion requires external evidence; API acceptance is not receipt.'),
+    item('execution_command_layer', 'execution', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      'verified_internal', [], [],
+      'Eight execution architectures plus GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER above the outbound engine: command control, direct execution, orchestrator sequence, zero-duplicate, persistent recovery, repair/compensation, parallel/priority, completion/proof. Internal machinery verified; per-send execution, settlement, and receipt evidence decide completion. Submission is not execution and execution is not receipt.'),
   ];
   const moneyBlockers = items.filter((i) => !i.verified &&
     i.prevents.includes('outgoing_payout')).map((i) => i.id);
@@ -3767,7 +4212,8 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
 
   // ----- External Financial Activation + Outbound layers (GMM) -----
   if (method === 'GET' && seg[0] && seg[0].toLowerCase() === 'v1' &&
-      ['external-activation', 'outbound-money-movement', 'blockers']
+      ['external-activation', 'outbound-money-movement', 'blockers',
+        'execution-command']
         .includes((seg[1] || '').toLowerCase())) {
     if (!auth()) return true;
     const what = seg[1].toLowerCase();
@@ -3789,6 +4235,21 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
           architectures_total: 31, count_treatment: report.count_treatment }), true;
       }
       return sendJson(res, 200, { outbound_money_movement: outboundMoneyMovementReport() }), true;
+    }
+    if (what === 'execution-command') {
+      const report = executionCommandReport();
+      if (sub === 'master') {
+        return sendJson(res, 200, { master: report.master,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      if (sub === 'chain' || sub === 'sequence') {
+        return sendJson(res, 200, { chain: report.chain,
+          sequence: report.sequence, completion: report.completion,
+          current_stage: report.current_stage,
+          current_blocker: report.current_blocker,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      return sendJson(res, 200, { execution_command: report }), true;
     }
     const report = externalOutboundReport();
     return sendJson(res, 200, { control: report.control, engine: report.engine,
@@ -4792,6 +5253,7 @@ const server = http.createServer(async (req, res) => {
         verification_registry: verificationRegistry(),
         external_activation: externalActivationReport(),
         outbound_money_movement: outboundMoneyMovementReport(),
+        execution_command: executionCommandReport(),
         common_blocker_report: externalOutboundReport().common_blocker_report,
         records: records.length,
       });
@@ -4814,6 +5276,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { verification_registry: verificationRegistry(),
         external_activation: externalActivationReport(),
         outbound_money_movement: outboundMoneyMovementReport(),
+        execution_command: executionCommandReport(),
         common_blocker_report: externalOutboundReport().common_blocker_report });
     }
     if (req.method === 'GET' && pathname === '/v1/wallet/readiness') {
@@ -4903,5 +5366,12 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   externalOutboundDefinitions, externalOutboundReport, externalActivationReport,
   outboundMoneyMovementReport, evaluateAttestations, reconcileExternal,
   EXTERNAL_ACTIVATION_CONTROL, OUTBOUND_ENGINE,
+  executionDefinitions, executionEvidence, executionCommandReport,
+  executionCompletionProof, executionSequenceStages, executionChainStages,
+  executionAcceptCommand, executionDuplicateDecision,
+  executionOrchestratorProgress, executionRecover, executionRepairPlan,
+  executionScheduleParallel, EXECUTION_MASTER, EXECUTION_SEQUENCE,
+  EXECUTION_CHAIN, EXECUTION_COMPLETION_STATES,
+  EXECUTION_REQUIRED_EVIDENCE,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

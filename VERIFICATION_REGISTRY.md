@@ -80,3 +80,20 @@ institution, missing authorization, evidence not arrived, already verified,
 remains unverified, and next authorized action. Internal implementation is
 tracked separately from external activation; API acceptance is not receipt;
 nothing external is simulated. Tests 53/53.
+
+## GMM Execution Command Layer endpoints (2026-12-18)
+Eight separate execution architectures plus master
+`GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER` v1.0.0 above the outbound
+money-movement engine, as execution layer/components under
+GMM_IMPLEMENTATION_ARCHITECTURE; architectures_total stays 31.
+Authenticated: `GET /v1/execution-command`,
+`GET /v1/execution-command/master`, `GET /v1/execution-command/chain`.
+Included in `/v1/readiness` and `/v1/verification`; verification registry
+adds `execution_command_layer` (verified internal, prevents nothing;
+per-send evidence decides completion). Orchestrator ten-step sequence,
+seven-step chain, eight completion states, required-evidence proof,
+zero-duplicate/conflicting-reuse, persistent recovery/uncertain-outcome
+query, repair/compensation, and parallel/priority account-lock machinery
+are exercised in tests. Her own connections are the connected
+source/provider path; no invented evidence gates. Submission is not
+execution; execution is not receipt; nothing is simulated. Tests 58/58.
