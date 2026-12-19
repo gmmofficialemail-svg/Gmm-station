@@ -127,3 +127,8 @@ external/outbound/execution/function registries; architecture IDs
 `GMM_RECIPIENT_RECEIPT_CONFIRMATION`, `confirm_receipt`) are kept
 compatible. Status/verify poll the provider for submitted non-terminal
 sends. Station tests: 69/69 (`npm test`).
+
+## Outgoing gateway configuration fix (2026-12-19)
+- Added authenticated lightweight GET /v1/outgoing/readiness (gateway mode, station/API base, outgoing_configured, funding, money blockers, registry).
+- API base normalization: blank, missing scheme, or dead no-server host repaired to https://superwoman-gmm-api.onrender.com.
+- Station tests 70/70.

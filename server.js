@@ -48,9 +48,17 @@ const UPSTREAM_TIMEOUT_MS = Number(process.env.GMM_UPSTREAM_TIMEOUT_MS || 8000);
 // OWNER_AUTHENTICATION_REQUIRED unauthenticated on the API service).
 // The host superwoman-gmm.onrender.com has no server (404 x-render-routing:
 // no-server) and must never be used. Env GMM_API_BASE_URL may override.
-const SUPERWOMAN_API_BASE_URL = String(
-  process.env.GMM_API_BASE_URL || 'https://superwoman-gmm-api.onrender.com'
-).replace(/\/+$/, '');
+const SUPERWOMAN_API_BASE_URL = (() => {
+  let v = String(process.env.GMM_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  // Configure from codes: a missing scheme or the dead no-server host is
+  // repaired to her live Superwoman API host; a real override is kept.
+  if (!v || v.includes('://superwoman-gmm.onrender.com') ||
+      v === 'superwoman-gmm.onrender.com') {
+    return 'https://superwoman-gmm-api.onrender.com';
+  }
+  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+  return v;
+})();
 const SUPERWOMAN_STATION_BASE_URL = 'https://gmm-station.onrender.com';
 const SUPERWOMAN_API_ENDPOINTS = Object.freeze({
   deliveries: '/api/source/v1/superwoman/deliveries',
@@ -6085,6 +6093,30 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/v1/identity/probe') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { identity: 'proven', service: SERVICE_NAME });
+    }
+    // Lightweight outgoing gateway readiness: the exact configured gate
+    // for a send, without the full readiness report. Gateway is her
+    // station calling her Superwoman API (or a funded rail webhook).
+    if (req.method === 'GET' && pathname === '/v1/outgoing/readiness') {
+      if (!authorize(req, res)) return;
+      const funding = fundingRailVerification();
+      const registry = verificationRegistry();
+      return sendJson(res, 200, {
+        identity: 'proven',
+        gateway: {
+          configured: funding.verified,
+          mode: funding.mode,
+          station_base_url: SUPERWOMAN_STATION_BASE_URL,
+          api_base_url: SUPERWOMAN_API_BASE_URL,
+          api_endpoints: SUPERWOMAN_API_ENDPOINTS,
+        },
+        outgoing_configured: funding.verified,
+        funding_verified: funding.verified,
+        funding_rail: funding,
+        ready: registry.outgoing_money_ready,
+        money_blockers: registry.money_blockers,
+        verification_registry: registry,
+      });
     }
     if (req.method === 'GET' && pathname === '/v1/readiness') {
       if (!authorize(req, res)) return;

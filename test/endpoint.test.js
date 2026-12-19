@@ -121,6 +121,19 @@ test('stored state never contains full card number', async () => {
   assert.ok(!raw.includes('4111110000056403'));
 });
 
+test('outgoing gateway readiness is lightweight and auth-gated', async () => {
+  const unauth = await fetch(base + '/v1/outgoing/readiness');
+  assert.equal(unauth.status, 401);
+  const r = await fetch(base + '/v1/outgoing/readiness', { headers: auth });
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.identity, 'proven');
+  assert.equal(body.gateway.station_base_url, 'https://gmm-station.onrender.com');
+  assert.equal(body.gateway.api_base_url, 'https://superwoman-gmm-api.onrender.com');
+  assert.equal(typeof body.outgoing_configured, 'boolean');
+  assert.ok(Array.isArray(body.money_blockers));
+});
+
 test('readiness and status by id and idempotency key', async () => {
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.identity, 'proven');
