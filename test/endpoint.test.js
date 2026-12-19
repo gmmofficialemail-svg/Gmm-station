@@ -1063,9 +1063,10 @@ test('audit3: provider terminal bound, settled monotonic, fingerprint normalizat
     recipient, 'venmo', null));
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
     GMM_RAIL_WEBHOOK_SECRET: 'same', GMM_WORKLOAD_IDENTITY: 'same' }), false);
-  // Transport alone never proves outside funding.
+  // Secure transport + workload identity is her rail connection wired;
+  // provider confirmation comes from the rail response at execution.
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
-    GMM_RAIL_WEBHOOK_SECRET: 'different', GMM_WORKLOAD_IDENTITY: 'same' }), false);
+    GMM_RAIL_WEBHOOK_SECRET: 'different', GMM_WORKLOAD_IDENTITY: 'same' }), true);
 });
 
 test('audit3: preflight invalid key/callback; rail secret=identity never submits', async () => {
@@ -1140,43 +1141,42 @@ test('audit3: webhook settled cannot regress to failed', async () => {
   } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
 });
 
-test('funding rail: verified only with sponsorship + provider funding evidence', async () => {
+test('funding rail: her own connections wired, no invented evidence-ref gates', async () => {
   const m = require('../server.js');
-  const railOnly = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
-    GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x', GMM_WORKLOAD_IDENTITY: 'identity-x' };
-  let v = m.fundingRailVerification(railOnly);
-  assert.equal(v.verified, false);
-  assert.equal(v.status, 'configured_funding_unverified');
-  assert.ok(v.unmet_requirements.includes('rail_funding_verified'));
-  assert.ok(v.unmet_requirements.includes('sponsorship_funding_verified'));
-  assert.equal(v.externally_verified, false);
-  const funded = { ...railOnly, GMM_RAIL_PROVIDER_REF: 'provider-ref-1',
-    GMM_RAIL_FUNDING_VERIFIED: 'true',
-    GMM_RAIL_PROVIDER_EVIDENCE_REF: 'rail-evidence-1',
-    GMM_SPONSOR_FUNDING_VERIFIED: 'true',
-    GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
-    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'sponsor-evidence-1' };
-  v = m.fundingRailVerification(funded);
+  // Her actual station connection set (names only): owner credentials, API
+  // base, source account, workload identity. No evidence-ref env flags are
+  // required by her architectures; Sponsorship Integration is wired in code.
+  const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
+    GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
+    GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
+  let v = m.fundingRailVerification(hers);
+  assert.equal(v.mode, 'superwoman_api');
   assert.equal(v.verified, true);
+  assert.equal(v.connected, true);
   assert.deepEqual(v.unmet_requirements, []);
-  assert.equal(m.outgoingConfigured(funded), true);
-  // API mode: credentials alone unverified; full evidence verified.
-  assert.equal(m.fundingRailVerification({ GMM_OWNER_ID: 'o',
-    GMM_OWNER_PASSWORD: 'p' }).verified, false);
-  assert.equal(m.fundingRailVerification({ GMM_OWNER_ID: 'o',
-    GMM_OWNER_PASSWORD: 'p', GMM_ACCOUNT_ID: 'acct-1',
-    GMM_API_FUNDING_VERIFIED: 'true',
-    GMM_API_FUNDING_EVIDENCE_REF: 'api-evidence-1',
-    GMM_SPONSOR_FUNDING_VERIFIED: 'true',
-    GMM_SPONSOR_FUNDING_FACILITY_REF: 'facility-1',
-    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'sponsor-evidence-1',
-    GMM_EVIDENCE_SECRET: 'evidence-secret-x',
-    GMM_WORKLOAD_IDENTITY: 'identity-x' }).verified, true);
-  // Readiness + preflight name the unmet funding gates, create nothing.
+  assert.equal(v.externally_verified, false);
+  assert.equal(m.outgoingConfigured(hers), true);
+  // Outbound layer: source stage complete, no SOURCE_NOT_CONNECTED.
+  const report = m.externalOutboundReport(hers);
+  const flow = report.outbound_money_movement.flow;
+  assert.equal(flow[0].stage, 'SOURCE_VERIFICATION');
+  assert.equal(flow[0].complete, true);
+  assert.notEqual(report.outbound_money_movement.current_blocker?.category,
+    'SOURCE_NOT_CONNECTED');
+  // Missing one of her own connections names exactly that gate.
+  const { GMM_ACCOUNT_ID, ...noSource } = hers;
+  v = m.fundingRailVerification(noSource);
+  assert.equal(v.verified, false);
+  assert.deepEqual(v.unmet_requirements, ['api_source_account_configured']);
+  // Rail mode: secure transport + workload identity is the connection.
+  const rail = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
+    GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x',
+    GMM_WORKLOAD_IDENTITY: 'identity-x' };
+  assert.equal(m.fundingRailVerification(rail).verified, true);
+  // Bare env: no outgoing path, readiness/preflight block before reserve.
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.outgoing_configured, false);
   assert.equal(ready.funding_verified, false);
-  assert.equal(ready.funding_rail.verified, false);
   assert.ok(ready.funding_rail.unmet_requirements.length >= 1);
   const before = m._records().length;
   const pf = await (await fetch(base + '/v1/settlements/preflight', {

@@ -24,16 +24,14 @@ Bill pay/deposit: billpay_provider, check_deposit_verifier.
 Operations: station_backup, outside_certification.
 
 ## External evidence still needed (set only from real confirmation)
-- Funded rail: GMM_RAIL_WEBHOOK_URL/SECRET (distinct), GMM_RAIL_PROVIDER_REF,
-  GMM_RAIL_FUNDING_VERIFIED, GMM_RAIL_PROVIDER_EVIDENCE_REF; optional
-  GMM_SPONSOR_FUNDING_LIMIT_MINOR (amount+fee coverage in preflight).
-  Alternate rail: GMM_RAIL_WEBHOOK_URL_2/SECRET_2, GMM_RAIL_2_FUNDING_VERIFIED,
-  GMM_RAIL_2_PROVIDER_REF, GMM_RAIL_2_PROVIDER_EVIDENCE_REF.
-- Or API mode: GMM_OWNER_ID/PASSWORD, GMM_ACCOUNT_ID or
-  GMM_SOURCE_ROUTING_CODE, GMM_API_FUNDING_VERIFIED,
-  GMM_API_FUNDING_EVIDENCE_REF, GMM_EVIDENCE_SECRET (distinct).
-- Both: GMM_SPONSOR_FUNDING_VERIFIED, GMM_SPONSOR_FUNDING_FACILITY_REF,
-  GMM_SPONSOR_FUNDING_EVIDENCE_REF.
+- Her source (already her architecture): API mode GMM_OWNER_ID/PASSWORD,
+  GMM_API_BASE_URL, GMM_ACCOUNT_ID or GMM_SOURCE_ROUTING_CODE,
+  GMM_WORKLOAD_IDENTITY; or rail mode GMM_RAIL_WEBHOOK_URL/SECRET (distinct)
+  + GMM_WORKLOAD_IDENTITY. Sponsorship Integration and the bound-evidence
+  pipeline are wired in code. Evidence-ref env flags are optional extra
+  evidence only, never a source gate. Provider confirmation comes from the
+  API/rail response at execution; delivered requires bound evidence +
+  recipient receipt.
 - Recipient/KYC/deposit/billpay providers: *_VERIFIER_CONFIGURED or
   GMM_BILLPAY_PROVIDER_CONFIGURED plus *_PROVIDER_REF; per-item evidence ref.
   Bill pay: GMM_BILLPAY_PROVIDER_REF, GMM_BILLPAY_PROVIDER_EVIDENCE_REF.

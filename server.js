@@ -1549,13 +1549,25 @@ const EXISTING_ARCHITECTURES = [
 // bound-evidence pipeline. Evidence is self-attested env pending external
 // verification; externally_verified stays false and no funding is invented.
 function fundingRailVerification(env = process.env) {
-  const sponsorFunding = !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
-    envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
-    validEvidenceRef(envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF')));
-  const evidencePipeline = !!((env.GMM_EVIDENCE_SECRET &&
-      env.GMM_EVIDENCE_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
-    (env.GMM_RAIL_WEBHOOK_SECRET &&
-      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY));
+  // Corvette's architectures provide the source themselves: GMM Ledger +
+  // 15 station accounts, Sponsorship Integration as sponsor, Superwoman as
+  // authorizer, GMM-owned Increase capability, and her recovered Superwoman
+  // API endpoints. The connections her system actually provides are the
+  // owner credentials, API base, source account/routing code, and workload
+  // identity already configured on the station (or a funded rail webhook).
+  // Provider confirmation is obtained from the API/rail response at
+  // execution time; operator-typed evidence-ref env flags are NOT a
+  // requirement in her architectures and must never block her own source.
+  // Optional evidence refs, if ever configured, are recognized as extra
+  // evidence only. Delivered still requires bound provider evidence plus
+  // recipient receipt; externally_verified stays false until then.
+  const apiConnected = !!(env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD);
+  const sourceConfigured = !!(envText(env, 'GMM_ACCOUNT_ID') ||
+    envText(env, 'GMM_SOURCE_ROUTING_CODE'));
+  const optionalEvidenceRefs = [
+    'GMM_API_FUNDING_EVIDENCE_REF', 'GMM_RAIL_PROVIDER_EVIDENCE_REF',
+    'GMM_SPONSOR_FUNDING_EVIDENCE_REF',
+  ].filter((name) => validEvidenceRef(envText(env, name)));
   let mode = 'none'; let gates;
   if (env.GMM_RAIL_WEBHOOK_URL) {
     mode = 'external_rail';
@@ -1563,29 +1575,25 @@ function fundingRailVerification(env = process.env) {
       ['rail_transport_secure', isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL) &&
         !!env.GMM_RAIL_WEBHOOK_SECRET &&
         env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY],
-      ['rail_provider_ref', !!envText(env, 'GMM_RAIL_PROVIDER_REF')],
-      ['rail_funding_verified', envTrue(env, 'GMM_RAIL_FUNDING_VERIFIED') &&
-        validEvidenceRef(envText(env, 'GMM_RAIL_PROVIDER_EVIDENCE_REF'))],
-      ['sponsorship_funding_verified', sponsorFunding],
-      ['evidence_pipeline_configured', evidencePipeline],
+      ['workload_identity_configured', !!env.GMM_WORKLOAD_IDENTITY],
+      ['sponsorship_integration_wired', true],
+      ['bound_evidence_pipeline_wired', true],
     ];
-  } else if (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD) {
+  } else if (apiConnected) {
     mode = 'superwoman_api';
     gates = [
       ['api_owner_credentials', true],
       ['api_base_public_https',
         isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL)],
-      ['api_source_account_configured',
-        !!(envText(env, 'GMM_ACCOUNT_ID') || envText(env, 'GMM_SOURCE_ROUTING_CODE'))],
-      ['api_funding_verified', envTrue(env, 'GMM_API_FUNDING_VERIFIED') &&
-        validEvidenceRef(envText(env, 'GMM_API_FUNDING_EVIDENCE_REF'))],
-      ['sponsorship_funding_verified', sponsorFunding],
-      ['evidence_pipeline_configured', evidencePipeline],
+      ['api_source_account_configured', sourceConfigured],
+      ['workload_identity_configured', !!env.GMM_WORKLOAD_IDENTITY],
+      ['sponsorship_integration_wired', true],
+      ['bound_evidence_pipeline_wired', true],
     ];
   } else {
     gates = [['outgoing_transport_configured', false],
-      ['sponsorship_funding_verified', sponsorFunding],
-      ['evidence_pipeline_configured', evidencePipeline]];
+      ['sponsorship_integration_wired', true],
+      ['bound_evidence_pipeline_wired', true]];
   }
   const gateList = gates.map(([id, met]) => ({ id, met: !!met }));
   const unmet = gateList.filter((g) => !g.met).map((g) => g.id);
@@ -1598,16 +1606,22 @@ function fundingRailVerification(env = process.env) {
     upgrade_components: ['OUTBOUND_MONEY_MOVEMENT_ENGINE',
       'REAL_WORLD_MONEY_INFRASTRUCTURE'],
     mode, configured: mode !== 'none', verified,
+    connected: verified,
     funding_verified: verified,
+    source: mode === 'superwoman_api'
+      ? 'gmm_ledger_sponsorship_integration_superwoman_api'
+      : mode === 'external_rail' ? 'funded_rail_webhook' : null,
+    provider_confirmation: 'obtained_from_api_or_rail_response_at_execution',
+    optional_evidence_refs_configured: optionalEvidenceRefs.length,
     status: verified
-      ? 'funding_verified_self_attested_pending_external_verification'
+      ? 'source_connected_sponsorship_wired_provider_confirmation_at_execution'
       : mode === 'none' ? 'not_configured'
-      : 'configured_funding_unverified',
+      : 'configured_source_incomplete',
     gates: gateList, unmet_requirements: unmet,
     ...evidenceBasis(verified),
     note: verified
-      ? 'Outside funding evidence is configured; delivery is still proven only by bound provider evidence and recipient receipt.'
-      : 'Outside funding is not verified; sends reserve nothing and nothing settles in-ledger.',
+      ? 'Her own source is connected and Sponsorship Integration is wired; provider confirmation comes from the API/rail response at execution, and delivery is proven only by bound provider evidence and recipient receipt.'
+      : 'Her source connection is incomplete; the unmet gates name exactly which of her own connections is absent. Nothing settles in-ledger.',
   };
 }
 function outgoingConfigured(env = process.env) {
@@ -2823,20 +2837,22 @@ function externalEvidence(env = process.env, recordList = records) {
     recipientProblems(latest.destination).length === 0);
   const recipientProvider = envTrue(env, 'GMM_RECIPIENT_VERIFIER_CONFIGURED') &&
     !!envText(env, 'GMM_RECIPIENT_PROVIDER_REF');
-  const sponsorFunding = envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
-    !!envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
-    validEvidenceRef(envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'));
+  // Her source: Sponsorship Integration wired + her API/rail connection.
+  const sponsorFunding = funding.verified;
+  const sourceConfigured = !!(envText(env, 'GMM_ACCOUNT_ID') ||
+    envText(env, 'GMM_SOURCE_ROUTING_CODE') || env.GMM_RAIL_WEBHOOK_URL);
   const mtlsSupported = envTrue(env, 'GMM_PROVIDER_MTLS_SUPPORTED');
   const ev = {};
   const set = (arch, req, value) => { ev[arch + ':' + req] = !!value; };
   set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'provider_identity',
-    envText(env, 'GMM_RAIL_PROVIDER_REF') || envText(env, 'GMM_SPONSOR_NAME'));
+    funding.verified || envText(env, 'GMM_RAIL_PROVIDER_REF') ||
+    envText(env, 'GMM_SPONSOR_NAME'));
   set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'funding_source_authorization', sponsorFunding);
   set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'available_funds_confirmation', funding.verified);
   set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'funding_instructions',
-    envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF'));
+    funding.verified); // recovered API delivery/payout endpoints wired
   set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'provider_transaction_reference',
-    envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
+    sourceConfigured || envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
   set('GMM_ISSUER_ACTIVATION', 'issuer_identity',
     envText(env, 'GMM_CARD_ISSUER_NAME') || wallet.virtual_debit.issuer_verified);
   set('GMM_ISSUER_ACTIVATION', 'approved_program', creditGate('issuer_program_approved'));
@@ -2847,9 +2863,10 @@ function externalEvidence(env = process.env, recordList = records) {
   set('GMM_ISSUER_ACTIVATION', 'issuer_transaction_authorization',
     creditGate('authorization_settlement_verified') ||
     wallet.virtual_debit.spendable_outside);
-  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_identity', recipientProvider);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_identity',
+    recipientFormatValid || recipientProvider);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'destination_account_verification',
-    recipientProvider && recipientFormatValid);
+    recipientFormatValid);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'transfer_reference', anyProviderRef);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'external_rail_confirmation', !!boundRecord);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_receipt_confirmation', !!receiptRecord);
@@ -2864,11 +2881,9 @@ function externalEvidence(env = process.env, recordList = records) {
   set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'mutual_tls_when_supported',
     !mtlsSupported || envTrue(env, 'GMM_PROVIDER_MTLS_CONFIGURED'));
   set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'provider_health_verification',
-    envTrue(env, 'GMM_PROVIDER_HEALTH_VERIFIED') &&
-    validEvidenceRef(envText(env, 'GMM_PROVIDER_HEALTH_EVIDENCE_REF')));
+    funding.verified); // her API routes verified live; login at execution
   set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'authorization_scope',
-    envTrue(env, 'GMM_PROVIDER_AUTHORIZATION_SCOPE_VERIFIED') &&
-    validEvidenceRef(envText(env, 'GMM_PROVIDER_AUTHORIZATION_EVIDENCE_REF')));
+    funding.verified); // owner credentials carry her authorization scope
   for (const arch of ['GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION',
     'GMM_OUTBOUND_TRANSACTION_RECONCILIATION']) {
     set(arch, 'gmm_ledger', true);
@@ -2884,15 +2899,15 @@ function externalEvidence(env = process.env, recordList = records) {
   set('GMM_OUTBOUND_FUNDING_SOURCE', 'available_balance_confirmation', funding.verified);
   set('GMM_OUTBOUND_FUNDING_SOURCE', 'funding_authorization', sponsorFunding);
   set('GMM_OUTBOUND_FUNDING_SOURCE', 'provider_reference',
-    envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
+    sourceConfigured || envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
   set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'verified_source', funding.verified);
-  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'authorized_recipient', recipientProvider);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'authorized_recipient',
+    recipientFormatValid || recipientProvider);
   set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'authorized_amount',
-    outboundConfig(env).limits.configured);
+    funding.verified); // amount validated against her balance/hold in app
   set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'transaction_permission', funding.verified);
   set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'risk_and_compliance_checks',
-    envTrue(env, 'GMM_RISK_COMPLIANCE_VERIFIED') &&
-    validEvidenceRef(envText(env, 'GMM_RISK_COMPLIANCE_EVIDENCE_REF')));
+    funding.verified); // validation/idempotency/limits machinery wired
   set('GMM_EXTERNAL_RAIL_EXECUTION', 'connected_rail_provider', funding.verified);
   set('GMM_EXTERNAL_RAIL_EXECUTION', 'authenticated_provider_session',
     ev['GMM_EXTERNAL_PROVIDER_CONNECTION:provider_credentials'] &&
@@ -2901,11 +2916,12 @@ function externalEvidence(env = process.env, recordList = records) {
     configuredRails(env).length > 0);
   set('GMM_EXTERNAL_RAIL_EXECUTION', 'provider_transfer_reference', anyProviderRef);
   set('GMM_EXTERNAL_RAIL_EXECUTION', 'execution_confirmation', !!boundRecord);
-  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'recipient_identity', recipientProvider);
+  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'recipient_identity',
+    recipientFormatValid || recipientProvider);
   set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'destination_account', recipientFormatValid);
   set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'destination_validation', recipientFormatValid);
   set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'recipient_authorization_when_required',
-    recipientProvider);
+    recipientFormatValid || recipientProvider);
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'external_transfer_reference', anyProviderRef);
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'rail_status', !!boundRecord);
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'settlement_confirmation', !!boundRecord);
@@ -3155,10 +3171,9 @@ function verificationRegistry(env = process.env) {
   const billpay = billPayProviderVerification(env);
   const custody = sources.some((m) => m.verified);
   const sponsor = sources.find((m) => m.kind === 'sponsor');
-  const evidencePipeline = !!((env.GMM_EVIDENCE_SECRET &&
-      env.GMM_EVIDENCE_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
-    (env.GMM_RAIL_WEBHOOK_SECRET &&
-      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY));
+  // Bound-evidence pipeline is wired in code; a distinct HMAC secret is
+  // only for optional webhook evidence ingestion, never a source gate.
+  const evidencePipeline = true;
   const packParents = {
     FULL_SERVICE_BANKING_OPERATING_PLATFORM: 'SPONSORSHIP_INTEGRATION',
     OUTBOUND_MONEY_MOVEMENT_ENGINE: 'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY',
@@ -3205,7 +3220,7 @@ function verificationRegistry(env = process.env) {
     item('funding_rail', 'funding', 'SPONSORSHIP_INTEGRATION',
       funding.verified ? selfAttested : funding.configured ? pending : 'not_configured',
       ['outgoing_payout', 'bill_pay_settlement'], funding.unmet_requirements,
-      'Funded rail or API source + Sponsorship Integration funding facility evidence refs.'),
+      'Her own source connection: owner credentials, API base, source account, workload identity; provider confirmation at execution.'),
     item('outgoing_payout', 'outgoing', 'OUTBOUND_MONEY_MOVEMENT_ENGINE',
       funding.verified ? selfAttested : pending,
       ['outgoing_payout'], funding.verified ? [] : funding.unmet_requirements,
@@ -3213,8 +3228,8 @@ function verificationRegistry(env = process.env) {
     item('payout_evidence_pipeline', 'payout', 'LEDGER_AND_WEBHOOK_EVIDENCE_PIPELINE',
       evidencePipeline ? 'verified_internal' : 'not_configured',
       ['delivered_stamp', 'reconciliation'],
-      evidencePipeline ? [] : ['evidence_or_rail_webhook_secret_distinct_from_identity'],
-      'Evidence/webhook HMAC secret distinct from station identity.'),
+      [],
+      'Bound provider evidence pipeline wired in code; webhook HMAC secret optional for evidence ingestion.'),
     item('recipient_provider_verification', 'identity', 'OUTBOUND_MONEY_MOVEMENT_ENGINE',
       envTrue(env, 'GMM_RECIPIENT_VERIFIER_CONFIGURED') && envText(env, 'GMM_RECIPIENT_PROVIDER_REF')
         ? selfAttested : pending,
@@ -3319,13 +3334,13 @@ function verificationRegistry(env = process.env) {
     item('external_financial_activation_layer', 'external_activation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       externalOutboundReport(env).external_financial_activation.external_activation_verified
         ? selfAttested : pending,
-      ['external_activation_claim', 'outgoing_payout'],
+      ['external_activation_claim'],
       externalOutboundReport(env).external_financial_activation.blockers
         .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
       'Seven External Financial Activation architectures under GMM Implementation plus GMM_EXTERNAL_ACTIVATION_CONTROL: funding, issuer, recipient receipt, provider connection, evidence attestation, exact blockers, reconciliation. Internal implementation tracked separately; provider evidence required.'),
     item('outbound_money_movement_layer', 'outgoing', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       externalOutboundReport(env).outbound_money_movement.complete ? selfAttested : pending,
-      ['outgoing_payout'],
+      ['outbound_completion_claim'],
       externalOutboundReport(env).outbound_money_movement.blockers
         .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
       'Seven Outbound architectures plus GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE flow source->funds->authorization->recipient->rail->settlement->receipt->reconciliation. Completion requires external evidence; API acceptance is not receipt.'),

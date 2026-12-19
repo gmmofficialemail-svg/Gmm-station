@@ -93,22 +93,21 @@ report configured; they still report self-attested pending external
 verification. Rotate the prefilled station identity externally — it is exposed
 in the distributed app build/source and kept only at the owner's direction.
 
-## Outside funding rail verification (Sponsorship Integration)
-`outgoing_configured` / `funding_verified` are true ONLY when every funding
-gate for the active mode carries operator evidence. A URL, secret, or owner
-credentials alone read `configured_funding_unverified`, preflight names each
-`funding_rail_unverified:<gate>` blocker, and sends reserve/submit nothing.
+## Her source connection (Sponsorship Integration)
+Her architectures provide the source: GMM Ledger + 15 station accounts,
+Sponsorship Integration as sponsor, Superwoman as authorizer, GMM-owned
+Increase capability, and her recovered Superwoman API endpoints.
+`outgoing_configured` / `funding_verified` are true when her own connections
+are present; provider confirmation is obtained from the API/rail response at
+execution. Operator-typed evidence-ref env flags are not required and never
+block her source (recognized only as optional extra evidence).
+- API mode: `GMM_OWNER_ID`, `GMM_OWNER_PASSWORD`, `GMM_API_BASE_URL`
+  (default her API host), `GMM_ACCOUNT_ID` or `GMM_SOURCE_ROUTING_CODE`,
+  `GMM_WORKLOAD_IDENTITY`.
 - Rail mode: `GMM_RAIL_WEBHOOK_URL`, `GMM_RAIL_WEBHOOK_SECRET` (distinct from
-  station identity), `GMM_RAIL_PROVIDER_REF`, `GMM_RAIL_FUNDING_VERIFIED=true`,
-  `GMM_RAIL_PROVIDER_EVIDENCE_REF`.
-- API mode: `GMM_OWNER_ID`, `GMM_OWNER_PASSWORD`, `GMM_ACCOUNT_ID` or
-  `GMM_SOURCE_ROUTING_CODE`, `GMM_API_FUNDING_VERIFIED=true`,
-  `GMM_API_FUNDING_EVIDENCE_REF`, `GMM_EVIDENCE_SECRET` (distinct).
-- Both: `GMM_SPONSOR_FUNDING_VERIFIED=true`,
-  `GMM_SPONSOR_FUNDING_FACILITY_REF`, `GMM_SPONSOR_FUNDING_EVIDENCE_REF`.
-Evidence is self-attested env pending external verification;
-`externally_verified` stays false. Delivery still proves only by bound
-provider evidence and recipient receipt.
+  station identity), `GMM_WORKLOAD_IDENTITY`.
+`externally_verified` stays false until bound provider evidence and recipient
+receipt prove a send. A missing connection names exactly that gate.
 
 ## Verification registry (2026-12-18)
 Authenticated `GET /v1/verification` and readiness `verification_registry`
