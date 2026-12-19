@@ -1,0 +1,38 @@
+name: Temporary external activation unpack
+"on":
+  push:
+    branches:
+      - main
+    paths:
+      - Superwoman_station_deploy_2026-12-17.zip
+      - .github/workflows/deploy-external-activation-temp.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack deployment package
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="Superwoman_station_deploy_2026-12-17.zip"
+          test -f "$package"
+          size="$(stat -c%s "$package")"
+          echo "Package size: $size"
+          test "$size" = "102185"
+          echo "574a3b0c4781960a5bcdb13e8e6fecda0c7becc16339a7d4b64ae7e314ec449e  $package" | sha256sum -c -
+          unzip -o "$package" -d .
+          rm -f "$package" ".github/workflows/deploy-external-activation-temp.yml"
+      - name: Commit and push unpacked station
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Deploy external activation outbound station"
+          git push origin HEAD:main
