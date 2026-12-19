@@ -176,3 +176,9 @@ Debit evidence, set only from real issuer evidence:
 verification and token refs), `GMM_DEBIT_CARD_GOOGLE_WALLET_PROVISIONED`,
 `GMM_DEBIT_CARD_GOOGLE_WALLET_TOKEN_REF`. Neither security code is ever
 generated, read, stored, returned, or logged; both stay issuer-held.
+
+## Steel/GMM deploy verification
+After deploy verify `/healthz`, `/`, authenticated `/v1/readiness`
+(architectures_total 31), `/v1/steel/architectures`,
+`/v1/steel/institutional-implementation/completion`, and
+`/v1/steel/feedback-loops`. No money moves in these checks.

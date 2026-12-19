@@ -318,20 +318,26 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(skipped.cvv_ready, false);
 });
 
-test('upgrade architectures: 4 new + existing 17 in registry and readiness', async () => {
+test('architectures: original 17 + 13 steel + Growth Mastery Minds = 31, Dec 17 packs mapped', async () => {
   const unauth = await fetch(base + '/v1/architectures');
   assert.equal(unauth.status, 401);
   const j = await (await fetch(base + '/v1/architectures', { headers: auth })).json();
-  assert.equal(j.total, 21); assert.equal(j.existing, 17); assert.equal(j.upgrade, 4);
+  assert.equal(j.total, 31); assert.equal(j.existing, 17); assert.equal(j.steel, 13);
+  assert.equal(j.gmm_implementation, 1); assert.equal(j.gmm_expansion, 'Growth Mastery Minds');
   const ids = j.architectures.map((a) => a.id);
-  for (const id of ['FULL_SERVICE_BANKING_OPERATING_PLATFORM', 'OUTBOUND_MONEY_MOVEMENT_ENGINE',
-    'OUTBOUND_TRANSFER_RELIABILITY', 'REAL_WORLD_MONEY_INFRASTRUCTURE', 'SPONSORSHIP_INTEGRATION']) {
+  for (const id of ['SPONSORSHIP_INTEGRATION', 'SUPERWOMAN_SELF_HEALING_AND_RECOVERY',
+    'SUPERWOMAN_DELIVERY_ASSURANCE', 'SUPERWOMAN_INTEGRATE_CONNECT_WIRE_ACTIVATE',
+    'GMM_IMPLEMENTATION_ARCHITECTURE']) {
     assert.ok(ids.includes(id), id);
   }
+  assert.equal(j.upgrade_components.length, 4);
+  assert.ok(j.upgrade_components.every((c) => c.counted_as_architecture === false &&
+    c.mapped_parent_architecture_ids.length > 0));
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.architectures, 17);
-  assert.equal(ready.architectures_total, 21);
-  assert.equal(ready.architectures_detail.length, 21);
+  assert.equal(ready.architectures_total, 31);
+  assert.equal(ready.architectures_detail.length, 31);
+  assert.equal(ready.gmm_expansion, 'Growth Mastery Minds');
   assert.ok(ready.component_status.OUTBOUND_TRANSFER_RELIABILITY);
   assert.equal(ready.money_infrastructure.ledger_creates_money, false);
   assert.equal(ready.outbound.limits.configured, false);
@@ -1188,12 +1194,13 @@ test('verification registry: every money gate named, none hidden, no fake extern
   const m = require('../server.js');
   const reg = m.verificationRegistry({});
   assert.equal(reg.externally_verified, false);
-  assert.ok(reg.total >= 20);
+  assert.equal(reg.architectures_total, 31); assert.ok(reg.total >= 28);
   const ids = reg.items.map((i) => i.id);
   for (const id of ['station_identity','api_owner_auth','funding_rail','outgoing_payout',
     'recipient_provider_verification','kyc_identity_verification','custody',
     'external_aba_routing','increase_external_account','virtual_debit_issuer',
     'virtual_debit_google_wallet','sponsor_credit_150k','sponsor_credit_google_wallet',
+    'steel_internal_machinery','growth_mastery_minds_activation','delivery_receipt_evidence',
     'billpay_provider','check_deposit_verifier','outside_certification']) {
     assert.ok(ids.includes(id), id);
   }
@@ -1245,4 +1252,179 @@ test('recipient verification: provider-verified only with provider ref + evidenc
     GMM_RECIPIENT_VERIFIER_CONFIGURED: 'true', GMM_RECIPIENT_PROVIDER_REF: 'rcp-ref' });
   assert.equal(v.provider_verified, true);
   assert.equal(v.externally_verified, false);
+});
+
+
+test('steel registry: all 13 video architectures plus GMM, auth required, no secrets', async () => {
+  assert.equal((await fetch(base + '/v1/steel/architectures')).status, 401);
+  const res = await fetch(base + '/v1/steel/architectures', { headers: auth });
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.ok(raw.includes('"architectures_total":31'));
+  assert.ok(!raw.includes('test-identity-value'));
+  assert.ok(!raw.includes('test-evidence-secret'));
+  const j = JSON.parse(raw);
+  assert.equal(j.existing_17, 17); assert.equal(j.steel_13, 13);
+  assert.equal(j.gmm_implementation, 1);
+  assert.equal(j.steel_architectures.length, 13);
+  assert.equal(j.growth_mastery_minds.id, 'GMM_IMPLEMENTATION_ARCHITECTURE');
+  assert.equal(j.growth_mastery_minds.name,
+    'Growth Mastery Minds (GMM) Implementation Architecture');
+  assert.equal(j.upgrade_components.length, 4);
+  assert.equal(j.dependency_validation.valid, true);
+  const ids = j.architectures.map((a) => a.id);
+  for (const id of ['SUPERWOMAN_SELF_HEALING_AND_RECOVERY',
+    'SUPERWOMAN_DEPENDENCY_INTELLIGENCE', 'SUPERWOMAN_SECURITY_AND_THREAT_DEFENSE',
+    'SUPERWOMAN_DATA_SYNCHRONIZATION',
+    'SUPERWOMAN_AUTONOMOUS_TESTING_AND_VERIFICATION',
+    'SUPERWOMAN_TRANSACTION_CONTINUITY', 'SUPERWOMAN_VERSION_AND_ROLLBACK',
+    'SUPERWOMAN_INTEGRITY_GUARD', 'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER',
+    'SUPERWOMAN_UNIVERSAL_ARCHITECTURE_COMPLETION_AND_FIT_ENGINE',
+    'SUPERWOMAN_PERFORMANCE_ENGINE', 'SUPERWOMAN_DELIVERY_ASSURANCE',
+    'SUPERWOMAN_INTEGRATE_CONNECT_WIRE_ACTIVATE', 'GMM_IMPLEMENTATION_ARCHITECTURE']) {
+    assert.ok(ids.includes(id), id);
+  }
+});
+
+test('steel endpoints: every guardrail area answers truthfully', async () => {
+  const get = async (path) => {
+    const res = await fetch(base + path, { headers: auth });
+    assert.equal(res.status, 200, path);
+    return res.json();
+  };
+  const integrity = await get('/v1/steel/integrity');
+  assert.equal(integrity.protected_scope.station_accounts_present, 15);
+  assert.equal(integrity.blocked, false);
+  const enforcer = await get('/v1/steel/enforcer');
+  assert.equal(enforcer.builder_self_approval_high_risk_allowed, false);
+  assert.ok(enforcer.policy_hash.length >= 32);
+  const deps = await get('/v1/steel/dependencies');
+  assert.equal(deps.graph.length, 31);
+  assert.equal(deps.validation.valid, true);
+  assert.ok(deps.impact.SUPERWOMAN_DELIVERY_ASSURANCE.upstream
+    .includes('SPONSORSHIP_INTEGRATION'));
+  const healing = await get('/v1/steel/self-healing');
+  assert.equal(healing.retry_policy.non_idempotent_money_movement_repeated, false);
+  assert.equal(healing.checkpoint.resume_same_idempotency_key, true);
+  const sync = await get('/v1/steel/synchronization');
+  assert.equal(sync.authoritative_sources.ledger, 'GMM_LEDGER');
+  assert.equal(sync.silent_overwrite_allowed, false);
+  const tx = await get('/v1/steel/transactions');
+  assert.equal(tx.submitted_is_settled, false);
+  assert.equal(tx.http_success_is_delivery, false);
+  const delivery = await get('/v1/steel/delivery-assurance');
+  assert.equal(delivery.api_acceptance_is_delivery, false);
+  assert.equal(delivery.blind_retry_allowed, false);
+  const integration = await get('/v1/steel/integration-report');
+  assert.ok(integration.completion_report.length >= 5);
+  assert.ok(integration.completion_report.every((c) =>
+    c.component && c.slot && c.owner && c.destination && c.activation));
+  const perf = await get('/v1/steel/performance');
+  assert.equal(perf.target_claim_allowed, false);
+  assert.ok(perf.unmeasured.includes('battery_on_phone'));
+  assert.ok(perf.measured.station_steel_endpoint_samples >= 1);
+  const version = await get('/v1/steel/version-rollback');
+  assert.equal(version.app.package, 'com.superwoman.gmm.v1040steel');
+  assert.equal(version.migration_policy.financial_records_are_ordinary_file_rollback, false);
+  const testing = await get('/v1/steel/testing');
+  assert.equal(testing.simulated_provider_tests_are_live_connectivity, false);
+  assert.equal(testing.live_provider_proven, false);
+  const security = await get('/v1/steel/security');
+  assert.equal(security.secrets.cvv_logged_or_stored, false);
+  assert.equal(security.audit.valid, true);
+  const fit = await get('/v1/steel/completion-fit');
+  assert.equal(fit.auto_complete_policy.simulator_as_provider, false);
+  assert.ok(fit.missing.includes('outgoing_rail'));
+});
+
+test('Growth Mastery Minds: governance/security/execution/completion truthful', async () => {
+  assert.equal((await fetch(base + '/v1/steel/institutional-implementation')).status, 401);
+  const res = await fetch(base + '/v1/steel/institutional-implementation',
+    { headers: auth });
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.ok(!raw.includes('test-identity-value'));
+  const j = JSON.parse(raw);
+  assert.equal(j.name, 'Growth Mastery Minds');
+  assert.equal(j.abbreviation, 'GMM');
+  assert.equal(j.version, '1.0.0');
+  assert.equal(j.role, 'INSTITUTIONAL_IMPLEMENTATION_AND_COORDINATION');
+  assert.equal(j.requirements_are_not_evidence, true);
+  assert.equal(j.station_account_count, 15);
+  assert.equal(j.user_account_count, 1);
+  assert.equal(j.complete, false);
+  assert.equal(j.activation_allowed, false);
+  assert.equal(j.activation.never_simulate_success, true);
+  const integration = Object.fromEntries(j.integrations.map((i) => [i.id, i]));
+  assert.equal(integration.station_accounts.verified, true);
+  assert.equal(integration.user_account.verified, true);
+  assert.equal(integration.institutional_authorization.verified, false);
+  assert.equal(integration.external_rail_gateway.verified, false);
+  const criteria = Object.fromEntries(j.completion_criteria.map((i) => [i.id, i]));
+  assert.equal(criteria.implementation_mapped.verified, true);
+  assert.equal(criteria.dependencies_verified.verified, true);
+  assert.equal(criteria.institution_connected.verified, false);
+  assert.equal(criteria.external_rail_verified.verified, false);
+  const completion = await (await fetch(
+    base + '/v1/steel/institutional-implementation/completion',
+    { headers: auth })).json();
+  assert.equal(completion.completion_criteria.length, 9);
+  assert.equal(completion.activation_allowed, false);
+});
+
+test('steel machinery units: enforcer, continuity, delivery, backoff', () => {
+  const m = require('../server.js');
+  const selfApprove = m.enforcerDecision({ actor: 'builder', approver: 'builder',
+    approver_role: 'owner', high_risk: true, reason: 'release',
+    timestamp: '2026-12-18T00:00:00Z',
+    policy_hash: m.enforcerReport({}).policy_hash });
+  assert.equal(selfApprove.allowed, false);
+  assert.ok(selfApprove.reasons.includes('builder_cannot_self_approve_high_risk'));
+  const submitted = { id: 'x1', status: 'processing', stage_rail_submitted: true,
+    idempotency_key: 'k1', destination: { kind: 'venmo' },
+    sponsorship: { authorized: true }, created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString() };
+  assert.equal(m.continuityForRecord(submitted).state, 'submitted');
+  assert.equal(m.deliveryForRecord(submitted).state, 'submitted');
+  const unknown = { ...submitted, reconciliation_required: true };
+  assert.equal(m.deliveryForRecord(unknown).state, 'unknown_or_unconfirmed');
+  assert.equal(m.deliveryForRecord(unknown).blind_retry_allowed, false);
+  const delivered = { ...submitted, status: 'delivered',
+    provider_reference: 'prov-1', external_receipt_verified: true,
+    reconciled_at: new Date().toISOString() };
+  assert.equal(m.deliveryForRecord(delivered).state, 'delivered_or_received');
+  assert.equal(m.continuityForRecord(delivered).state, 'reconciled');
+  assert.equal(m.boundedBackoffMs(1), 250);
+  assert.ok(m.boundedBackoffMs(99) <= 30000);
+  const bad = m.validateDependencies([
+    { id: 'a', version: '1', dependencies: ['b', 'missing'], compatible_versions: ['1'] },
+    { id: 'b', version: '1', dependencies: ['a'], compatible_versions: ['1'] },
+    { id: 'a', version: '1', dependencies: [], compatible_versions: ['1'] }]);
+  assert.equal(bad.valid, false);
+  assert.ok(bad.missing.length && bad.duplicates.length && bad.cycles.length);
+});
+
+test('feedback loops exercised and measured, no money, no target claim', async () => {
+  const res = await fetch(base + '/v1/steel/feedback-loops', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.money_moved, false);
+  assert.equal(j.simulated_provider_is_live, false);
+  assert.ok(j.total_duration_ms >= 0);
+  assert.equal(j.loops.dependency_intelligence.valid, true);
+  assert.equal(j.loops.integrity_guard.station_accounts, 15);
+  assert.equal(j.loops.immunity_enforcer.builder_self_approval_allowed, false);
+  assert.ok(j.loops.autonomous_testing.categories >= 14);
+  assert.equal(j.loops.autonomous_testing.live_provider_proven, false);
+  assert.ok(j.loops.transaction_delivery.exercises
+    .some((x) => x.delivery === 'unknown_or_unconfirmed'));
+  assert.ok(j.loops.transaction_delivery.exercises
+    .some((x) => x.delivery === 'delivered_or_received'));
+  assert.equal(j.loops.gmm_completion.criteria_total, 9);
+  assert.ok(j.loops.gmm_completion.blockers.length > 0);
+  assert.equal(j.loops.performance.target_claim_allowed, false);
+  assert.ok(j.unmeasured.includes('battery_on_phone'));
+  const m = require('../server.js');
+  const direct = m.exerciseFeedbackLoops({});
+  assert.equal(direct.loops.dependency_intelligence.valid, true);
 });

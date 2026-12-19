@@ -286,3 +286,17 @@ legacy fingerprints still match); preflight validates idempotency-key format
 and callback URL; settled cannot regress to failed/cancelled; late verify
 upgrades fire the status callback. Tests 38/38. No fake funded rail:
 delivered/settled still require bound provider evidence.
+
+## Steel + Growth Mastery Minds endpoints (2026-12-18)
+Architecture count default 31: original 17 + 13 steel +
+GMM_IMPLEMENTATION_ARCHITECTURE (Growth Mastery Minds). December 17 packs
+are upgrade components mapped under originals. Authenticated endpoints:
+`/v1/steel/architectures`, `integrity`, `enforcer`, `dependencies`,
+`self-healing`, `synchronization`, `transactions`, `delivery-assurance`,
+`integration-report`, `performance`, `version-rollback`, `testing`,
+`security`, `completion-fit`, `feedback-loops`,
+`institutional-implementation`, and
+`institutional-implementation/completion`. Internal-active is separated
+from provider-pending; no secret/evidence-ref/CVV values are returned.
+Feedback loops are exercised with separated test data and measured
+durations; no performance target is claimed.

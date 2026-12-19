@@ -63,3 +63,9 @@ Delivery still proves only by bound provider evidence (outside reference,
 exact amount/USD, destination last4/kind, unique provider reference) and
 recipient-side receipt (Venmo/card/account). Bill pay paid and deposit
 available likewise need per-item provider confirmation evidence.
+
+## Steel + Growth Mastery Minds (2026-12-18)
+Registry architectures_total is 31. Added gates: steel_internal_machinery,
+growth_mastery_minds_activation, delivery_receipt_evidence. Institution,
+identity provider, external rail, production tests/activation, and
+recipient receipt remain evidence gates.
