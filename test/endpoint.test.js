@@ -2248,3 +2248,42 @@ test('real card issuance: supplied validation order and sanitization', async () 
   assert.equal(session.sessionId, 's1');
   assert.ok(!('cvv' in session));
 });
+
+test('real debit card issuance: exact blocker, wallet wired, no manufactured credentials', async () => {
+  const unauth = await fetch(base + '/v1/debit-card/issuance');
+  assert.equal(unauth.status, 401);
+  const res = await fetch(base + '/v1/debit-card/issuance', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.real_card_issuance.card_kind, 'virtual_debit');
+  assert.equal(j.real_card_issuance.blocker, 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(j.real_card_issuance.gmm_manufactures_credentials, false);
+  assert.equal(j.real_card_issuance.cvv_on_station, false);
+  assert.equal(j.virtual_debit.real_card_issuance.blocker, 'ISSUER_PROGRAM_REQUIRED');
+  for (const path of ['/v1/debit-card/issue', '/v1/debit-card/activate',
+      '/v1/debit-card/retrieve', '/v1/debit-card/credential-session']) {
+    const r = await fetch(base + path, { method: 'POST', headers: auth,
+      body: JSON.stringify({ idempotency_key: 'debit-1',
+        customer_authorization: 'owner-authorized' }) });
+    assert.equal(r.status, 409, path);
+    assert.equal((await r.json()).error, 'ISSUER_PROGRAM_REQUIRED', path);
+  }
+  const { realCardIssuanceBlocker, realCardIssuanceReadiness } = require('../server.js');
+  assert.equal(realCardIssuanceBlocker({}, 'debit'), 'ISSUER_PROGRAM_REQUIRED');
+  assert.equal(realCardIssuanceBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_DEBIT_CARD_ISSUER_PROGRAM_ID: 'dp1' }, 'debit'), 'CARD_PROGRAM_NOT_APPROVED');
+  assert.equal(realCardIssuanceBlocker({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_DEBIT_CARD_ISSUER_PROGRAM_ID: 'dp1',
+    GMM_DEBIT_CARD_ISSUER_PROGRAM_APPROVED: 'true' }, 'debit'),
+    'ISSUER_CUSTOMER_REQUIRED');
+  const ready = realCardIssuanceReadiness({ GMM_CARD_ISSUER_ID: 'i1',
+    GMM_DEBIT_CARD_ISSUER_PROGRAM_ID: 'dp1',
+    GMM_DEBIT_CARD_ISSUER_PROGRAM_APPROVED: 'true',
+    GMM_CARD_ISSUER_CUSTOMER_ID: 'ic1',
+    GMM_CARD_ISSUER_API_BASE_URL: 'https://issuer.example.com',
+    GMM_CARD_ISSUER_API_CREDENTIAL: 'server-side-only' }, 'debit');
+  assert.equal(ready.configured, true);
+  assert.equal(ready.blocker, null);
+  assert.ok(ready.issuer_supplies.includes('checking_link'));
+  assert.ok(!JSON.stringify(ready).includes('server-side-only'));
+});

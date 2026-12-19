@@ -1240,6 +1240,7 @@ function creditCardReadiness(env = process.env) {
     next_required_gate: nextGate ? nextGate.id : null,
     unmet_before_cvv: gatesBeforeCvv.filter((g) => !g.met).map((g) => g.id),
     reveal_channel: 'issuer_secure_channel_only',
+    real_card_issuance: realCardIssuanceReadiness(env),
     cvv_generated_by_station: false,
     cvv_on_station: false,
     cvv_stored: false,
@@ -1313,33 +1314,47 @@ function creditCardReadiness(env = process.env) {
 // sanitizes every answer to masked fields. PAN/CVV are stripped if an
 // issuer wrongly returns them; they are never stored, logged, or returned.
 // Credentials are shown only through the issuer secure credential session.
-function realCardIssuanceConfig(env = process.env) {
-  const apiBase = envText(env, 'GMM_CARD_ISSUER_API_BASE_URL');
+function realCardIssuanceConfig(env = process.env, kind = 'credit') {
+  const debit = kind === 'debit' || kind === 'virtual_debit';
+  const p = debit ? 'GMM_DEBIT_CARD_ISSUER_' : 'GMM_CARD_ISSUER_';
+  const apiBase = envText(env, p + 'API_BASE_URL') ||
+    (debit ? envText(env, 'GMM_CARD_ISSUER_API_BASE_URL') : null);
   return {
-    issuerId: envText(env, 'GMM_CARD_ISSUER_ID'),
-    programId: envText(env, 'GMM_CARD_ISSUER_PROGRAM_ID'),
-    programApproved: envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED'),
-    customerId: envText(env, 'GMM_CARD_CUSTOMER_ID') || 'corvette',
-    issuerCustomerId: envText(env, 'GMM_CARD_ISSUER_CUSTOMER_ID'),
+    kind: debit ? 'virtual_debit' : 'sponsor_credit',
+    issuerId: envText(env, p + 'ID') ||
+      (debit ? envText(env, 'GMM_CARD_ISSUER_ID') : null),
+    programId: envText(env, p + 'PROGRAM_ID'),
+    programApproved: envTrue(env, p + 'PROGRAM_APPROVED'),
+    customerId: envText(env, debit ? 'GMM_DEBIT_CARD_CUSTOMER_ID' : 'GMM_CARD_CUSTOMER_ID') || 'corvette',
+    issuerCustomerId: envText(env, p + 'CUSTOMER_ID') ||
+      (debit ? envText(env, 'GMM_CARD_ISSUER_CUSTOMER_ID') : null),
     apiBase: apiBase && isPublicHttpsUrl(apiBase) ? apiBase.replace(/\/+$/, '') : null,
-    // Server-side issuer credential (secret). Presence only is reported.
-    credentialConfigured: !!envText(env, 'GMM_CARD_ISSUER_API_CREDENTIAL'),
+    credentialConfigured: !!(envText(env, p + 'API_CREDENTIAL') ||
+      (debit && envText(env, 'GMM_CARD_ISSUER_API_CREDENTIAL'))),
+    credentialEnv: envText(env, p + 'API_CREDENTIAL') ? p + 'API_CREDENTIAL'
+      : 'GMM_CARD_ISSUER_API_CREDENTIAL',
   };
 }
-function realCardIssuanceBlocker(env = process.env) {
-  const c = realCardIssuanceConfig(env);
+function realCardIssuanceBlocker(env = process.env, kind = 'credit') {
+  const c = realCardIssuanceConfig(env, kind);
   if (!c.issuerId || !c.programId) return 'ISSUER_PROGRAM_REQUIRED';
   if (!c.programApproved) return 'CARD_PROGRAM_NOT_APPROVED';
   if (!c.issuerCustomerId) return 'ISSUER_CUSTOMER_REQUIRED';
   if (!c.apiBase || !c.credentialConfigured) return 'ISSUER_API_NOT_CONFIGURED';
   return null;
 }
-function realCardIssuanceReadiness(env = process.env) {
-  const c = realCardIssuanceConfig(env);
-  const blocker = realCardIssuanceBlocker(env);
+function realCardIssuanceReadiness(env = process.env, kind = 'credit') {
+  const c = realCardIssuanceConfig(env, kind);
+  const blocker = realCardIssuanceBlocker(env, kind);
+  const debit = c.kind === 'virtual_debit';
   return {
-    architecture: 'SUPERWOMAN_REAL_CREDIT_CARD_ISSUANCE_AND_CREDENTIAL_PROVISIONING',
-    issuer_supplies: ['card_number', 'expiration_date', 'cvv_cvc', 'card_activation', 'credit_facility'],
+    architecture: debit
+      ? 'SUPERWOMAN_REAL_DEBIT_CARD_ISSUANCE_AND_CREDENTIAL_PROVISIONING'
+      : 'SUPERWOMAN_REAL_CREDIT_CARD_ISSUANCE_AND_CREDENTIAL_PROVISIONING',
+    card_kind: c.kind,
+    issuer_supplies: debit
+      ? ['card_number', 'expiration_date', 'cvv_cvc', 'card_activation', 'checking_link']
+      : ['card_number', 'expiration_date', 'cvv_cvc', 'card_activation', 'credit_facility'],
     gmm_manufactures_credentials: false,
     configured: !blocker,
     blocker,
@@ -1389,13 +1404,13 @@ function sanitizeSecureCredentialSession(raw) {
   return { sessionId, presentationUrl, expiresAt };
 }
 // RealCardIssuer adapter: generic issuer REST contract, server-side only.
-function createRealCardIssuer(env = process.env, fetchImpl = fetchKeepAlive) {
-  const c = realCardIssuanceConfig(env);
+function createRealCardIssuer(env = process.env, fetchImpl = fetchKeepAlive, kind = 'credit') {
+  const c = realCardIssuanceConfig(env, kind);
   async function call(method, pathSuffix, body, idempotencyKey) {
     if (!c.apiBase || !c.credentialConfigured) throw new Error('ISSUER_API_NOT_CONFIGURED');
     await assertPublicHttpsUrl(c.apiBase + pathSuffix);
     const headers = { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + envText(env, 'GMM_CARD_ISSUER_API_CREDENTIAL') };
+      'Authorization': 'Bearer ' + envText(env, c.credentialEnv) };
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const res = await fetchImpl(c.apiBase + pathSuffix, { method, headers,
       body: body ? JSON.stringify(body) : undefined });
@@ -1452,8 +1467,8 @@ class SuperwomanCardIssuance {
     return this.issuer.createSecureCredentialSession(issuerCardId, customerAuthorization);
   }
 }
-function issuanceRequestFromEnv(env, idempotencyKey) {
-  const c = realCardIssuanceConfig(env);
+function issuanceRequestFromEnv(env, idempotencyKey, kind = 'credit') {
+  const c = realCardIssuanceConfig(env, kind);
   return {
     cardholder: { customerId: c.customerId, issuerCustomerId: c.issuerCustomerId },
     program: { programId: c.programId, issuerId: c.issuerId, approved: c.programApproved },
@@ -1560,6 +1575,7 @@ function walletCardEvidence(env, prefix, kind) {
     security_code_status: cvvStatus,
     cvv_ready: cvvReady,
     cvv_ready_issuer_held: cvvReady,
+    real_card_issuance: realCardIssuanceReadiness(env, kind === 'virtual_debit' ? 'debit' : 'credit'),
     cvv_generated_by_station: false,
     cvv_on_station: false,
     cvv_stored: false,
@@ -6520,34 +6536,39 @@ const server = http.createServer(async (req, res) => {
         credential_readiness: readiness.credential_readiness });
     }
 
-    if (req.method === 'GET' && pathname === '/v1/credit-card/issuance') {
+    if (req.method === 'GET' && ['/v1/credit-card/issuance', '/v1/debit-card/issuance'].includes(pathname)) {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { real_card_issuance: realCardIssuanceReadiness(),
-        credit_card: creditCardReadiness() });
+      const kind = pathname.includes('debit') ? 'debit' : 'credit';
+      return sendJson(res, 200, { real_card_issuance: realCardIssuanceReadiness(process.env, kind),
+        ...(kind === 'debit' ? { virtual_debit: walletReadiness().virtual_debit }
+          : { credit_card: creditCardReadiness() }) });
     }
     if (req.method === 'POST' && ['/v1/credit-card/issue',
-        '/v1/credit-card/activate', '/v1/credit-card/credential-session'].includes(pathname)) {
+        '/v1/credit-card/activate', '/v1/credit-card/retrieve',
+        '/v1/credit-card/credential-session', '/v1/debit-card/issue',
+        '/v1/debit-card/activate', '/v1/debit-card/retrieve',
+        '/v1/debit-card/credential-session'].includes(pathname)) {
       if (!authorize(req, res)) return;
       let body;
       try { body = JSON.parse(await readBody(req) || '{}'); }
       catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
-      const blocker = realCardIssuanceBlocker();
+      const kind = pathname.includes('debit') ? 'debit' : 'credit';
+      const blocker = realCardIssuanceBlocker(process.env, kind);
       if (blocker) return sendJson(res, 409, { error: blocker,
-        real_card_issuance: realCardIssuanceReadiness(),
-        credit_card: creditCardReadiness() });
+        real_card_issuance: realCardIssuanceReadiness(process.env, kind) });
       try {
-        const svc = new SuperwomanCardIssuance(createRealCardIssuer());
+        const svc = new SuperwomanCardIssuance(createRealCardIssuer(process.env, fetchKeepAlive, kind));
         if (pathname.endsWith('/issue')) {
           const key = String(body.idempotency_key || body.idempotencyKey || '').trim();
           if (!key || key.length > 200) {
             return sendJson(res, 422, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
           }
-          const card = await svc.issue(issuanceRequestFromEnv(process.env, key));
+          const card = await svc.issue(issuanceRequestFromEnv(process.env, key, kind));
           return sendJson(res, 200, { issued_card: card,
-            real_card_issuance: realCardIssuanceReadiness() });
+            real_card_issuance: realCardIssuanceReadiness(process.env, kind) });
         }
         const issuerCardId = String(body.issuer_card_id || body.issuerCardId ||
-          envText(process.env, 'GMM_CARD_ISSUER_CARD_ID') || '').trim();
+          envText(process.env, kind === 'debit' ? 'GMM_DEBIT_CARD_ISSUER_CARD_ID' : 'GMM_CARD_ISSUER_CARD_ID') || '').trim();
         if (!issuerCardId) return sendJson(res, 409, { error: 'ISSUER_CARD_ID_REQUIRED',
           real_card_issuance: realCardIssuanceReadiness() });
         if (pathname.endsWith('/activate')) {
@@ -6568,7 +6589,7 @@ const server = http.createServer(async (req, res) => {
           'ISSUER_API_NOT_CONFIGURED', 'ISSUER_CARD_ID_REQUIRED'];
         return sendJson(res, known.includes(code) ? 409 : 502,
           { error: known.includes(code) ? code : 'ISSUER_API_ERROR',
-            real_card_issuance: realCardIssuanceReadiness() });
+            real_card_issuance: realCardIssuanceReadiness(process.env, kind) });
       }
     }
     if (req.method === 'POST' && pathname === '/v1/credit-card/credential-check') {

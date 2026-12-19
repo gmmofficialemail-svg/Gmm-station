@@ -446,3 +446,5 @@ credentials; PAN/CVV stripped, never stored/logged/returned plain; reveal
 only through issuer secure credential session. Exact blocker when absent:
 ISSUER_PROGRAM_REQUIRED, then CARD_PROGRAM_NOT_APPROVED, then
 ISSUER_CUSTOMER_REQUIRED, then ISSUER_API_NOT_CONFIGURED.
+
+- Real card issuance extended to virtual debit (v1040phoenixcards): same RealCardIssuer verify/issue/activate/retrieve/secure credential session; issuer supplies PAN/expiry/CVV/activation/Checking link; GMM manufactures nothing; CVV secure-session only, never stored/logged/plain; exact blocker ISSUER_PROGRAM_REQUIRED when debit issuer program absent; credit issuance preserved.
