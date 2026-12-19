@@ -1428,3 +1428,135 @@ test('feedback loops exercised and measured, no money, no target claim', async (
   const direct = m.exerciseFeedbackLoops({});
   assert.equal(direct.loops.dependency_intelligence.valid, true);
 });
+
+test('external activation layer: auth, definitions, control, exact blockers', async () => {
+  assert.equal((await fetch(base + '/v1/external-activation')).status, 401);
+  const res = await fetch(base + '/v1/external-activation', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = (await res.json()).external_activation;
+  assert.equal(j.architectures_total, 31);
+  assert.match(j.count_treatment, /not_counted/);
+  assert.equal(j.parent_architecture, 'GMM_IMPLEMENTATION_ARCHITECTURE');
+  assert.equal(j.control.id, 'GMM_EXTERNAL_ACTIVATION_CONTROL');
+  assert.equal(j.control.operating_mode, 'EVIDENCE_BASED');
+  assert.equal(j.control.internal_implementation, 'TRACK_SEPARATELY');
+  assert.equal(j.control.blocker_categories.length, 9);
+  assert.equal(j.architectures.length, 7);
+  assert.ok(j.architectures.every((a) => a.counted_as_architecture === false &&
+    a.internal_implementation_status === 'implemented_internal_machinery' &&
+    a.requirements.length && a.rules.length && a.mapped_existing_machinery.length));
+  assert.equal(j.api_acceptance_is_receipt, false);
+  assert.ok(j.common_blocker_report.length > 0);
+  assert.ok(j.common_blocker_report.every((b) => b.what_is_not_connected &&
+    b.responsible_institution && b.missing_authorization &&
+    b.evidence_not_arrived.length && b.already_verified.includes('internal_machinery') &&
+    b.remains_unverified.length && b.next_authorized_action));
+  const blockers = await (await fetch(base + '/v1/external-activation/blockers',
+    { headers: auth })).json();
+  assert.equal(blockers.control.id, 'GMM_EXTERNAL_ACTIVATION_CONTROL');
+  assert.ok(blockers.common_blocker_report.length >= j.blockers.length);
+});
+
+test('outbound layer: engine flow order, current blocker, common report', async () => {
+  assert.equal((await fetch(base + '/v1/outbound-money-movement')).status, 401);
+  const res = await fetch(base + '/v1/outbound-money-movement', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = (await res.json()).outbound_money_movement;
+  assert.equal(j.architectures_total, 31);
+  assert.equal(j.architectures.length, 7);
+  assert.equal(j.engine.id, 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE');
+  assert.equal(j.engine.direction, 'OUTBOUND');
+  assert.deepEqual(j.flow.map((f) => f.stage), [
+    'SOURCE_VERIFICATION', 'FUNDS_CONFIRMATION', 'PAYMENT_AUTHORIZATION',
+    'RECIPIENT_VERIFICATION', 'EXTERNAL_RAIL_EXECUTION', 'SETTLEMENT_VERIFICATION',
+    'RECIPIENT_RECEIPT_CONFIRMATION', 'LEDGER_RECONCILIATION']);
+  assert.equal(j.engine.completion_rule, 'REQUIRE_EXTERNAL_EVIDENCE');
+  assert.equal(j.engine.blocker_categories.length, 10);
+  assert.equal(j.complete, false);
+  assert.ok(j.current_blocker && j.current_blocker.category &&
+    j.current_blocker.responsible_institution && j.current_blocker.next_authorized_action);
+  const engine = await (await fetch(base + '/v1/outbound-money-movement/engine',
+    { headers: auth })).json();
+  assert.equal(engine.engine.id, 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE');
+  assert.equal(engine.flow.length, 8);
+  const common = await (await fetch(base + '/v1/blockers', { headers: auth })).json();
+  assert.equal(common.architectures_total, 31);
+  assert.ok(common.common_blocker_report.length > 0);
+  assert.ok(common.current_outbound_blocker.category);
+});
+
+test('external/outbound units: attestation expiry conflict, reconciliation', () => {
+  const m = require('../server.js');
+  const good = { id: 'a1', provider_identity: 'provider',
+    signed_confirmation_ref: 'signed-1', transaction_reference: 'prov-1',
+    event_timestamp_ms: 1000, expires_ms: 5000, event_status: 'delivered',
+    verification_result: 'verified' };
+  assert.equal(m.evaluateAttestations([good], 2000).clean, true);
+  assert.deepEqual(m.evaluateAttestations([good], 6000).expired_ids, ['a1']);
+  const conflict = m.evaluateAttestations([good,
+    { ...good, id: 'a2', signed_confirmation_ref: 'signed-2', event_status: 'failed' }], 2000);
+  assert.equal(conflict.clean, false);
+  assert.deepEqual(conflict.conflicting_transaction_references, ['prov-1']);
+  const recon = m.reconcileExternal(
+    [{ source: 'gmm_ledger', transaction_id: 'tx-1', lineage_id: 'tx-1', amount_minor: 100, currency: 'USD', status: 'delivered' },
+     { source: 'gmm_ledger', transaction_id: 'tx-2', lineage_id: 'tx-2', amount_minor: 200, currency: 'USD', status: 'settled' },
+     { source: 'gmm_ledger', transaction_id: 'tx-3', lineage_id: 'tx-3', amount_minor: 300, currency: 'USD', status: 'settled' }],
+    [{ source: 'payment_rail', transaction_id: 'prov-1', lineage_id: 'tx-1', amount_minor: 100, currency: 'USD', status: 'delivered' },
+     { source: 'payment_rail', transaction_id: 'prov-1', lineage_id: 'tx-1', amount_minor: 100, currency: 'USD', status: 'delivered' },
+     { source: 'payment_rail', transaction_id: 'prov-2', lineage_id: 'tx-2', amount_minor: 999, currency: 'USD', status: 'failed' },
+     { source: 'payment_rail', transaction_id: 'prov-9', lineage_id: 'tx-9', amount_minor: 900, currency: 'USD', status: 'delivered' }]);
+  assert.equal(recon.clean, false);
+  assert.ok(recon.duplicate_transaction_ids.includes('payment_rail:prov-1'));
+  assert.deepEqual(recon.unmatched_internal_ids, ['tx-3']);
+  assert.deepEqual(recon.unmatched_external_ids, ['prov-9']);
+  assert.deepEqual(recon.conflicting_lineage_ids, ['tx-2']);
+  assert.ok(recon.preserved_transaction_ids.includes('prov-9'));
+});
+
+test('external/outbound complete evidence; API acceptance is not receipt', () => {
+  const m = require('../server.js');
+  const requirementEvidence = {};
+  for (const d of m.externalOutboundDefinitions()) {
+    for (const req of d.requirements) requirementEvidence[d.id + ':' + req] = true;
+  }
+  const evidence = { requirement_evidence: requirementEvidence,
+    attestations: [{ id: 'a1', provider_identity: 'provider',
+      signed_confirmation_ref: 'signed-1', transaction_reference: 'prov-1',
+      event_timestamp_ms: Date.now() - 1000, expires_ms: Date.now() + 60000,
+      event_status: 'delivered', verification_result: 'verified' }],
+    internal_records: [{ source: 'gmm_ledger', transaction_id: 'tx-1', lineage_id: 'tx-1', amount_minor: 150000, currency: 'USD', status: 'delivered' }],
+    external_records: [{ source: 'payment_rail', transaction_id: 'prov-1', lineage_id: 'tx-1', amount_minor: 150000, currency: 'USD', status: 'delivered' }],
+    api_accepted: true };
+  const complete = m.externalOutboundReport({}, evidence);
+  assert.equal(complete.external_financial_activation.external_activation_verified, true);
+  assert.equal(complete.outbound_money_movement.complete, true);
+  assert.equal(complete.outbound_money_movement.current_blocker, null);
+  const noReceipt = { ...evidence,
+    requirement_evidence: { ...requirementEvidence,
+      'GMM_RECIPIENT_RECEIPT_CONFIRMATION:recipient_receipt_evidence': false,
+      'GMM_RECIPIENT_RECEIPT_VERIFICATION:recipient_receipt_confirmation': false } };
+  const report = m.externalOutboundReport({}, noReceipt);
+  assert.equal(report.outbound_money_movement.complete, false);
+  const stage = report.outbound_money_movement.flow
+    .find((f) => f.stage === 'RECIPIENT_RECEIPT_CONFIRMATION');
+  assert.equal(stage.complete, false);
+  assert.equal(stage.blocker.category, 'RECIPIENT_RECEIPT_NOT_CONFIRMED');
+  assert.equal(report.outbound_money_movement.flow.at(-1).complete, false);
+});
+
+test('readiness and verification registry include both layers', async () => {
+  const readiness = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
+  assert.equal(readiness.architectures_total, 31);
+  assert.equal(readiness.external_activation.architectures.length, 7);
+  assert.equal(readiness.outbound_money_movement.architectures.length, 7);
+  assert.ok(readiness.common_blocker_report.length > 0);
+  const ids = readiness.verification_registry.items.map((i) => i.id);
+  assert.ok(ids.includes('external_financial_activation_layer'));
+  assert.ok(ids.includes('outbound_money_movement_layer'));
+  const verification = await (await fetch(base + '/v1/verification',
+    { headers: auth })).json();
+  assert.equal(verification.external_activation.control.id,
+    'GMM_EXTERNAL_ACTIVATION_CONTROL');
+  assert.equal(verification.outbound_money_movement.engine.id,
+    'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE');
+});

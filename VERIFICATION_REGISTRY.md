@@ -69,3 +69,16 @@ Registry architectures_total is 31. Added gates: steel_internal_machinery,
 growth_mastery_minds_activation, delivery_receipt_evidence. Institution,
 identity provider, external rail, production tests/activation, and
 recipient receipt remain evidence gates.
+
+## External Financial Activation + Outbound endpoints (2026-12-18)
+Layers/components under GMM_IMPLEMENTATION_ARCHITECTURE; architectures_total
+stays 31. Authenticated: `GET /v1/external-activation`,
+`GET /v1/external-activation/blockers`, `GET /v1/outbound-money-movement`,
+`GET /v1/outbound-money-movement/engine`, `GET /v1/blockers`. Included in
+`/v1/readiness` and `/v1/verification`; verification registry adds
+`external_financial_activation_layer` and `outbound_money_movement_layer`.
+Common blocker contract names what is not connected, responsible
+institution, missing authorization, evidence not arrived, already verified,
+remains unverified, and next authorized action. Internal implementation is
+tracked separately from external activation; API acceptance is not receipt;
+nothing external is simulated. Tests 53/53.

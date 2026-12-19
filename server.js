@@ -2578,6 +2578,567 @@ function moneyInfrastructure(env = process.env) {
     money_states: MONEY_STATES, record_counts_by_money_state: counts };
 }
 
+// ---------- External Financial Activation + Outbound layers ----------
+// Layers/components under GMM_IMPLEMENTATION_ARCHITECTURE (Growth Mastery
+// Minds), NOT new counted architectures: total stays 31 by default.
+// Internal implementation is tracked separately from real-world financial
+// activation. API acceptance is not receipt. External activity, funding,
+// issuance, transfer, settlement, and receipt are never simulated; every
+// blocker uses the common GMM_EXTERNAL_ACTIVATION_CONTROL contract naming
+// what is not connected, which institution must act, what authorization is
+// missing, what evidence has not arrived, what is already verified, what
+// remains unverified, and the next authorized action. Machinery maps onto
+// funding-rail verification, verification registry, sponsor-credit
+// lifecycle, wallet spend, outgoing preflight/submit/resume/verify,
+// delivery assurance, transaction continuity, reconciliation, and bound
+// evidence attestation — no duplicate machinery.
+const EXTERNAL_ACTIVATION_CONTROL = {
+  id: 'GMM_EXTERNAL_ACTIVATION_CONTROL',
+  parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+  layer: 'external_financial_activation',
+  counted_as_architecture: false,
+  operating_mode: 'EVIDENCE_BASED',
+  internal_implementation: 'TRACK_SEPARATELY',
+  external_activation: 'VERIFY_WITH_PROVIDER',
+  funding: 'REQUIRE_PROVIDER_CONFIRMATION',
+  issuer: 'REQUIRE_ISSUER_CONFIRMATION',
+  recipient: 'REQUIRE_RECEIPT_EVIDENCE',
+  blocker_reporting: 'EXACT_AND_TRANSPARENT',
+  success_reporting: 'EVIDENCE_REQUIRED',
+  never_simulate_external_activity: true,
+  never_hide_missing_dependencies: true,
+  blocker_categories: ['FUNDING_PROVIDER_NOT_CONNECTED', 'FUNDING_NOT_AUTHORIZED',
+    'ISSUER_NOT_CONNECTED', 'ISSUER_APPROVAL_NOT_RECEIVED', 'RECIPIENT_NOT_VERIFIED',
+    'EXTERNAL_RAIL_NOT_CONNECTED', 'REQUIRED_CREDENTIAL_NOT_PROVISIONED',
+    'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+};
+const OUTBOUND_ENGINE = {
+  id: 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE',
+  parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+  layer: 'outbound_money_movement',
+  counted_as_architecture: false,
+  direction: 'OUTBOUND',
+  flow: ['SOURCE_VERIFICATION', 'FUNDS_CONFIRMATION', 'PAYMENT_AUTHORIZATION',
+    'RECIPIENT_VERIFICATION', 'EXTERNAL_RAIL_EXECUTION', 'SETTLEMENT_VERIFICATION',
+    'RECIPIENT_RECEIPT_CONFIRMATION', 'LEDGER_RECONCILIATION'],
+  completion_rule: 'REQUIRE_EXTERNAL_EVIDENCE',
+  blocker_policy: 'REPORT_EXACT_REQUIREMENT',
+  never_simulate_success: true,
+  api_acceptance_is_receipt: false,
+  blocker_categories: ['SOURCE_NOT_CONNECTED', 'SOURCE_NOT_CONFIRMED',
+    'FUNDS_NOT_CONFIRMED', 'AUTHORIZATION_MISSING', 'RECIPIENT_NOT_VERIFIED',
+    'ISSUER_NOT_ACTIVATED', 'PAYMENT_RAIL_NOT_CONNECTED', 'TRANSFER_NOT_CONFIRMED',
+    'SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED'],
+};
+// [id, name, layer, requirements, rules, blockerCategories, mapped, institution, nextAction]
+const EXTERNAL_OUTBOUND_DEFINITIONS = [
+  ['GMM_EXTERNAL_FUNDING_VERIFICATION', 'External Funding Verification', 'external_financial_activation',
+    ['provider_identity', 'funding_source_authorization', 'available_funds_confirmation', 'funding_instructions', 'provider_transaction_reference'],
+    ['never_invent_funding', 'never_simulate_available_funds', 'require_provider_evidence', 'identify_exact_missing_requirement'],
+    ['FUNDING_PROVIDER_NOT_CONNECTED', 'FUNDING_NOT_AUTHORIZED', 'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED'],
+    ['funding_rail_verification', 'sponsorship_integration_funding_facility', 'verification_registry_funding_rail'],
+    'funding provider / Sponsorship Integration funding facility',
+    'Connect the authorized funding provider and record identity, funding authorization, available-funds confirmation, funding instructions, and provider reference evidence server-side.'],
+  ['GMM_ISSUER_ACTIVATION', 'Issuer Activation', 'external_financial_activation',
+    ['issuer_identity', 'approved_program', 'account_or_card_provisioning', 'issuer_activation_confirmation', 'issuer_transaction_authorization'],
+    ['never_claim_unissued_card', 'never_fabricate_credit', 'never_simulate_issuer_approval', 'require_issuer_evidence'],
+    ['ISSUER_NOT_CONNECTED', 'ISSUER_APPROVAL_NOT_RECEIVED', 'REQUIRED_CREDENTIAL_NOT_PROVISIONED'],
+    ['sponsor_credit_lifecycle_10_gates', 'wallet_spend_issuer_gates', 'virtual_debit_issuer_evidence', 'google_wallet_provisioning_gates'],
+    'authorized card/account issuer',
+    'Issuer approves the program, provisions the real card/account, confirms activation, and authorizes transactions; record distinct issuer evidence refs server-side. CVV stays issuer-held.'],
+  ['GMM_RECIPIENT_RECEIPT_VERIFICATION', 'Recipient Receipt Verification', 'external_financial_activation',
+    ['recipient_identity', 'destination_account_verification', 'transfer_reference', 'external_rail_confirmation', 'recipient_receipt_confirmation'],
+    ['never_assume_delivery', 'never_equate_api_acceptance_with_receipt', 'require_external_confirmation', 'preserve_transaction_traceability'],
+    ['RECIPIENT_NOT_VERIFIED', 'EXTERNAL_RAIL_NOT_CONNECTED', 'RECEIPT_NOT_CONFIRMED'],
+    ['complete_recipient_in_app', 'outgoing_verify_after', 'delivery_assurance_bound_evidence', 'recipient_provider_verification_gate'],
+    'external rail provider and recipient destination institution',
+    'Verify recipient/destination, execute through the connected rail, then obtain rail confirmation and recipient receipt evidence bound to the transfer reference.'],
+  ['GMM_EXTERNAL_PROVIDER_CONNECTION', 'External Provider Connection', 'external_financial_activation',
+    ['provider_endpoint', 'provider_credentials', 'workload_identity', 'mutual_tls_when_supported', 'provider_health_verification', 'authorization_scope'],
+    ['no_placeholder_connections', 'no_fabricated_credentials', 'no_static_api_key_authentication', 'verify_actual_provider_identity'],
+    ['FUNDING_PROVIDER_NOT_CONNECTED', 'EXTERNAL_RAIL_NOT_CONNECTED', 'REQUIRED_CREDENTIAL_NOT_PROVISIONED'],
+    ['station_identity_probe', 'funding_rail_transport_gates', 'ssrf_https_guards', 'workload_identity'],
+    'authorized external financial institution / rail provider',
+    'Provision provider-issued credentials server-side, prove workload identity (mutual TLS when supported), verify provider health and authorization scope.'],
+  ['GMM_FINANCIAL_EVIDENCE_ATTESTATION', 'Financial Evidence Attestation', 'external_financial_activation',
+    ['provider_identity', 'signed_confirmation', 'transaction_reference', 'event_timestamp', 'event_status', 'verification_result'],
+    ['preserve_evidence', 'detect_expired_evidence', 'detect_conflicting_evidence', 'never_manufacture_attestations'],
+    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+    ['bound_provider_evidence', 'evidence_hmac_pipeline', 'webhook_replay_protection', 'verification_registry_evidence_refs'],
+    'provider issuing the signed confirmation',
+    'Record signed provider confirmations with transaction reference, timestamp, status, and verification result; expired or conflicting evidence blocks the claim until resolved.'],
+  ['GMM_EXACT_BLOCKER_IDENTIFICATION', 'Exact Blocker Identification', 'external_financial_activation',
+    ['name_exact_blocker', 'identify_responsible_provider', 'identify_required_evidence', 'identify_next_authorized_action'],
+    ['never_hide_blockers', 'never_report_false_success'],
+    EXTERNAL_ACTIVATION_CONTROL.blocker_categories,
+    ['verification_registry_money_blockers', 'outgoing_preflight_blockers', 'funding_unmet_requirements', 'wallet_still_needed_gates'],
+    'institution named per blocker',
+    'Report every blocker through the common GMM_EXTERNAL_ACTIVATION_CONTROL contract; clear each only with provider evidence.'],
+  ['GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION', 'External Financial State Reconciliation', 'external_financial_activation',
+    ['gmm_ledger', 'funding_provider', 'issuer_records', 'external_rail_records', 'recipient_receipt_records'],
+    ['preserve_original_transaction_ids', 'detect_duplicate_transfers', 'detect_unmatched_transactions', 'never_invent_settlement', 'never_overwrite_conflicting_provider_evidence'],
+    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+    ['reconciliation_and_balance_verification', 'journal_netting', 'provider_reference_uniqueness', 'transaction_continuity'],
+    'funding provider, issuer, rail, and recipient records',
+    'Match GMM Ledger records to provider/issuer/rail/receipt records by preserved transaction ID and lineage; resolve duplicates, unmatched, and conflicts without overwriting provider evidence.'],
+  ['GMM_OUTBOUND_FUNDING_SOURCE', 'Outbound Funding Source', 'outbound_money_movement',
+    ['verified_funding_account', 'available_balance_confirmation', 'funding_authorization', 'provider_reference'],
+    ['never_invent_funds', 'require_provider_evidence'],
+    ['SOURCE_NOT_CONNECTED', 'SOURCE_NOT_CONFIRMED', 'FUNDS_NOT_CONFIRMED'],
+    ['funding_rail_verification', 'money_infrastructure_sources', 'sponsorship_funding_facility'],
+    'funding provider / Sponsorship Integration funding facility',
+    'Connect and confirm the authorized funding account, its available balance, funding authorization, and provider reference.'],
+  ['GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'Outbound Payment Authorization', 'outbound_money_movement',
+    ['verified_source', 'authorized_recipient', 'authorized_amount', 'transaction_permission', 'risk_and_compliance_checks'],
+    ['never_bypass_authorization', 'prevent_unauthorized_transfers'],
+    ['AUTHORIZATION_MISSING', 'RECIPIENT_NOT_VERIFIED', 'FUNDS_NOT_CONFIRMED'],
+    ['identity_before_hold', 'one_idempotent_hold', 'sponsorship_authorization', 'limits_fees_disclosure'],
+    'Superwoman authorization through Sponsorship Integration, with provider permission',
+    'Authorize only a verified source, authorized recipient and amount, with transaction permission and risk/compliance checks recorded.'],
+  ['GMM_EXTERNAL_RAIL_EXECUTION', 'External Rail Execution', 'outbound_money_movement',
+    ['connected_rail_provider', 'authenticated_provider_session', 'supported_transfer_method', 'provider_transfer_reference', 'execution_confirmation'],
+    ['never_simulate_transfer', 'prevent_duplicate_execution'],
+    ['PAYMENT_RAIL_NOT_CONNECTED', 'TRANSFER_NOT_CONFIRMED', 'AUTHORIZATION_MISSING'],
+    ['outgoing_submit_single_post', 'rail_gateway', 'alternate_rail_failover_definite_non_acceptance_only', 'idempotency_duplicate_prevention'],
+    'external payment rail provider',
+    'Connect the rail, authenticate the provider session, execute once by a supported method, and record the provider transfer reference and execution confirmation.'],
+  ['GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'Outbound Recipient Verification', 'outbound_money_movement',
+    ['recipient_identity', 'destination_account', 'destination_validation', 'recipient_authorization_when_required'],
+    ['never_invent_recipient', 'preserve_destination_integrity'],
+    ['RECIPIENT_NOT_VERIFIED'],
+    ['complete_recipient_in_app', 'recipient_validation_luhn_aba_expiry', 'recipient_provider_verification_gate', 'no_destination_pre_picked'],
+    'recipient destination institution / recipient verifier',
+    'Enter complete recipient information in the app, validate the destination, and obtain provider recipient verification evidence.'],
+  ['GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'Recipient Receipt Confirmation', 'outbound_money_movement',
+    ['external_transfer_reference', 'rail_status', 'settlement_confirmation', 'recipient_receipt_evidence'],
+    ['api_acceptance_is_not_receipt', 'never_claim_unconfirmed_delivery'],
+    ['TRANSFER_NOT_CONFIRMED', 'SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED'],
+    ['verify_after_delivery', 'delivery_assurance', 'bound_settlement_capture', 'receipt_stamped_last'],
+    'external rail provider and recipient destination',
+    'Obtain rail status, settlement confirmation, and recipient receipt evidence; API acceptance alone never completes a send.'],
+  ['GMM_OUTBOUND_TRANSACTION_RECONCILIATION', 'Outbound Transaction Reconciliation', 'outbound_money_movement',
+    ['gmm_ledger', 'funding_provider', 'payment_rail', 'settlement_provider', 'recipient_receipt'],
+    ['detect_duplicate_transfers', 'preserve_transaction_lineage', 'never_fabricate_settlement'],
+    ['SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED', 'TRANSFER_NOT_CONFIRMED'],
+    ['reconciliation_summary', 'journal_netting', 'transaction_continuity_lineage', 'provider_reference_uniqueness'],
+    'funding provider, payment rail, settlement provider, recipient',
+    'Reconcile ledger, funding, rail, settlement, and receipt records by preserved lineage; duplicates and unmatched records block completion.'],
+  ['GMM_OUTBOUND_BLOCKER_IDENTIFICATION', 'Outbound Blocker Identification', 'outbound_money_movement',
+    ['report_exact_blocker', 'identify_responsible_provider', 'identify_required_evidence'],
+    ['never_hide_blockers'],
+    OUTBOUND_ENGINE.blocker_categories,
+    ['outgoing_preflight_exact_blockers', 'verification_registry', 'send_review_activity_blocker_lines'],
+    'institution named per blocker',
+    'Surface the exact outbound blocker before any reserve and in Send/Review/Activity until provider evidence clears it.'],
+];
+function externalOutboundDefinitions() {
+  return EXTERNAL_OUTBOUND_DEFINITIONS.map(([id, name, layer, requirements, rules,
+    blockerCategories, mapped, institution, nextAction]) => ({
+    id, name, layer, parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    counted_as_architecture: false, requirements, rules,
+    blocker_categories: blockerCategories, mapped_existing_machinery: mapped,
+    responsible_institution: institution, next_authorized_action: nextAction,
+  }));
+}
+function evaluateAttestations(list, nowMs = Date.now()) {
+  const complete = (a) => !!(a.provider_identity && a.signed_confirmation_ref &&
+    a.transaction_reference && a.event_timestamp_ms > 0 && a.event_status &&
+    a.verification_result);
+  const expired = (a) => a.expires_ms != null && a.expires_ms < nowMs;
+  const byRef = {};
+  for (const a of list) {
+    if (!a.transaction_reference) continue;
+    (byRef[a.transaction_reference] = byRef[a.transaction_reference] || []).push(a);
+  }
+  const conflicts = Object.entries(byRef).filter(([, group]) =>
+    new Set(group.map((a) => String(a.event_status || '').toLowerCase())).size > 1 ||
+    new Set(group.map((a) => a.signed_confirmation_ref)).size > 1)
+    .map(([ref]) => ref).sort();
+  const valid = list.filter((a) => complete(a) && !expired(a) &&
+    String(a.verification_result).toLowerCase() === 'verified').length;
+  return { total: list.length, valid,
+    expired_ids: list.filter(expired).map((a) => a.id).sort(),
+    incomplete_ids: list.filter((a) => !complete(a)).map((a) => a.id).sort(),
+    conflicting_transaction_references: conflicts,
+    clean: list.length > 0 && valid === list.length && conflicts.length === 0 &&
+      list.every((a) => complete(a) && !expired(a)) };
+}
+function reconcileExternal(internal, external) {
+  const duplicates = (list) => {
+    const counts = {};
+    for (const r of list) {
+      const key = r.source + ':' + r.transaction_id;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return Object.entries(counts).filter(([, n]) => n > 1).map(([k]) => k).sort();
+  };
+  const group = (list) => {
+    const out = {};
+    for (const r of list) (out[r.lineage_id] = out[r.lineage_id] || []).push(r);
+    return out;
+  };
+  const ins = group(internal); const exts = group(external);
+  const matched = []; const conflicts = [];
+  const terminal = new Set(['settled', 'delivered', 'failed', 'returned', 'reversed']);
+  for (const [lineage, groupIn] of Object.entries(ins)) {
+    const groupOut = exts[lineage];
+    if (!groupOut) continue;
+    const amountConflict = groupIn.some((i) => groupOut.some((e) =>
+      e.amount_minor !== i.amount_minor || e.currency !== i.currency));
+    const statusConflict = groupIn.some((i) => groupOut.some((e) => {
+      const a = String(i.status || '').toLowerCase();
+      const b = String(e.status || '').toLowerCase();
+      return a && b && a !== b && terminal.has(a) && terminal.has(b);
+    }));
+    if (amountConflict || statusConflict) conflicts.push(lineage);
+    else matched.push(lineage);
+  }
+  const duplicateIds = [...new Set([...duplicates(internal), ...duplicates(external)])].sort();
+  const unmatchedInternal = internal.filter((r) => !exts[r.lineage_id])
+    .map((r) => r.transaction_id).sort();
+  const unmatchedExternal = external.filter((r) => !ins[r.lineage_id])
+    .map((r) => r.transaction_id).sort();
+  return { matched_lineage_ids: matched.sort(),
+    duplicate_transaction_ids: duplicateIds,
+    unmatched_internal_ids: unmatchedInternal,
+    unmatched_external_ids: unmatchedExternal,
+    conflicting_lineage_ids: conflicts.sort(),
+    preserved_transaction_ids: [...new Set(
+      [...internal, ...external].map((r) => r.transaction_id))].sort(),
+    clean: duplicateIds.length === 0 && unmatchedInternal.length === 0 &&
+      unmatchedExternal.length === 0 && conflicts.length === 0 };
+}
+function externalEvidence(env = process.env, recordList = records) {
+  const funding = fundingRailVerification(env);
+  const credit = creditCardReadiness(env);
+  const wallet = walletReadiness(env);
+  const creditGate = (id) => (credit.sponsor_gates || [])
+    .some((g) => g.id === id && g.met);
+  const receiptRecord = recordList.find((r) =>
+    r.external_receipt_verified && r.provider_reference);
+  const boundRecord = recordList.find((r) => r.bound_evidence && r.provider_reference);
+  const anyProviderRef = recordList.some((r) => r.provider_reference);
+  const latest = recordList[recordList.length - 1];
+  const recipientFormatValid = !!(latest && latest.destination &&
+    recipientProblems(latest.destination).length === 0);
+  const recipientProvider = envTrue(env, 'GMM_RECIPIENT_VERIFIER_CONFIGURED') &&
+    !!envText(env, 'GMM_RECIPIENT_PROVIDER_REF');
+  const sponsorFunding = envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
+    !!envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') &&
+    validEvidenceRef(envText(env, 'GMM_SPONSOR_FUNDING_EVIDENCE_REF'));
+  const mtlsSupported = envTrue(env, 'GMM_PROVIDER_MTLS_SUPPORTED');
+  const ev = {};
+  const set = (arch, req, value) => { ev[arch + ':' + req] = !!value; };
+  set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'provider_identity',
+    envText(env, 'GMM_RAIL_PROVIDER_REF') || envText(env, 'GMM_SPONSOR_NAME'));
+  set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'funding_source_authorization', sponsorFunding);
+  set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'available_funds_confirmation', funding.verified);
+  set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'funding_instructions',
+    envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF'));
+  set('GMM_EXTERNAL_FUNDING_VERIFICATION', 'provider_transaction_reference',
+    envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
+  set('GMM_ISSUER_ACTIVATION', 'issuer_identity',
+    envText(env, 'GMM_CARD_ISSUER_NAME') || wallet.virtual_debit.issuer_verified);
+  set('GMM_ISSUER_ACTIVATION', 'approved_program', creditGate('issuer_program_approved'));
+  set('GMM_ISSUER_ACTIVATION', 'account_or_card_provisioning',
+    creditGate('real_card_issued') || wallet.virtual_debit.issuer_verified);
+  set('GMM_ISSUER_ACTIVATION', 'issuer_activation_confirmation',
+    creditGate('issuer_activation_confirmed') || wallet.virtual_debit.issuer_verified);
+  set('GMM_ISSUER_ACTIVATION', 'issuer_transaction_authorization',
+    creditGate('authorization_settlement_verified') ||
+    wallet.virtual_debit.spendable_outside);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_identity', recipientProvider);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'destination_account_verification',
+    recipientProvider && recipientFormatValid);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'transfer_reference', anyProviderRef);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'external_rail_confirmation', !!boundRecord);
+  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_receipt_confirmation', !!receiptRecord);
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'provider_endpoint',
+    (env.GMM_RAIL_WEBHOOK_URL && isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL)) ||
+    isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL));
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'provider_credentials',
+    (env.GMM_RAIL_WEBHOOK_SECRET &&
+      env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY) ||
+    (env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD));
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'workload_identity', env.GMM_WORKLOAD_IDENTITY);
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'mutual_tls_when_supported',
+    !mtlsSupported || envTrue(env, 'GMM_PROVIDER_MTLS_CONFIGURED'));
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'provider_health_verification',
+    envTrue(env, 'GMM_PROVIDER_HEALTH_VERIFIED') &&
+    validEvidenceRef(envText(env, 'GMM_PROVIDER_HEALTH_EVIDENCE_REF')));
+  set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'authorization_scope',
+    envTrue(env, 'GMM_PROVIDER_AUTHORIZATION_SCOPE_VERIFIED') &&
+    validEvidenceRef(envText(env, 'GMM_PROVIDER_AUTHORIZATION_EVIDENCE_REF')));
+  for (const arch of ['GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION',
+    'GMM_OUTBOUND_TRANSACTION_RECONCILIATION']) {
+    set(arch, 'gmm_ledger', true);
+    set(arch, 'funding_provider', funding.verified);
+    set(arch, 'issuer_records', credit.active);
+    set(arch, 'external_rail_records', funding.verified);
+    set(arch, 'recipient_receipt_records', !!receiptRecord);
+    set(arch, 'payment_rail', funding.verified);
+    set(arch, 'settlement_provider', !!boundRecord);
+    set(arch, 'recipient_receipt', !!receiptRecord);
+  }
+  set('GMM_OUTBOUND_FUNDING_SOURCE', 'verified_funding_account', funding.verified);
+  set('GMM_OUTBOUND_FUNDING_SOURCE', 'available_balance_confirmation', funding.verified);
+  set('GMM_OUTBOUND_FUNDING_SOURCE', 'funding_authorization', sponsorFunding);
+  set('GMM_OUTBOUND_FUNDING_SOURCE', 'provider_reference',
+    envText(env, 'GMM_RAIL_PROVIDER_REF') || anyProviderRef);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'verified_source', funding.verified);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'authorized_recipient', recipientProvider);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'authorized_amount',
+    outboundConfig(env).limits.configured);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'transaction_permission', funding.verified);
+  set('GMM_OUTBOUND_PAYMENT_AUTHORIZATION', 'risk_and_compliance_checks',
+    envTrue(env, 'GMM_RISK_COMPLIANCE_VERIFIED') &&
+    validEvidenceRef(envText(env, 'GMM_RISK_COMPLIANCE_EVIDENCE_REF')));
+  set('GMM_EXTERNAL_RAIL_EXECUTION', 'connected_rail_provider', funding.verified);
+  set('GMM_EXTERNAL_RAIL_EXECUTION', 'authenticated_provider_session',
+    ev['GMM_EXTERNAL_PROVIDER_CONNECTION:provider_credentials'] &&
+    ev['GMM_EXTERNAL_PROVIDER_CONNECTION:workload_identity']);
+  set('GMM_EXTERNAL_RAIL_EXECUTION', 'supported_transfer_method',
+    configuredRails(env).length > 0);
+  set('GMM_EXTERNAL_RAIL_EXECUTION', 'provider_transfer_reference', anyProviderRef);
+  set('GMM_EXTERNAL_RAIL_EXECUTION', 'execution_confirmation', !!boundRecord);
+  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'recipient_identity', recipientProvider);
+  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'destination_account', recipientFormatValid);
+  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'destination_validation', recipientFormatValid);
+  set('GMM_OUTBOUND_RECIPIENT_VERIFICATION', 'recipient_authorization_when_required',
+    recipientProvider);
+  set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'external_transfer_reference', anyProviderRef);
+  set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'rail_status', !!boundRecord);
+  set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'settlement_confirmation', !!boundRecord);
+  set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'recipient_receipt_evidence', !!receiptRecord);
+  const attestations = recordList.filter((r) => r.bound_evidence && r.provider_reference)
+    .map((r) => ({
+      id: r.id,
+      provider_identity: r.provider || r.rail || 'bound_provider_evidence',
+      signed_confirmation_ref: r.bound_evidence.provider_reference,
+      transaction_reference: r.provider_reference,
+      event_timestamp_ms: Date.parse(r.settled_at || r.updated_at || r.created_at || '') || 0,
+      expires_ms: null,
+      event_status: r.status,
+      verification_result: r.external_receipt_verified ? 'verified' : 'bound_unverified',
+    }));
+  const internalRecords = recordList.map((r) => ({
+    source: 'gmm_ledger', transaction_id: r.id, lineage_id: r.id,
+    amount_minor: r.amount_minor, currency: r.currency || 'USD', status: r.status }));
+  const externalRecords = recordList.filter((r) => r.provider_reference).map((r) => ({
+    source: 'payment_rail', transaction_id: r.provider_reference, lineage_id: r.id,
+    amount_minor: r.amount_minor, currency: r.currency || 'USD',
+    status: r.external_receipt_verified ? 'delivered' : r.status }));
+  return { requirement_evidence: ev, attestations,
+    internal_records: internalRecords, external_records: externalRecords,
+    api_accepted: recordList.some((r) => r.stage_api_created || r.superwoman_transfer_id) };
+}
+function blockerCategoryFor(definition, requirement) {
+  const id = definition.id;
+  if (requirement.includes('credential')) return 'REQUIRED_CREDENTIAL_NOT_PROVISIONED';
+  if (id === 'GMM_EXTERNAL_FUNDING_VERIFICATION') {
+    return requirement === 'provider_identity'
+      ? 'FUNDING_PROVIDER_NOT_CONNECTED' : 'FUNDING_NOT_AUTHORIZED';
+  }
+  if (id === 'GMM_ISSUER_ACTIVATION') {
+    return requirement === 'issuer_identity'
+      ? 'ISSUER_NOT_CONNECTED' : 'ISSUER_APPROVAL_NOT_RECEIVED';
+  }
+  if (id === 'GMM_RECIPIENT_RECEIPT_VERIFICATION') {
+    if (requirement.includes('receipt')) return 'RECEIPT_NOT_CONFIRMED';
+    if (requirement.includes('rail')) return 'EXTERNAL_RAIL_NOT_CONNECTED';
+    return 'RECIPIENT_NOT_VERIFIED';
+  }
+  if (id === 'GMM_EXTERNAL_PROVIDER_CONNECTION') return 'EXTERNAL_RAIL_NOT_CONNECTED';
+  if (id === 'GMM_FINANCIAL_EVIDENCE_ATTESTATION' ||
+      id === 'GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION') {
+    return 'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED';
+  }
+  if (id === 'GMM_OUTBOUND_FUNDING_SOURCE') {
+    if (requirement === 'verified_funding_account') return 'SOURCE_NOT_CONNECTED';
+    if (requirement === 'available_balance_confirmation') return 'FUNDS_NOT_CONFIRMED';
+    return 'SOURCE_NOT_CONFIRMED';
+  }
+  if (id === 'GMM_OUTBOUND_PAYMENT_AUTHORIZATION') return 'AUTHORIZATION_MISSING';
+  if (id === 'GMM_EXTERNAL_RAIL_EXECUTION') {
+    return requirement === 'connected_rail_provider'
+      ? 'PAYMENT_RAIL_NOT_CONNECTED' : 'TRANSFER_NOT_CONFIRMED';
+  }
+  if (id === 'GMM_OUTBOUND_RECIPIENT_VERIFICATION') return 'RECIPIENT_NOT_VERIFIED';
+  if (id === 'GMM_RECIPIENT_RECEIPT_CONFIRMATION') {
+    if (requirement.includes('receipt')) return 'RECIPIENT_RECEIPT_NOT_CONFIRMED';
+    if (requirement.includes('settlement')) return 'SETTLEMENT_NOT_CONFIRMED';
+    return 'TRANSFER_NOT_CONFIRMED';
+  }
+  if (id === 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION') return 'SETTLEMENT_NOT_CONFIRMED';
+  return definition.blocker_categories[0] || 'RECEIPT_NOT_CONFIRMED';
+}
+function evaluateExternalDefinition(definition, evidence, attestation, reconciliation) {
+  const met = (req) => evidence.requirement_evidence[definition.id + ':' + req] === true ||
+    evidence.requirement_evidence[req] === true;
+  const reportingOnly = ['GMM_EXACT_BLOCKER_IDENTIFICATION',
+    'GMM_OUTBOUND_BLOCKER_IDENTIFICATION'].includes(definition.id);
+  const verified = definition.requirements.filter((req) => {
+    if (reportingOnly) return true;
+    if (definition.id === 'GMM_FINANCIAL_EVIDENCE_ATTESTATION') {
+      return attestation.clean && evidence.attestations.every((a) => {
+        if (req === 'provider_identity') return !!a.provider_identity;
+        if (req === 'signed_confirmation') return !!a.signed_confirmation_ref;
+        if (req === 'transaction_reference') return !!a.transaction_reference;
+        if (req === 'event_timestamp') return a.event_timestamp_ms > 0;
+        if (req === 'event_status') return !!a.event_status;
+        if (req === 'verification_result') {
+          return String(a.verification_result).toLowerCase() === 'verified';
+        }
+        return false;
+      });
+    }
+    if (definition.id === 'GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION' ||
+        definition.id === 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION') {
+      return reconciliation.clean && evidence.external_records.length > 0 && met(req);
+    }
+    return met(req);
+  });
+  const missing = definition.requirements.filter((r) => !verified.includes(r));
+  const externalVerified = missing.length === 0;
+  const blockers = reportingOnly ? [] : missing.map((req) => ({
+    architecture_id: definition.id,
+    category: blockerCategoryFor(definition, req),
+    what_is_not_connected: req.replace(/_/g, ' '),
+    responsible_institution: definition.responsible_institution,
+    missing_authorization: /authorization|approved|permission/.test(req)
+      ? req.replace(/_/g, ' ')
+      : 'provider authorization evidence for ' + req.replace(/_/g, ' '),
+    evidence_not_arrived: [req],
+    already_verified: [...verified, 'internal_machinery'],
+    remains_unverified: missing,
+    next_authorized_action: definition.next_authorized_action,
+    internal_implementation_status: 'implemented_internal_machinery',
+    external_activation_status: 'pending_external_evidence',
+  }));
+  return { ...definition,
+    internal_implementation_status: 'implemented_internal_machinery',
+    external_activation_status: externalVerified
+      ? 'external_activation_verified' : 'pending_external_evidence',
+    external_verified: externalVerified,
+    verified_requirements: verified, missing_requirements: missing, blockers,
+    ...evidenceBasis(externalVerified) };
+}
+function outboundFlowReport(evidence, statuses) {
+  const byId = Object.fromEntries(statuses.map((s) => [s.id, s]));
+  const req = (arch, r) => evidence.requirement_evidence[arch + ':' + r] === true;
+  const raw = {
+    SOURCE_VERIFICATION: byId.GMM_OUTBOUND_FUNDING_SOURCE.external_verified,
+    FUNDS_CONFIRMATION: req('GMM_OUTBOUND_FUNDING_SOURCE', 'available_balance_confirmation'),
+    PAYMENT_AUTHORIZATION: byId.GMM_OUTBOUND_PAYMENT_AUTHORIZATION.external_verified,
+    RECIPIENT_VERIFICATION: byId.GMM_OUTBOUND_RECIPIENT_VERIFICATION.external_verified,
+    // API acceptance is explicitly not execution confirmation.
+    EXTERNAL_RAIL_EXECUTION: byId.GMM_EXTERNAL_RAIL_EXECUTION.external_verified,
+    SETTLEMENT_VERIFICATION: req('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'settlement_confirmation'),
+    RECIPIENT_RECEIPT_CONFIRMATION: byId.GMM_RECIPIENT_RECEIPT_CONFIRMATION.external_verified,
+    LEDGER_RECONCILIATION: byId.GMM_OUTBOUND_TRANSACTION_RECONCILIATION.external_verified,
+  };
+  const stageArch = {
+    SOURCE_VERIFICATION: 'GMM_OUTBOUND_FUNDING_SOURCE',
+    FUNDS_CONFIRMATION: 'GMM_OUTBOUND_FUNDING_SOURCE',
+    PAYMENT_AUTHORIZATION: 'GMM_OUTBOUND_PAYMENT_AUTHORIZATION',
+    RECIPIENT_VERIFICATION: 'GMM_OUTBOUND_RECIPIENT_VERIFICATION',
+    EXTERNAL_RAIL_EXECUTION: 'GMM_EXTERNAL_RAIL_EXECUTION',
+    SETTLEMENT_VERIFICATION: 'GMM_RECIPIENT_RECEIPT_CONFIRMATION',
+    RECIPIENT_RECEIPT_CONFIRMATION: 'GMM_RECIPIENT_RECEIPT_CONFIRMATION',
+    LEDGER_RECONCILIATION: 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION',
+  };
+  const stageCategory = {
+    SOURCE_VERIFICATION: 'SOURCE_NOT_CONNECTED',
+    FUNDS_CONFIRMATION: 'FUNDS_NOT_CONFIRMED',
+    PAYMENT_AUTHORIZATION: 'AUTHORIZATION_MISSING',
+    RECIPIENT_VERIFICATION: 'RECIPIENT_NOT_VERIFIED',
+    EXTERNAL_RAIL_EXECUTION: 'PAYMENT_RAIL_NOT_CONNECTED',
+    SETTLEMENT_VERIFICATION: 'SETTLEMENT_NOT_CONFIRMED',
+    RECIPIENT_RECEIPT_CONFIRMATION: 'RECIPIENT_RECEIPT_NOT_CONFIRMED',
+    LEDGER_RECONCILIATION: 'SETTLEMENT_NOT_CONFIRMED',
+  };
+  let earlierComplete = true;
+  return OUTBOUND_ENGINE.flow.map((stage) => {
+    const complete = earlierComplete && !!raw[stage];
+    const status = byId[stageArch[stage]];
+    const blocker = complete ? null : (status.blockers[0] || {
+      architecture_id: status.id, category: stageCategory[stage],
+      what_is_not_connected: stage.toLowerCase().replace(/_/g, ' '),
+      responsible_institution: status.responsible_institution,
+      missing_authorization: 'external evidence for ' + stage.toLowerCase().replace(/_/g, ' '),
+      evidence_not_arrived: status.missing_requirements,
+      already_verified: [...status.verified_requirements, 'internal_machinery'],
+      remains_unverified: status.missing_requirements,
+      next_authorized_action: status.next_authorized_action,
+      internal_implementation_status: 'implemented_internal_machinery',
+      external_activation_status: 'pending_external_evidence',
+    });
+    earlierComplete = complete;
+    return { stage, complete, blocker };
+  });
+}
+function externalOutboundReport(env = process.env, evidenceOverride = null) {
+  const evidence = evidenceOverride || externalEvidence(env);
+  const attestation = evaluateAttestations(evidence.attestations || []);
+  const reconciliation = reconcileExternal(evidence.internal_records || [],
+    evidence.external_records || []);
+  const definitions = externalOutboundDefinitions();
+  const statuses = definitions.map((d) =>
+    evaluateExternalDefinition(d, evidence, attestation, reconciliation));
+  const external = statuses.filter((s) => s.layer === 'external_financial_activation');
+  const outbound = statuses.filter((s) => s.layer === 'outbound_money_movement');
+  const flow = outboundFlowReport(evidence, statuses);
+  const blockers = statuses.flatMap((s) => s.blockers);
+  return {
+    architectures_total: 31,
+    count_treatment: 'layers_under_gmm_implementation_not_counted_architectures_total_31',
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    gmm_expansion: 'Growth Mastery Minds',
+    internal_implementation_tracked_separately: true,
+    api_acceptance_is_receipt: false,
+    never_simulate_external_activity: true,
+    externally_verified: false,
+    control: EXTERNAL_ACTIVATION_CONTROL,
+    engine: OUTBOUND_ENGINE,
+    external_financial_activation: {
+      layer: 'external_financial_activation', architectures: external,
+      external_activation_verified: external.every((s) => s.external_verified),
+      blockers: external.flatMap((s) => s.blockers),
+    },
+    outbound_money_movement: {
+      layer: 'outbound_money_movement', architectures: outbound,
+      engine: OUTBOUND_ENGINE, flow,
+      complete: flow.every((s) => s.complete),
+      current_blocker: (flow.find((s) => !s.complete) || {}).blocker || null,
+      blockers: outbound.flatMap((s) => s.blockers),
+    },
+    common_blocker_report: blockers,
+    attestation, reconciliation,
+  };
+}
+function externalActivationReport(env = process.env) {
+  const report = externalOutboundReport(env);
+  return { ...report.external_financial_activation,
+    architectures_total: report.architectures_total,
+    count_treatment: report.count_treatment,
+    parent_architecture: report.parent_architecture,
+    control: report.control, common_blocker_report: report.common_blocker_report,
+    attestation: report.attestation, reconciliation: report.reconciliation,
+    internal_implementation_tracked_separately: true,
+    api_acceptance_is_receipt: false, externally_verified: false };
+}
+function outboundMoneyMovementReport(env = process.env) {
+  const report = externalOutboundReport(env);
+  return { ...report.outbound_money_movement,
+    architectures_total: report.architectures_total,
+    count_treatment: report.count_treatment,
+    parent_architecture: report.parent_architecture,
+    common_blocker_report: report.common_blocker_report,
+    attestation: report.attestation, reconciliation: report.reconciliation,
+    internal_implementation_tracked_separately: true,
+    api_acceptance_is_receipt: false, externally_verified: false };
+}
+
 // ---------- unified verification registry (all architectures) ----------
 // Every gate that can prevent money moving is named in ONE place, with the
 // architecture that owns it, what it prevents, and the external evidence
@@ -2755,6 +3316,19 @@ function verificationRegistry(env = process.env) {
       'pending_external_evidence', ['delivered_claim'],
       ['funded_provider_evidence', 'recipient_receipt_evidence'],
       'Bound provider acknowledgement/reference plus recipient receipt per send; API acceptance is not delivery.'),
+    item('external_financial_activation_layer', 'external_activation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      externalOutboundReport(env).external_financial_activation.external_activation_verified
+        ? selfAttested : pending,
+      ['external_activation_claim', 'outgoing_payout'],
+      externalOutboundReport(env).external_financial_activation.blockers
+        .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
+      'Seven External Financial Activation architectures under GMM Implementation plus GMM_EXTERNAL_ACTIVATION_CONTROL: funding, issuer, recipient receipt, provider connection, evidence attestation, exact blockers, reconciliation. Internal implementation tracked separately; provider evidence required.'),
+    item('outbound_money_movement_layer', 'outgoing', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      externalOutboundReport(env).outbound_money_movement.complete ? selfAttested : pending,
+      ['outgoing_payout'],
+      externalOutboundReport(env).outbound_money_movement.blockers
+        .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
+      'Seven Outbound architectures plus GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE flow source->funds->authorization->recipient->rail->settlement->receipt->reconciliation. Completion requires external evidence; API acceptance is not receipt.'),
   ];
   const moneyBlockers = items.filter((i) => !i.verified &&
     i.prevents.includes('outgoing_payout')).map((i) => i.id);
@@ -3174,6 +3748,38 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
     recordSteelPerformance('steel/' + what,
       Number(process.hrtime.bigint() - started) / 1e6);
     return sendJson(res, 200, payload), true;
+  }
+
+  // ----- External Financial Activation + Outbound layers (GMM) -----
+  if (method === 'GET' && seg[0] && seg[0].toLowerCase() === 'v1' &&
+      ['external-activation', 'outbound-money-movement', 'blockers']
+        .includes((seg[1] || '').toLowerCase())) {
+    if (!auth()) return true;
+    const what = seg[1].toLowerCase();
+    const sub = (seg[2] || '').toLowerCase();
+    if (what === 'external-activation') {
+      if (sub === 'blockers') {
+        const report = externalActivationReport();
+        return sendJson(res, 200, { control: report.control,
+          common_blocker_report: report.common_blocker_report,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      return sendJson(res, 200, { external_activation: externalActivationReport() }), true;
+    }
+    if (what === 'outbound-money-movement') {
+      if (sub === 'engine' || sub === 'flow') {
+        const report = outboundMoneyMovementReport();
+        return sendJson(res, 200, { engine: report.engine, flow: report.flow,
+          complete: report.complete, current_blocker: report.current_blocker,
+          architectures_total: 31, count_treatment: report.count_treatment }), true;
+      }
+      return sendJson(res, 200, { outbound_money_movement: outboundMoneyMovementReport() }), true;
+    }
+    const report = externalOutboundReport();
+    return sendJson(res, 200, { control: report.control, engine: report.engine,
+      common_blocker_report: report.common_blocker_report,
+      current_outbound_blocker: report.outbound_money_movement.current_blocker,
+      architectures_total: 31, count_treatment: report.count_treatment }), true;
   }
 
   // ----- money infrastructure -----
@@ -4169,6 +4775,9 @@ const server = http.createServer(async (req, res) => {
         wallet: walletReadiness(),
         account_identity: accountIdentityReadiness(),
         verification_registry: verificationRegistry(),
+        external_activation: externalActivationReport(),
+        outbound_money_movement: outboundMoneyMovementReport(),
+        common_blocker_report: externalOutboundReport().common_blocker_report,
         records: records.length,
       });
     }
@@ -4187,7 +4796,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && (pathname === '/v1/verification' || pathname === '/v1/verification/readiness')) {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { verification_registry: verificationRegistry() });
+      return sendJson(res, 200, { verification_registry: verificationRegistry(),
+        external_activation: externalActivationReport(),
+        outbound_money_movement: outboundMoneyMovementReport(),
+        common_blocker_report: externalOutboundReport().common_blocker_report });
     }
     if (req.method === 'GET' && pathname === '/v1/wallet/readiness') {
       if (!authorize(req, res)) return;
@@ -4273,5 +4885,8 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   completionFitReport, integrationReport, performanceReport,
   gmmImplementationReport, exerciseFeedbackLoops,
   continuityForRecord, deliveryForRecord, boundedBackoffMs,
+  externalOutboundDefinitions, externalOutboundReport, externalActivationReport,
+  outboundMoneyMovementReport, evaluateAttestations, reconcileExternal,
+  EXTERNAL_ACTIVATION_CONTROL, OUTBOUND_ENGINE,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };
