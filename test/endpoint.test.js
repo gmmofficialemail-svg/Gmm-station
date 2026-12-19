@@ -61,7 +61,11 @@ test('no outgoing path: never silently settles inside ledger, stays resumable', 
   assert.equal(j.settled_at, null);
   assert.equal(j.sponsorship.architecture, 'Sponsorship Integration');
   assert.equal(j.external_receipt_verified, false);
-  assert.equal(j.verification, 'recipient_verifies');
+  assert.equal(j.verification, 'provider_settlement_pending');
+  // Execution command id is generated at dispatch, never awaited.
+  assert.ok(j.execution_command_id);
+  assert.equal(j.command_id, j.execution_command_id);
+  assert.equal(j.receipt, null);
   assert.equal(j.destination.card_last4, '6403');
   assert.ok(!JSON.stringify(j).includes('4111110000056403'));
 });
@@ -964,7 +968,7 @@ test('audit2: verify never stamps never-submitted or terminal sends', async () =
   assert.equal(cancelled.status, 'cancelled');
 });
 
-test('audit2: webhook settled->delivered->returned with bound evidence only', async () => {
+test('audit2: webhook bound settled delivers+reconciles+receipt last, then returned', async () => {
   process.env.GMM_RAIL_WEBHOOK_SECRET = 'test-provider-secret-2';
   try {
     const m = require('../server.js');
@@ -991,8 +995,19 @@ test('audit2: webhook settled->delivered->returned with bound evidence only', as
         body: raw });
     };
     let j = await (await post({ status: 'settled' })).json();
-    assert.equal(j.status, 'settled');
-    assert.equal(j.external_receipt_verified, false);
+    // Bound provider settlement completes: delivered + ledger reconciled,
+    // receipt stamped last. No waiting for recipient receipt evidence.
+    assert.equal(j.status, 'delivered');
+    assert.equal(j.delivery_status, 'settled');
+    assert.equal(j.settlement_confirmed, true);
+    assert.ok(j.reconciled_at);
+    assert.equal(j.money_state, 'reconciled');
+    assert.equal(j.external_receipt_verified, true);
+    assert.equal(j.receipt.provider_reference, 'PROV-LIFE-1');
+    assert.ok(j.receipt_stamped_at >= j.reconciled_at);
+    assert.equal(j.next_action, 'none_settlement_confirmed');
+    assert.ok(!JSON.stringify(j.delivery_assurance.blockers)
+      .includes('receipt'));
     j = await (await post({ status: 'credited' })).json();
     assert.equal(j.status, 'delivered');
     assert.equal(j.external_receipt_verified, true);
@@ -1440,7 +1455,9 @@ test('external activation layer: auth, definitions, control, exact blockers', as
   assert.equal(j.control.id, 'GMM_EXTERNAL_ACTIVATION_CONTROL');
   assert.equal(j.control.operating_mode, 'EVIDENCE_BASED');
   assert.equal(j.control.internal_implementation, 'TRACK_SEPARATELY');
-  assert.equal(j.control.blocker_categories.length, 9);
+  assert.equal(j.control.blocker_categories.length, 8);
+  assert.ok(!j.control.blocker_categories.includes('RECEIPT_NOT_CONFIRMED'));
+  assert.equal(j.control.recipient, 'VERIFY_DESTINATION');
   assert.equal(j.architectures.length, 7);
   assert.ok(j.architectures.every((a) => a.counted_as_architecture === false &&
     a.internal_implementation_status === 'implemented_internal_machinery' &&
@@ -1469,9 +1486,11 @@ test('outbound layer: engine flow order, current blocker, common report', async 
   assert.deepEqual(j.flow.map((f) => f.stage), [
     'SOURCE_VERIFICATION', 'FUNDS_CONFIRMATION', 'PAYMENT_AUTHORIZATION',
     'RECIPIENT_VERIFICATION', 'EXTERNAL_RAIL_EXECUTION', 'SETTLEMENT_VERIFICATION',
-    'RECIPIENT_RECEIPT_CONFIRMATION', 'LEDGER_RECONCILIATION']);
+    'LEDGER_RECONCILIATION', 'RECEIPT_STAMPED_LAST']);
   assert.equal(j.engine.completion_rule, 'REQUIRE_EXTERNAL_EVIDENCE');
-  assert.equal(j.engine.blocker_categories.length, 10);
+  assert.equal(j.engine.blocker_categories.length, 9);
+  assert.ok(!j.engine.blocker_categories
+    .includes('RECIPIENT_RECEIPT_NOT_CONFIRMED'));
   assert.equal(j.complete, false);
   assert.ok(j.current_blocker && j.current_blocker.category &&
     j.current_blocker.responsible_institution && j.current_blocker.next_authorized_action);
@@ -1513,7 +1532,7 @@ test('external/outbound units: attestation expiry conflict, reconciliation', () 
   assert.ok(recon.preserved_transaction_ids.includes('prov-9'));
 });
 
-test('external/outbound complete evidence; API acceptance is not receipt', () => {
+test('external/outbound complete without receipt evidence; acceptance is not delivery', () => {
   const m = require('../server.js');
   const requirementEvidence = {};
   for (const d of m.externalOutboundDefinitions()) {
@@ -1531,17 +1550,24 @@ test('external/outbound complete evidence; API acceptance is not receipt', () =>
   assert.equal(complete.external_financial_activation.external_activation_verified, true);
   assert.equal(complete.outbound_money_movement.complete, true);
   assert.equal(complete.outbound_money_movement.current_blocker, null);
+  // Receipt evidence absent/false never blocks: bound settlement +
+  // reconciliation complete the flow, receipt stamped last.
   const noReceipt = { ...evidence,
     requirement_evidence: { ...requirementEvidence,
       'GMM_RECIPIENT_RECEIPT_CONFIRMATION:recipient_receipt_evidence': false,
       'GMM_RECIPIENT_RECEIPT_VERIFICATION:recipient_receipt_confirmation': false } };
   const report = m.externalOutboundReport({}, noReceipt);
-  assert.equal(report.outbound_money_movement.complete, false);
-  const stage = report.outbound_money_movement.flow
-    .find((f) => f.stage === 'RECIPIENT_RECEIPT_CONFIRMATION');
-  assert.equal(stage.complete, false);
-  assert.equal(stage.blocker.category, 'RECIPIENT_RECEIPT_NOT_CONFIRMED');
-  assert.equal(report.outbound_money_movement.flow.at(-1).complete, false);
+  assert.equal(report.outbound_money_movement.complete, true);
+  assert.equal(report.outbound_money_movement.current_blocker, null);
+  assert.equal(report.outbound_money_movement.flow.at(-1).stage,
+    'RECEIPT_STAMPED_LAST');
+  assert.equal(report.outbound_money_movement.flow.at(-1).complete, true);
+  assert.ok(!JSON.stringify(report.common_blocker_report)
+    .includes('RECEIPT_NOT_CONFIRMED'));
+  for (const d of m.externalOutboundDefinitions()) {
+    assert.ok(!d.requirements.some((r) => r.includes('receipt')), d.id);
+    assert.ok(!d.blocker_categories.some((c) => c.includes('RECEIPT')), d.id);
+  }
 });
 
 test('readiness and verification registry include both layers', async () => {
@@ -1580,21 +1606,23 @@ test('execution command layer: auth, eight architectures, master, chain', async 
     a.mapped_existing_machinery.length));
   assert.deepEqual(j.chain.map((s) => s.stage), [
     'COMMAND_RECEIVED', 'EXECUTION_VALIDATED', 'EXECUTION_DISPATCHED',
-    'EXECUTION_MONITORED', 'MONEY_MOVEMENT_VERIFIED', 'RECEIPT_VERIFIED',
-    'LEDGER_RECONCILED']);
+    'EXECUTION_MONITORED', 'MONEY_MOVEMENT_VERIFIED',
+    'LEDGER_RECONCILED', 'RECEIPT_STAMPED_LAST']);
   assert.deepEqual(j.sequence.map((s) => s.stage), [
     'VALIDATE_COMMAND', 'VERIFY_SOURCE', 'VERIFY_RECIPIENT',
     'AUTHORIZE_OPERATION', 'DISPATCH_PROVIDER_REQUEST',
     'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_SETTLEMENT',
-    'VERIFY_RECIPIENT_RECEIPT', 'RECONCILE_GMM_LEDGER',
+    'RECONCILE_GMM_LEDGER', 'STAMP_RECEIPT_LAST',
     'COMPLETE_EXECUTION']);
   assert.equal(j.submission_is_execution, false);
   assert.equal(j.execution_is_receipt, false);
   const master = await (await fetch(base + '/v1/execution-command/master',
     { headers: auth })).json();
   assert.equal(master.master.execution_architectures.length, 8);
-  assert.ok(Object.values(master.master.completion)
-    .every((v) => v === 'VERIFY'));
+  assert.equal(master.master.completion.settlement, 'VERIFY');
+  assert.equal(master.master.completion.ledger_reconciliation, 'VERIFY');
+  assert.equal(master.master.completion.recipient_receipt,
+    'STAMP_LAST_AFTER_SETTLEMENT_AND_RECONCILIATION');
   const chain = await (await fetch(base + '/v1/execution-command/chain',
     { headers: auth })).json();
   assert.equal(chain.chain.length, 7);
@@ -1681,7 +1709,7 @@ test('execution units: orchestrator progress, recovery, repair, parallel', () =>
   assert.equal(scheduled.reserved_by_account['acct-1'], 600);
 });
 
-test('execution completion proof: submission not execution not receipt', () => {
+test('execution completion: bound settlement + reconciliation, receipt never awaited', () => {
   const m = require('../server.js');
   const baseEv = { command_id_present: true, command_authorized: true,
     scope_valid: true, source_verified: true, recipient_verified: true,
@@ -1703,17 +1731,22 @@ test('execution completion proof: submission not execution not receipt', () => {
     settlement_evidence: true });
   assert.equal(report.completion.state, 'SETTLED');
   assert.equal(report.completion.final_complete, false);
-  assert.equal(report.current_blocker, 'recipient_receipt_evidence');
+  assert.equal(report.current_blocker, 'ledger_reconciliation');
+  // No recipient receipt evidence at all: still final-complete once
+  // bound settlement + ledger reconciliation are present.
   report = m.executionCommandReport({}, { ...baseEv,
     provider_accepted: true, provider_executed: true,
     provider_reference_present: true, provider_status_present: true,
-    settlement_evidence: true, recipient_receipt_evidence: true,
+    settlement_evidence: true, recipient_receipt_evidence: false,
     ledger_reconciled: true });
   assert.equal(report.completion.state, 'RECONCILED');
   assert.equal(report.completion.final_complete, true);
   assert.equal(report.current_blocker, null);
   assert.ok(report.chain.every((s) => s.complete));
   assert.ok(report.sequence.every((s) => s.complete));
+  assert.ok(!m.EXECUTION_REQUIRED_EVIDENCE
+    .includes('recipient_receipt_evidence'));
+  assert.ok(!m.EXECUTION_COMPLETION_STATES.includes('RECIPIENT_CONFIRMED'));
   assert.ok(report.architectures.every((a) => a.complete_for_this_send));
 });
 
@@ -2020,4 +2053,72 @@ test('builder transparency in readiness and verification registry', async () => 
   const v = await vres.json();
   assert.equal(v.builder_transparency.denominator, 12);
   assert.equal(v.verification_registry.total, 33);
+});
+
+test('command id: app-supplied accepted, generated otherwise, status by command id', async () => {
+  const supplied = await (await fetch(base + '/v1/settlements', {
+    method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-cmd-supplied-1' },
+    body: JSON.stringify({ amount_minor: 111, currency: 'USD',
+      rail: 'venmo', recipient, execution_command_id: 'cmd-app-12345678' }),
+  })).json();
+  assert.equal(supplied.execution_command_id, 'cmd-app-12345678');
+  assert.equal(supplied.command_id, 'cmd-app-12345678');
+  // Acceptance alone is not delivered.
+  assert.equal(supplied.status, 'processing');
+  assert.equal(supplied.external_receipt_verified, false);
+  const byCommand = await (await fetch(
+    base + '/v1/settlements/cmd-app-12345678', { headers: auth })).json();
+  assert.equal(byCommand.id, supplied.id);
+  const generated = await (await fetch(base + '/v1/settlements', {
+    method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-cmd-generated-1' },
+    body: JSON.stringify({ amount_minor: 222, currency: 'USD',
+      rail: 'venmo', recipient }),
+  })).json();
+  assert.match(generated.execution_command_id, /^cmd_[0-9a-f]{32}$/);
+  const conflict = await fetch(base + '/v1/settlements', {
+    method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-cmd-supplied-1' },
+    body: JSON.stringify({ amount_minor: 111, currency: 'USD',
+      rail: 'venmo', recipient, execution_command_id: 'cmd-other-87654321' }),
+  });
+  assert.equal(conflict.status, 409);
+  const invalid = await fetch(base + '/v1/settlements', {
+    method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-cmd-invalid-1' },
+    body: JSON.stringify({ amount_minor: 111, currency: 'USD',
+      rail: 'venmo', recipient, execution_command_id: 'bad id' }),
+  });
+  assert.equal(invalid.status, 400);
+});
+
+test('bound settlement capture: reconcile then receipt last; no receipt blocker', () => {
+  const m = require('../server.js');
+  const rec = { id: 'tx-bound-1', status: 'processing', amount_minor: 500,
+    currency: 'USD', rail: 'venmo', idempotency_key: 'key-bound-1',
+    destination: { kind: 'card', card_last4: '6403' },
+    sponsorship: { authorized: true },
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString() };
+  const bound = m.boundProviderEvidence(rec, {
+    provider_reference: 'PROV-BOUND-1', amount_minor: 500, currency: 'USD',
+    destination_last4: '6403', destination_kind: 'card' });
+  assert.ok(bound);
+  assert.equal(m.captureBoundSettlement(rec, bound, 'settled'), true);
+  assert.equal(rec.status, 'delivered');
+  assert.ok(rec.execution_command_id);
+  assert.ok(rec.reconciled_at);
+  assert.equal(rec.receipt.provider_reference, 'PROV-BOUND-1');
+  assert.ok(rec.receipt_stamped_at >= rec.reconciled_at);
+  assert.equal(rec.external_receipt_verified, true);
+  const delivery = m.deliveryForRecord(rec);
+  assert.equal(delivery.state, 'delivered_or_received');
+  assert.deepEqual(delivery.blockers, []);
+  assert.equal(m.continuityForRecord(rec).state, 'reconciled');
+  // A processing record shows no awaiting-receipt blocker either.
+  const pending = m.deliveryForRecord({ ...rec, status: 'processing',
+    bound_evidence: null, provider_reference: null, reconciled_at: null,
+    external_receipt_verified: false });
+  assert.ok(!pending.blockers.some((b) => b.includes('receipt')));
 });

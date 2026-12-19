@@ -123,3 +123,19 @@ non-acceptance attempts. Tests: 38/38 (`node --test test/endpoint.test.js`).
 External blockers unchanged: funded rail/API credentials + source funds,
 provider bound-evidence + idempotency contract, status/reconciliation
 channel for outcome-unknown, DNS-rebinding TOCTOU, rotate prefilled identity.
+
+## Receipt-waiting correction (2026-12-18, station)
+Waiting for receipt is out; the receipt itself stays as the final record
+stamped last. Encoded order: validate → authorize → dispatch (execution
+command id app-supplied or generated at authorize/dispatch, persisted and
+returned, sent to the API/rail) → capture provider response/reference →
+verify bound provider settlement (reference + exact amount + USD +
+destination kind/last4) → reconcile ledger → receipt stamped last.
+API/rail acceptance alone is not delivered. No receipt requirement,
+blocker (`RECEIPT_NOT_CONFIRMED` / `RECIPIENT_RECEIPT_NOT_CONFIRMED`
+removed), required-evidence entry, or completion stage remains in the
+external/outbound/execution/function registries; architecture IDs
+(`GMM_RECIPIENT_RECEIPT_VERIFICATION`,
+`GMM_RECIPIENT_RECEIPT_CONFIRMATION`, `confirm_receipt`) are kept
+compatible. Status/verify poll the provider for submitted non-terminal
+sends. Station tests: 69/69 (`npm test`).

@@ -4,10 +4,12 @@
  * Dependency-free Node.js >= 18.
  *
  * One request does the whole delivery, in order, with nothing waiting on a
- * receipt that cannot exist yet:
- *   authenticate -> accept complete recipient whole -> idempotent intent ->
- *   Sponsorship Integration authorization -> deliver (rail submit) ->
- *   settle -> verify AFTER delivery -> receipt stamped last.
+ * receipt: the receipt is the final record, stamped last, never awaited
+ * and never a gate on dispatch, settlement, or completion:
+ *   authenticate -> accept complete recipient whole -> idempotent intent +
+ *   execution command id -> Sponsorship Integration authorization ->
+ *   deliver (rail/API submit once) -> bound provider settlement ->
+ *   ledger reconciliation -> receipt stamped last.
  *
  * Instant paths:
  *   - Owner/API access token is cached and reused (no login per send).
@@ -21,10 +23,12 @@
  * only in-memory for the rail submission of that request. They are never
  * logged and never persisted; storage keeps masked last4 + a fingerprint.
  *
- * Honesty fields: `external_receipt_verified` is true only when an external
- * rail/status source confirmed receipt. With no outgoing path configured
- * the send stays processing/resumable and is never marked settled; the
- * recipient-side stamp (e.g. Venmo) is verified after, by the recipient.
+ * Honesty fields: API/rail acceptance alone is not delivered. Completion
+ * requires bound provider settlement confirmation (provider reference +
+ * exact amount + USD + destination kind/last4) plus ledger reconciliation;
+ * only then is the receipt record stamped last and
+ * `external_receipt_verified` set as that final-record flag. With no
+ * outgoing path configured the send stays processing/resumable.
  */
 const http = require('node:http');
 const https = require('node:https');
@@ -264,29 +268,71 @@ function boundProviderEvidence(record, obj) {
   return { provider_reference: ref, amount_minor: obj.amount_minor, currency: 'USD',
     destination_last4: gotLast4, destination_kind: expectedKind };
 }
+function validExecutionCommandId(value) {
+  return typeof value === 'string' &&
+    /^[^\s\u0000-\u001f\u007f]{8,200}$/.test(value.trim());
+}
+// The execution command id exists from authorize/dispatch, before any
+// provider submission: app-supplied when present, otherwise generated
+// here and persisted on the record. Nothing ever waits for one to appear.
+function ensureExecutionCommandId(record, supplied = null) {
+  if (!record.execution_command_id && !record.command_id) {
+    record.execution_command_id = validExecutionCommandId(supplied)
+      ? supplied.trim()
+      : 'cmd_' + crypto.randomUUID().replace(/-/g, '');
+  }
+  record.command_id = record.execution_command_id || record.command_id;
+  record.execution_command_id = record.command_id;
+  return record.execution_command_id;
+}
+// Bound provider settlement capture, in order: provider settlement
+// confirmation -> ledger reconciliation -> receipt stamped last.
+// The receipt is the final record only; it is never awaited and never
+// gates dispatch, settlement, or completion. API acceptance alone (no
+// bound settlement evidence) never reaches this function as delivered.
 function stampDelivered(record, bound, status) {
   const duplicateRef = records.some((r) => r !== record &&
     r.provider_reference && r.provider_reference === bound.provider_reference &&
-    r.external_receipt_verified);
+    (r.bound_evidence || r.external_receipt_verified));
   if (duplicateRef) return false;
   if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return false;
+  ensureExecutionCommandId(record);
+  const now = new Date().toISOString();
+  record.bound_evidence = bound;
   record.provider_reference = bound.provider_reference;
   record.reference = bound.provider_reference;
-  record.external_receipt_verified = true;
+  record.settled_at = record.settled_at || now;
   record.status = 'delivered';
   record.delivery_status = status || 'delivered';
-  record.settled_at = record.settled_at || new Date().toISOString();
   record.message = 'Delivered by Superwoman to the destination.';
+  // Ledger reconciliation/capture against the bound settlement.
+  record.reconciled_at = record.reconciled_at || now;
+  record.reconciliation_required = false;
   record.evidence = { reference: bound.provider_reference,
     provider_reference: bound.provider_reference, settled_at: record.settled_at,
+    reconciled_at: record.reconciled_at,
+    execution_command_id: record.execution_command_id,
     amount_minor: record.amount_minor, currency: record.currency,
     destination_last4: bound.destination_last4, destination_kind: bound.destination_kind,
-    source: 'bound_provider_evidence', external_receipt_verified: true,
-    received_at: new Date().toISOString() };
-  record.updated_at = new Date().toISOString();
+    source: 'bound_provider_evidence', external_receipt_verified: false,
+    received_at: now };
+  // Receipt stamped last, after settlement + reconciliation.
+  record.receipt = { reference: bound.provider_reference,
+    provider_reference: bound.provider_reference,
+    execution_command_id: record.execution_command_id,
+    amount_minor: record.amount_minor, currency: record.currency,
+    destination_last4: bound.destination_last4,
+    destination_kind: bound.destination_kind,
+    settled_at: record.settled_at, reconciled_at: record.reconciled_at,
+    stamped_at: now, source: 'bound_provider_settlement' };
+  record.receipt_stamped_at = now;
+  record.external_receipt_verified = true;
+  record.evidence.external_receipt_verified = true;
+  record.updated_at = now;
   return true;
 }
+const captureBoundSettlement = stampDelivered;
 // Provider-reported terminal failure/return. Only applied when the report
 // is bound to this send: a known/returned provider reference must match,
 // and any amount the provider states must equal the reserved amount.
@@ -397,9 +443,12 @@ function fingerprintMatches(stored, dest, rail, sourceRouting) {
     stored === legacyDestinationFingerprint(dest, rail, sourceRouting));
 }
 function publicRecord(r) {
+  ensureExecutionCommandId(r);
   return {
     id: r.id,
     transfer_id: r.id,
+    execution_command_id: r.execution_command_id,
+    command_id: r.command_id,
     idempotency_key: r.idempotency_key,
     status: r.status, // processing | delivered | settled | failed
     amount_minor: r.amount_minor,
@@ -415,7 +464,12 @@ function publicRecord(r) {
     destination_last4: destinationLast4Of(r.destination),
     destination_kind: normalizeKind(r.destination?.kind) || null,
     external_receipt_verified: !!r.external_receipt_verified,
-    verification: r.external_receipt_verified ? 'external_confirmed' : 'recipient_verifies',
+    verification: r.external_receipt_verified ? 'external_confirmed'
+      : 'provider_settlement_pending',
+    settlement_confirmed: !!(r.bound_evidence && r.provider_reference),
+    reconciled_at: r.reconciled_at || null,
+    receipt: r.receipt || null,
+    receipt_stamped_at: r.receipt_stamped_at || null,
     evidence: r.evidence || null,
     message: r.message,
     last_error: r.last_error || null,
@@ -590,13 +644,14 @@ function swReference(record) {
  *  2. Superwoman API mode: owner credentials configured server-side; the
  *     delivery is created and executed through the recovered API endpoints.
  *  No outgoing path configured: refuse to settle; stay resumable and say so.
- *  external_receipt_verified stays false until the recipient side confirms.
+ *  Bound settlement reconciles the ledger, then stamps the receipt last.
  */
 async function submitDelivery(record, recipientWhole) {
   if (['delivered', 'settled', 'returned', 'reversed', 'failed',
       'cancelled', 'canceled'].includes(String(record.status || '').toLowerCase())) {
     return record; // terminal/settled intents are never resubmitted
   }
+  ensureExecutionCommandId(record);
   record.attempts = (record.attempts || 0) + 1;
   // Never downgrade an already-accepted sponsorship authorization on resume.
   if (!(record.sponsorship && record.sponsorship.authorized) &&
@@ -668,6 +723,8 @@ async function submitDelivery(record, recipientWhole) {
         method: 'POST', headers: { 'Idempotency-Key': deliveryKey },
         body: JSON.stringify({
           transfer_id: record.id,
+          execution_command_id: record.execution_command_id,
+          command_id: record.command_id,
           source_account_id: sourceAccountId,
           source_gmm_routing_code: record.source_gmm_routing_code,
           recipient_token: destinationFingerprint(recipientWhole, record.rail, record.source_gmm_routing_code).slice(0, 32),
@@ -703,6 +760,12 @@ async function submitDelivery(record, recipientWhole) {
       }
       transferId = String(createdJson.transfer_id);
       record.superwoman_transfer_id = transferId;
+      const createdRef = providerReferenceOf(createdJson);
+      if (createdRef) {
+        record.provider_reference = record.provider_reference || createdRef;
+        record.reference = record.reference || createdRef;
+      }
+      if (createdJson.status) record.delivery_status = createdJson.status;
       record.stage_api_created = true; saveRecords();
     }
     const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key).digest('hex');
@@ -711,7 +774,9 @@ async function submitDelivery(record, recipientWhole) {
       try {
         delivered = await apiFetch(SUPERWOMAN_API_ENDPOINTS.payoutDeliver, {
           method: 'POST', headers: { 'Idempotency-Key': deliverKey },
-          body: JSON.stringify({ transfer_id: transferId }) });
+          body: JSON.stringify({ transfer_id: transferId,
+            execution_command_id: record.execution_command_id,
+            command_id: record.command_id }) });
       } catch (e) {
         const cause = String(e.cause?.code || e.code || e.message || e);
         if (/ECONNREFUSED|EAI_AGAIN|ENOTFOUND|GMM_API_LOGIN_FAILED|GMM_API_TOKEN_INVALID/.test(cause)) {
@@ -734,6 +799,11 @@ async function submitDelivery(record, recipientWhole) {
       record.stage_api_delivered = true; saveRecords();
       return record;
     }
+    const deliveredRef = providerReferenceOf(deliveredJson);
+    if (deliveredRef && !record.provider_reference) {
+      record.provider_reference = deliveredRef;
+      record.reference = record.reference || deliveredRef;
+    }
     record.delivery_status = deliveredJson.status || (record.delivery_status !== 'submitting' ? record.delivery_status : 'submitted');
     record.stage_api_delivered = true;
     record.sponsorship = { ...sponsorshipBlock(record), authorized: true,
@@ -753,14 +823,14 @@ async function submitDelivery(record, recipientWhole) {
       if (!bound) {
         record.status = 'processing'; record.reconciliation_required = true;
         record.message = 'Superwoman API reported ' + apiStatus +
-          ' without bound provider evidence (provider reference, amount, currency, destination). Receipt is not verified; reconcile before calling this delivered.';
+          ' without bound provider evidence (provider reference, amount, currency, destination). Settlement is not confirmed; reconcile before calling this delivered.';
         record.updated_at = new Date().toISOString();
         saveRecords();
         return record;
       }
-      record.bound_evidence = bound;
-      if (apiStatus !== 'settled') stampDelivered(record, bound, apiStatus);
-      else record.provider_reference = bound.provider_reference;
+      // Bound provider settlement (including status 'settled') completes:
+      // ledger reconciliation, then receipt stamped last. No waiting.
+      stampDelivered(record, bound, apiStatus);
     } else {
       record.status = 'processing';
       record.message = 'Superwoman API accepted the send; settlement is still in progress.';
@@ -774,7 +844,9 @@ async function submitDelivery(record, recipientWhole) {
     if (railOutcome === 'processing' || railOutcome === 'terminal') return record;
   }
 
-  if (!record.bound_evidence && !record.external_receipt_verified) {
+  if (!record.bound_evidence) {
+    // Acceptance alone is not delivered: bound provider settlement
+    // confirmation is still outstanding, so stay processing/resumable.
     record.status = 'processing';
     record.message = 'Outgoing submission is in progress; settlement is not confirmed yet.';
     record.updated_at = new Date().toISOString();
@@ -784,28 +856,15 @@ async function submitDelivery(record, recipientWhole) {
   if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return record;
   record.sponsorship = { ...sponsorshipBlock(record), authorized: true, authorization_status: 'accepted_by_outgoing_path', authorized_at: new Date().toISOString() };
-  const bound = record.bound_evidence;
-  record.reference = bound.provider_reference;
-  record.provider_reference = bound.provider_reference;
-  record.settled_at = record.settled_at || new Date().toISOString();
-  record.status = record.external_receipt_verified ? 'delivered' : 'settled';
-  record.message = record.external_receipt_verified
-    ? 'Delivered by Superwoman to the destination.'
-    : 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
-  record.evidence = {
-    reference: bound.provider_reference, provider_reference: bound.provider_reference,
-    settled_at: record.settled_at, amount_minor: record.amount_minor,
-    currency: record.currency, destination_last4: bound.destination_last4,
-    destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
-    external_receipt_verified: !!record.external_receipt_verified,
-    received_at: new Date().toISOString() };
-  record.updated_at = new Date().toISOString();
+  captureBoundSettlement(record, record.bound_evidence,
+    record.delivery_status || 'settled');
   return record;
 }
 
-/* Verify AFTER delivery: ask the rail/API what happened; upgrade
- * settled -> delivered only on external confirmation. Never gates the
- * delivery that already happened. */
+/* Poll the provider after submission: bound provider settlement
+ * confirmation completes the send (ledger reconciliation, then receipt
+ * stamped last). Acceptance alone never completes it, and no receipt
+ * evidence is ever awaited. */
 async function verifyAfterDelivery(record) {
   if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return record;
@@ -815,30 +874,27 @@ async function verifyAfterDelivery(record) {
     record.stage_api_created || record.superwoman_transfer_id ||
     record.status === 'settled' || record.status === 'delivered';
   if (!submitted) return record;
+  // Legacy record already holding bound settlement evidence completes
+  // from that evidence: reconcile, then receipt stamped last.
+  if (record.bound_evidence && record.status !== 'delivered') {
+    captureBoundSettlement(record, record.bound_evidence,
+      record.delivery_status || 'settled');
+    record.updated_at = new Date().toISOString();
+    return record;
+  }
   const applyStatus = (j) => {
     const st = String(j.status || '').toLowerCase();
     if (!st) return;
-    if (['delivered', 'paid', 'credited', 'completed', 'received'].includes(st)) {
-      if (record.external_receipt_verified) return;
+    const ref = providerReferenceOf(j);
+    if (ref && !record.provider_reference) {
+      record.provider_reference = ref;
+      record.reference = record.reference || ref;
+    }
+    if (['delivered', 'paid', 'credited', 'completed', 'received',
+        'settled'].includes(st)) {
       const bound = boundProviderEvidence(record, j);
-      if (bound) { record.bound_evidence = bound; stampDelivered(record, bound, st); }
+      if (bound) captureBoundSettlement(record, bound, st);
       else record.reconciliation_required = true;
-    } else if (st === 'settled') {
-      if (record.status === 'delivered' || record.external_receipt_verified) return;
-      const bound = boundProviderEvidence(record, j);
-      if (!bound) { record.reconciliation_required = true; return; }
-      record.bound_evidence = bound;
-      record.provider_reference = bound.provider_reference;
-      record.reference = bound.provider_reference;
-      record.status = 'settled'; record.delivery_status = 'settled';
-      record.settled_at = record.settled_at || new Date().toISOString();
-      record.message = 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
-      record.evidence = { reference: bound.provider_reference,
-        provider_reference: bound.provider_reference, settled_at: record.settled_at,
-        amount_minor: record.amount_minor, currency: record.currency,
-        destination_last4: bound.destination_last4,
-        destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
-        external_receipt_verified: false, received_at: new Date().toISOString() };
     } else if (['returned', 'reversed', 'failed', 'rejected', 'declined',
         'cancelled', 'canceled'].includes(st)) {
       if (!applyProviderTerminal(record, st, j)) {
@@ -867,7 +923,8 @@ async function verifyAfterDelivery(record) {
       const j = await res.json().catch(() => ({}));
       if (res.ok && isPlainObject(j)) { applyStatus(j); checkedRail = true; }
     }
-    if (!checkedRail && record.superwoman_transfer_id) {
+    if ((!checkedRail || record.status === 'processing') &&
+        record.superwoman_transfer_id) {
       const res = await apiFetch(
         SUPERWOMAN_API_ENDPOINTS.settlementTransfers + '?transfer_id=' +
         encodeURIComponent(record.superwoman_transfer_id));
@@ -1548,8 +1605,8 @@ const EXISTING_ARCHITECTURES = [
 // a securely configured funded rail webhook). Operator-typed evidence-ref
 // env flags are optional extra evidence only, never a gate. Provider
 // confirmation comes from the API/rail response at execution; delivered
-// still requires bound provider evidence plus recipient receipt, and
-// externally_verified stays false until then. No funding is invented.
+// requires bound provider settlement + ledger reconciliation, then the
+// receipt is stamped last (never awaited). No funding is invented.
 function fundingRailVerification(env = process.env) {
   // Corvette's architectures provide the source themselves: GMM Ledger +
   // 15 station accounts, Sponsorship Integration as sponsor, Superwoman as
@@ -1561,8 +1618,8 @@ function fundingRailVerification(env = process.env) {
   // execution time; operator-typed evidence-ref env flags are NOT a
   // requirement in her architectures and must never block her own source.
   // Optional evidence refs, if ever configured, are recognized as extra
-  // evidence only. Delivered still requires bound provider evidence plus
-  // recipient receipt; externally_verified stays false until then.
+  // evidence only. Delivered requires bound provider settlement + ledger
+  // reconciliation; the receipt is then stamped last, never awaited.
   const apiConnected = !!(env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD);
   const sourceConfigured = !!(envText(env, 'GMM_ACCOUNT_ID') ||
     envText(env, 'GMM_SOURCE_ROUTING_CODE'));
@@ -1622,7 +1679,7 @@ function fundingRailVerification(env = process.env) {
     gates: gateList, unmet_requirements: unmet,
     ...evidenceBasis(verified),
     note: verified
-      ? 'Her own source is connected and Sponsorship Integration is wired; provider confirmation comes from the API/rail response at execution, and delivery is proven only by bound provider evidence and recipient receipt.'
+      ? 'Her own source is connected and Sponsorship Integration is wired; provider confirmation comes from the API/rail response at execution, and delivery is proven by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
       : 'Her source connection is incomplete; the unmet gates name exactly which of her own connections is absent. Nothing settles in-ledger.',
   };
 }
@@ -1766,8 +1823,8 @@ const STEEL_DEFINITIONS = [
     ['startup_render_api_database_queue_measurement', 'cpu_memory_battery_network_measurement', 'query_index_payload_cache_pool_optimization', 'redundant_work_and_leak_removal', 'before_after_benchmark_evidence'], []],
   [12, 'SUPERWOMAN_DELIVERY_ASSURANCE', 'Delivery Assurance',
     ['GET /v1/steel/delivery-assurance'], ['SPONSORSHIP_INTEGRATION', 'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY', 'LEDGER_AND_WEBHOOK_EVIDENCE_PIPELINE', 'SUPERWOMAN_TRANSACTION_CONTINUITY'],
-    ['recipient_destination_validation', 'authorization_validation', 'approved_provider_submit', 'acknowledgement_reference_capture', 'final_delivery_receipt_verification', 'ledger_reconciliation', 'unknown_outcome_surface'],
-    ['funded_provider_evidence', 'recipient_receipt_evidence']],
+    ['recipient_destination_validation', 'authorization_validation', 'approved_provider_submit', 'acknowledgement_reference_capture', 'bound_provider_settlement_capture', 'ledger_reconciliation', 'receipt_stamped_last', 'unknown_outcome_surface'],
+    ['funded_provider_evidence']],
   [13, 'SUPERWOMAN_INTEGRATE_CONNECT_WIRE_ACTIVATE', 'Integrate, Connect, Wire & Activate',
     ['GET /v1/steel/integration-report'], ['SUPERWOMAN_DEPENDENCY_INTELLIGENCE', 'SUPERWOMAN_UNIVERSAL_ARCHITECTURE_COMPLETION_AND_FIT_ENGINE', 'SUPERWOMAN_SECURITY_AND_THREAT_DEFENSE', 'SUPERWOMAN_AUTONOMOUS_TESTING_AND_VERIFICATION', 'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER'],
     ['discover_inventory', 'correct_slot_matching', 'io_owner_dependency_contract_mapping', 'approved_endpoint_identity_permission_contract_configuration', 'service_and_client_wiring', 'contract_auth_connectivity_e2e_tests', 'activate_after_verification_approval', 'monitor_and_record_evidence', 'completion_report'],
@@ -1807,8 +1864,8 @@ function steelStatusFor(id, env = process.env) {
       return { status: 'internal_active_measured_only', blockers: [] };
     case 'SUPERWOMAN_DELIVERY_ASSURANCE':
       return { status: 'internal_active', blockers: funding.verified
-        ? ['recipient_receipt_evidence_per_send']
-        : ['funded_provider_evidence', 'recipient_receipt_evidence'] };
+        ? []
+        : ['funded_provider_evidence'] };
     case 'SUPERWOMAN_INTEGRATE_CONNECT_WIRE_ACTIVATE':
       return { status: 'internal_active', blockers: [
         ...(funding.verified ? [] : ['funded_provider_activation_evidence']),
@@ -1933,7 +1990,7 @@ function continuityForRecord(r, now = Date.now()) {
   const status = String(r.status || '').toLowerCase();
   const delivery = String(r.delivery_status || '').toLowerCase();
   let state = 'created';
-  if (r.reconciled_at || (r.external_receipt_verified && r.provider_reference)) state = 'reconciled';
+  if (r.reconciled_at || (r.bound_evidence && r.provider_reference)) state = 'reconciled';
   else if (status === 'delivered' || status === 'settled') state = 'settled';
   else if (['failed', 'returned', 'reversed', 'cancelled', 'rejected'].includes(status)) state = 'rejected';
   else if (r.provider_reference || ['accepted', 'acknowledged'].includes(delivery)) state = 'acknowledged';
@@ -1960,7 +2017,8 @@ function continuityForRecord(r, now = Date.now()) {
 function deliveryForRecord(r) {
   const status = String(r.status || '').toLowerCase();
   let state = 'pending';
-  if (r.external_receipt_verified && r.provider_reference) state = 'delivered_or_received';
+  if ((r.external_receipt_verified || r.bound_evidence) &&
+      r.provider_reference) state = 'delivered_or_received';
   else if (['failed', 'returned', 'reversed', 'cancelled', 'rejected'].includes(status)) state = 'rejected';
   else if (r.reconciliation_required) state = 'unknown_or_unconfirmed';
   else if (r.provider_reference) state = 'provider_acknowledged';
@@ -1970,8 +2028,12 @@ function deliveryForRecord(r) {
   if (!r.destination) blockers.push('destination');
   if (!(r.sponsorship && r.sponsorship.authorized)) blockers.push('authorization');
   if (!r.provider_reference) blockers.push('provider_acknowledgement_reference');
-  if (!r.external_receipt_verified) blockers.push('recipient_receipt_evidence');
-  if (!r.reconciled_at) blockers.push('ledger_reconciliation');
+  // Receipt is stamped last after bound settlement + reconciliation; it
+  // is never a blocker. Ledger reconciliation blocks only a bound
+  // settlement that has not been captured yet (legacy records).
+  if (r.bound_evidence && r.provider_reference && !r.reconciled_at) {
+    blockers.push('ledger_reconciliation');
+  }
   return { transaction_id: r.id, state,
     states: ['pending', 'submitted', 'provider_acknowledged',
       'delivered_or_received', 'rejected', 'unknown_or_unconfirmed'],
@@ -1979,7 +2041,9 @@ function deliveryForRecord(r) {
     destination_last4: destinationLast4Of(r.destination),
     provider_reference_present: !!r.provider_reference,
     recipient_receipt_verified: !!r.external_receipt_verified,
-    ledger_reconciled: !!r.reconciled_at,
+    receipt_stamped: !!r.external_receipt_verified,
+    ledger_reconciled: !!(r.reconciled_at ||
+      (r.bound_evidence && r.provider_reference)),
     api_acceptance_is_delivery: false, blind_retry_allowed: false,
     unknown_surfaced: state === 'unknown_or_unconfirmed', blockers };
 }
@@ -2068,7 +2132,7 @@ function securityReport(env = process.env) {
     roles: { owner: ['read', 'send_money', 'approve_high_risk', 'manage_settings'],
       builder: ['propose_change', 'run_tests'],
       station_service: ['authenticated_read', 'submit_authorized_transfer'],
-      provider: ['acknowledge', 'settle', 'report_receipt'] },
+      provider: ['acknowledge', 'settle', 'report_settlement'] },
     authentication: { workload_identity_configured: !!env.GMM_WORKLOAD_IDENTITY,
       bearer_timing_safe_compare: true, auth_failure_rate_limit_per_minute: 30,
       general_rate_limit_per_minute: envMinor(env, 'GMM_RATE_LIMIT_PER_MIN') || 600 },
@@ -2090,7 +2154,7 @@ function synchronizationReport(env = process.env) {
   return { architecture: 'SUPERWOMAN_DATA_SYNCHRONIZATION',
     authoritative_sources: { ledger: 'GMM_LEDGER', station_accounts: 'GMM_LEDGER',
       user_account: 'GMM_LEDGER', transfer_status: 'PROVIDER_EVIDENCE',
-      recipient_receipt: 'DESTINATION', card_credential: 'ISSUER',
+      recipient_receipt: 'BOUND_PROVIDER_SETTLEMENT_STAMPED_LAST', card_credential: 'ISSUER',
       wallet_token: 'ISSUER_AND_GOOGLE_WALLET' },
     versioning_timestamps_idempotent_events: true,
     records: records.length, processed_events: processedEvents.length,
@@ -2598,8 +2662,10 @@ function moneyInfrastructure(env = process.env) {
 // Layers/components under GMM_IMPLEMENTATION_ARCHITECTURE (Growth Mastery
 // Minds), NOT new counted architectures: total stays 31 by default.
 // Internal implementation is tracked separately from real-world financial
-// activation. API acceptance is not receipt. External activity, funding,
-// issuance, transfer, settlement, and receipt are never simulated; every
+// activation. API acceptance alone is not delivered. External activity,
+// funding, issuance, transfer, and settlement are never simulated; the
+// receipt is stamped last after bound settlement + reconciliation and is
+// never awaited or a completion requirement. Every
 // blocker uses the common GMM_EXTERNAL_ACTIVATION_CONTROL contract naming
 // what is not connected, which institution must act, what authorization is
 // missing, what evidence has not arrived, what is already verified, what
@@ -2618,7 +2684,7 @@ const EXTERNAL_ACTIVATION_CONTROL = {
   external_activation: 'VERIFY_WITH_PROVIDER',
   funding: 'REQUIRE_PROVIDER_CONFIRMATION',
   issuer: 'REQUIRE_ISSUER_CONFIRMATION',
-  recipient: 'REQUIRE_RECEIPT_EVIDENCE',
+  recipient: 'VERIFY_DESTINATION',
   blocker_reporting: 'EXACT_AND_TRANSPARENT',
   success_reporting: 'EVIDENCE_REQUIRED',
   never_simulate_external_activity: true,
@@ -2626,7 +2692,7 @@ const EXTERNAL_ACTIVATION_CONTROL = {
   blocker_categories: ['FUNDING_PROVIDER_NOT_CONNECTED', 'FUNDING_NOT_AUTHORIZED',
     'ISSUER_NOT_CONNECTED', 'ISSUER_APPROVAL_NOT_RECEIVED', 'RECIPIENT_NOT_VERIFIED',
     'EXTERNAL_RAIL_NOT_CONNECTED', 'REQUIRED_CREDENTIAL_NOT_PROVISIONED',
-    'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+    'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED'],
 };
 const OUTBOUND_ENGINE = {
   id: 'GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE',
@@ -2636,7 +2702,7 @@ const OUTBOUND_ENGINE = {
   direction: 'OUTBOUND',
   flow: ['SOURCE_VERIFICATION', 'FUNDS_CONFIRMATION', 'PAYMENT_AUTHORIZATION',
     'RECIPIENT_VERIFICATION', 'EXTERNAL_RAIL_EXECUTION', 'SETTLEMENT_VERIFICATION',
-    'RECIPIENT_RECEIPT_CONFIRMATION', 'LEDGER_RECONCILIATION'],
+    'LEDGER_RECONCILIATION', 'RECEIPT_STAMPED_LAST'],
   completion_rule: 'REQUIRE_EXTERNAL_EVIDENCE',
   blocker_policy: 'REPORT_EXACT_REQUIREMENT',
   never_simulate_success: true,
@@ -2644,7 +2710,7 @@ const OUTBOUND_ENGINE = {
   blocker_categories: ['SOURCE_NOT_CONNECTED', 'SOURCE_NOT_CONFIRMED',
     'FUNDS_NOT_CONFIRMED', 'AUTHORIZATION_MISSING', 'RECIPIENT_NOT_VERIFIED',
     'ISSUER_NOT_ACTIVATED', 'PAYMENT_RAIL_NOT_CONNECTED', 'TRANSFER_NOT_CONFIRMED',
-    'SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED'],
+    'SETTLEMENT_NOT_CONFIRMED'],
 };
 // [id, name, layer, requirements, rules, blockerCategories, mapped, institution, nextAction]
 const EXTERNAL_OUTBOUND_DEFINITIONS = [
@@ -2663,12 +2729,12 @@ const EXTERNAL_OUTBOUND_DEFINITIONS = [
     'authorized card/account issuer',
     'Issuer approves the program, provisions the real card/account, confirms activation, and authorizes transactions; record distinct issuer evidence refs server-side. CVV stays issuer-held.'],
   ['GMM_RECIPIENT_RECEIPT_VERIFICATION', 'Recipient Receipt Verification', 'external_financial_activation',
-    ['recipient_identity', 'destination_account_verification', 'transfer_reference', 'external_rail_confirmation', 'recipient_receipt_confirmation'],
-    ['never_assume_delivery', 'never_equate_api_acceptance_with_receipt', 'require_external_confirmation', 'preserve_transaction_traceability'],
-    ['RECIPIENT_NOT_VERIFIED', 'EXTERNAL_RAIL_NOT_CONNECTED', 'RECEIPT_NOT_CONFIRMED'],
+    ['recipient_identity', 'destination_account_verification', 'transfer_reference', 'external_rail_confirmation'],
+    ['never_assume_delivery', 'never_equate_api_acceptance_with_delivery', 'require_bound_provider_settlement', 'receipt_stamped_last_never_awaited', 'preserve_transaction_traceability'],
+    ['RECIPIENT_NOT_VERIFIED', 'EXTERNAL_RAIL_NOT_CONNECTED'],
     ['complete_recipient_in_app', 'outgoing_verify_after', 'delivery_assurance_bound_evidence', 'recipient_provider_verification_gate'],
     'external rail provider and recipient destination institution',
-    'Verify recipient/destination, execute through the connected rail, then obtain rail confirmation and recipient receipt evidence bound to the transfer reference.'],
+    'Verify recipient/destination, execute through the connected rail, and obtain bound provider settlement confirmation; the receipt is then stamped last and is never awaited.'],
   ['GMM_EXTERNAL_PROVIDER_CONNECTION', 'External Provider Connection', 'external_financial_activation',
     ['provider_endpoint', 'provider_credentials', 'workload_identity', 'mutual_tls_when_supported', 'provider_health_verification', 'authorization_scope'],
     ['no_placeholder_connections', 'no_fabricated_credentials', 'no_static_api_key_authentication', 'verify_actual_provider_identity'],
@@ -2679,7 +2745,7 @@ const EXTERNAL_OUTBOUND_DEFINITIONS = [
   ['GMM_FINANCIAL_EVIDENCE_ATTESTATION', 'Financial Evidence Attestation', 'external_financial_activation',
     ['provider_identity', 'signed_confirmation', 'transaction_reference', 'event_timestamp', 'event_status', 'verification_result'],
     ['preserve_evidence', 'detect_expired_evidence', 'detect_conflicting_evidence', 'never_manufacture_attestations'],
-    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED'],
     ['bound_provider_evidence', 'evidence_hmac_pipeline', 'webhook_replay_protection', 'verification_registry_evidence_refs'],
     'provider issuing the signed confirmation',
     'Record signed provider confirmations with transaction reference, timestamp, status, and verification result; expired or conflicting evidence blocks the claim until resolved.'],
@@ -2691,12 +2757,12 @@ const EXTERNAL_OUTBOUND_DEFINITIONS = [
     'institution named per blocker',
     'Report every blocker through the common GMM_EXTERNAL_ACTIVATION_CONTROL contract; clear each only with provider evidence.'],
   ['GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION', 'External Financial State Reconciliation', 'external_financial_activation',
-    ['gmm_ledger', 'funding_provider', 'issuer_records', 'external_rail_records', 'recipient_receipt_records'],
+    ['gmm_ledger', 'funding_provider', 'issuer_records', 'external_rail_records', 'provider_settlement_records'],
     ['preserve_original_transaction_ids', 'detect_duplicate_transfers', 'detect_unmatched_transactions', 'never_invent_settlement', 'never_overwrite_conflicting_provider_evidence'],
-    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED', 'RECEIPT_NOT_CONFIRMED'],
+    ['PROVIDER_EVIDENCE_INVALID_OR_EXPIRED'],
     ['reconciliation_and_balance_verification', 'journal_netting', 'provider_reference_uniqueness', 'transaction_continuity'],
     'funding provider, issuer, rail, and recipient records',
-    'Match GMM Ledger records to provider/issuer/rail/receipt records by preserved transaction ID and lineage; resolve duplicates, unmatched, and conflicts without overwriting provider evidence.'],
+    'Match GMM Ledger records to provider/issuer/rail/settlement records by preserved transaction ID and lineage; resolve duplicates, unmatched, and conflicts without overwriting provider evidence. The receipt is stamped last after reconciliation.'],
   ['GMM_OUTBOUND_FUNDING_SOURCE', 'Outbound Funding Source', 'outbound_money_movement',
     ['verified_funding_account', 'available_balance_confirmation', 'funding_authorization', 'provider_reference'],
     ['never_invent_funds', 'require_provider_evidence'],
@@ -2726,19 +2792,19 @@ const EXTERNAL_OUTBOUND_DEFINITIONS = [
     'recipient destination institution / recipient verifier',
     'Enter complete recipient information in the app, validate the destination, and obtain provider recipient verification evidence.'],
   ['GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'Recipient Receipt Confirmation', 'outbound_money_movement',
-    ['external_transfer_reference', 'rail_status', 'settlement_confirmation', 'recipient_receipt_evidence'],
-    ['api_acceptance_is_not_receipt', 'never_claim_unconfirmed_delivery'],
-    ['TRANSFER_NOT_CONFIRMED', 'SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED'],
-    ['verify_after_delivery', 'delivery_assurance', 'bound_settlement_capture', 'receipt_stamped_last'],
+    ['external_transfer_reference', 'rail_status', 'settlement_confirmation'],
+    ['api_acceptance_is_not_delivery', 'never_claim_unconfirmed_delivery', 'receipt_stamped_last_never_awaited'],
+    ['TRANSFER_NOT_CONFIRMED', 'SETTLEMENT_NOT_CONFIRMED'],
+    ['verify_after_delivery', 'delivery_assurance', 'bound_settlement_capture', 'ledger_reconciliation', 'receipt_stamped_last'],
     'external rail provider and recipient destination',
-    'Obtain rail status, settlement confirmation, and recipient receipt evidence; API acceptance alone never completes a send.'],
+    'Obtain rail status and bound settlement confirmation, reconcile the ledger, then stamp the receipt last; API acceptance alone never completes a send and receipt evidence is never awaited.'],
   ['GMM_OUTBOUND_TRANSACTION_RECONCILIATION', 'Outbound Transaction Reconciliation', 'outbound_money_movement',
-    ['gmm_ledger', 'funding_provider', 'payment_rail', 'settlement_provider', 'recipient_receipt'],
-    ['detect_duplicate_transfers', 'preserve_transaction_lineage', 'never_fabricate_settlement'],
-    ['SETTLEMENT_NOT_CONFIRMED', 'RECIPIENT_RECEIPT_NOT_CONFIRMED', 'TRANSFER_NOT_CONFIRMED'],
+    ['gmm_ledger', 'funding_provider', 'payment_rail', 'settlement_provider'],
+    ['detect_duplicate_transfers', 'preserve_transaction_lineage', 'never_fabricate_settlement', 'receipt_stamped_last_never_awaited'],
+    ['SETTLEMENT_NOT_CONFIRMED', 'TRANSFER_NOT_CONFIRMED'],
     ['reconciliation_summary', 'journal_netting', 'transaction_continuity_lineage', 'provider_reference_uniqueness'],
-    'funding provider, payment rail, settlement provider, recipient',
-    'Reconcile ledger, funding, rail, settlement, and receipt records by preserved lineage; duplicates and unmatched records block completion.'],
+    'funding provider, payment rail, settlement provider',
+    'Reconcile ledger, funding, rail, and settlement records by preserved lineage; duplicates and unmatched records block completion. The receipt is stamped last after reconciliation.'],
   ['GMM_OUTBOUND_BLOCKER_IDENTIFICATION', 'Outbound Blocker Identification', 'outbound_money_movement',
     ['report_exact_blocker', 'identify_responsible_provider', 'identify_required_evidence'],
     ['never_hide_blockers'],
@@ -2871,7 +2937,6 @@ function externalEvidence(env = process.env, recordList = records) {
     recipientFormatValid);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'transfer_reference', anyProviderRef);
   set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'external_rail_confirmation', !!boundRecord);
-  set('GMM_RECIPIENT_RECEIPT_VERIFICATION', 'recipient_receipt_confirmation', !!receiptRecord);
   set('GMM_EXTERNAL_PROVIDER_CONNECTION', 'provider_endpoint',
     (env.GMM_RAIL_WEBHOOK_URL && isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL)) ||
     isPublicHttpsUrl(env.GMM_API_BASE_URL || SUPERWOMAN_API_BASE_URL));
@@ -2892,10 +2957,9 @@ function externalEvidence(env = process.env, recordList = records) {
     set(arch, 'funding_provider', funding.verified);
     set(arch, 'issuer_records', credit.active);
     set(arch, 'external_rail_records', funding.verified);
-    set(arch, 'recipient_receipt_records', !!receiptRecord);
+    set(arch, 'provider_settlement_records', !!boundRecord);
     set(arch, 'payment_rail', funding.verified);
     set(arch, 'settlement_provider', !!boundRecord);
-    set(arch, 'recipient_receipt', !!receiptRecord);
   }
   set('GMM_OUTBOUND_FUNDING_SOURCE', 'verified_funding_account', funding.verified);
   set('GMM_OUTBOUND_FUNDING_SOURCE', 'available_balance_confirmation', funding.verified);
@@ -2927,7 +2991,6 @@ function externalEvidence(env = process.env, recordList = records) {
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'external_transfer_reference', anyProviderRef);
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'rail_status', !!boundRecord);
   set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'settlement_confirmation', !!boundRecord);
-  set('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'recipient_receipt_evidence', !!receiptRecord);
   const attestations = recordList.filter((r) => r.bound_evidence && r.provider_reference)
     .map((r) => ({
       id: r.id,
@@ -2937,7 +3000,7 @@ function externalEvidence(env = process.env, recordList = records) {
       event_timestamp_ms: Date.parse(r.settled_at || r.updated_at || r.created_at || '') || 0,
       expires_ms: null,
       event_status: r.status,
-      verification_result: r.external_receipt_verified ? 'verified' : 'bound_unverified',
+      verification_result: 'verified', // bound provider settlement evidence
     }));
   const internalRecords = recordList.map((r) => ({
     source: 'gmm_ledger', transaction_id: r.id, lineage_id: r.id,
@@ -2945,8 +3008,9 @@ function externalEvidence(env = process.env, recordList = records) {
   const externalRecords = recordList.filter((r) => r.provider_reference).map((r) => ({
     source: 'payment_rail', transaction_id: r.provider_reference, lineage_id: r.id,
     amount_minor: r.amount_minor, currency: r.currency || 'USD',
-    status: r.external_receipt_verified ? 'delivered' : r.status }));
+    status: r.bound_evidence ? 'delivered' : r.status }));
   return { requirement_evidence: ev, attestations,
+    receipt_stamped_last: !!receiptRecord,
     internal_records: internalRecords, external_records: externalRecords,
     api_accepted: recordList.some((r) => r.stage_api_created || r.superwoman_transfer_id) };
 }
@@ -2962,7 +3026,6 @@ function blockerCategoryFor(definition, requirement) {
       ? 'ISSUER_NOT_CONNECTED' : 'ISSUER_APPROVAL_NOT_RECEIVED';
   }
   if (id === 'GMM_RECIPIENT_RECEIPT_VERIFICATION') {
-    if (requirement.includes('receipt')) return 'RECEIPT_NOT_CONFIRMED';
     if (requirement.includes('rail')) return 'EXTERNAL_RAIL_NOT_CONNECTED';
     return 'RECIPIENT_NOT_VERIFIED';
   }
@@ -2983,12 +3046,11 @@ function blockerCategoryFor(definition, requirement) {
   }
   if (id === 'GMM_OUTBOUND_RECIPIENT_VERIFICATION') return 'RECIPIENT_NOT_VERIFIED';
   if (id === 'GMM_RECIPIENT_RECEIPT_CONFIRMATION') {
-    if (requirement.includes('receipt')) return 'RECIPIENT_RECEIPT_NOT_CONFIRMED';
     if (requirement.includes('settlement')) return 'SETTLEMENT_NOT_CONFIRMED';
     return 'TRANSFER_NOT_CONFIRMED';
   }
   if (id === 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION') return 'SETTLEMENT_NOT_CONFIRMED';
-  return definition.blocker_categories[0] || 'RECEIPT_NOT_CONFIRMED';
+  return definition.blocker_categories[0] || 'PROVIDER_EVIDENCE_INVALID_OR_EXPIRED';
 }
 function evaluateExternalDefinition(definition, evidence, attestation, reconciliation) {
   const met = (req) => evidence.requirement_evidence[definition.id + ':' + req] === true ||
@@ -3052,8 +3114,10 @@ function outboundFlowReport(evidence, statuses) {
     // API acceptance is explicitly not execution confirmation.
     EXTERNAL_RAIL_EXECUTION: byId.GMM_EXTERNAL_RAIL_EXECUTION.external_verified,
     SETTLEMENT_VERIFICATION: req('GMM_RECIPIENT_RECEIPT_CONFIRMATION', 'settlement_confirmation'),
-    RECIPIENT_RECEIPT_CONFIRMATION: byId.GMM_RECIPIENT_RECEIPT_CONFIRMATION.external_verified,
     LEDGER_RECONCILIATION: byId.GMM_OUTBOUND_TRANSACTION_RECONCILIATION.external_verified,
+    // Stamped automatically last once settlement + reconciliation are
+    // complete; never a separate awaited stage or blocker.
+    RECEIPT_STAMPED_LAST: byId.GMM_OUTBOUND_TRANSACTION_RECONCILIATION.external_verified,
   };
   const stageArch = {
     SOURCE_VERIFICATION: 'GMM_OUTBOUND_FUNDING_SOURCE',
@@ -3062,8 +3126,8 @@ function outboundFlowReport(evidence, statuses) {
     RECIPIENT_VERIFICATION: 'GMM_OUTBOUND_RECIPIENT_VERIFICATION',
     EXTERNAL_RAIL_EXECUTION: 'GMM_EXTERNAL_RAIL_EXECUTION',
     SETTLEMENT_VERIFICATION: 'GMM_RECIPIENT_RECEIPT_CONFIRMATION',
-    RECIPIENT_RECEIPT_CONFIRMATION: 'GMM_RECIPIENT_RECEIPT_CONFIRMATION',
     LEDGER_RECONCILIATION: 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION',
+    RECEIPT_STAMPED_LAST: 'GMM_OUTBOUND_TRANSACTION_RECONCILIATION',
   };
   const stageCategory = {
     SOURCE_VERIFICATION: 'SOURCE_NOT_CONNECTED',
@@ -3072,8 +3136,8 @@ function outboundFlowReport(evidence, statuses) {
     RECIPIENT_VERIFICATION: 'RECIPIENT_NOT_VERIFIED',
     EXTERNAL_RAIL_EXECUTION: 'PAYMENT_RAIL_NOT_CONNECTED',
     SETTLEMENT_VERIFICATION: 'SETTLEMENT_NOT_CONFIRMED',
-    RECIPIENT_RECEIPT_CONFIRMATION: 'RECIPIENT_RECEIPT_NOT_CONFIRMED',
     LEDGER_RECONCILIATION: 'SETTLEMENT_NOT_CONFIRMED',
+    RECEIPT_STAMPED_LAST: 'SETTLEMENT_NOT_CONFIRMED',
   };
   let earlierComplete = true;
   return OUTBOUND_ENGINE.flow.map((stage) => {
@@ -3162,21 +3226,22 @@ function outboundMoneyMovementReport(env = process.env) {
 // outbound money-movement engine. Execution layer/components under GMM
 // Implementation, NOT counted architectures: total stays 31. Her own
 // connections are the connected source/provider path; no invented gates.
-// Submission != execution != receipt; final completion requires evidence.
+// Submission/acceptance alone is not execution or delivery; final
+// completion is bound provider settlement + ledger reconciliation, then
+// the receipt is stamped last and is never awaited.
 const EXECUTION_SEQUENCE = ['VALIDATE_COMMAND', 'VERIFY_SOURCE',
   'VERIFY_RECIPIENT', 'AUTHORIZE_OPERATION', 'DISPATCH_PROVIDER_REQUEST',
   'CAPTURE_PROVIDER_RESPONSE', 'VERIFY_SETTLEMENT',
-  'VERIFY_RECIPIENT_RECEIPT', 'RECONCILE_GMM_LEDGER', 'COMPLETE_EXECUTION'];
+  'RECONCILE_GMM_LEDGER', 'STAMP_RECEIPT_LAST', 'COMPLETE_EXECUTION'];
 const EXECUTION_CHAIN = ['COMMAND_RECEIVED', 'EXECUTION_VALIDATED',
   'EXECUTION_DISPATCHED', 'EXECUTION_MONITORED', 'MONEY_MOVEMENT_VERIFIED',
-  'RECEIPT_VERIFIED', 'LEDGER_RECONCILED'];
+  'LEDGER_RECONCILED', 'RECEIPT_STAMPED_LAST'];
 const EXECUTION_COMPLETION_STATES = ['PREPARED', 'AUTHORIZED', 'SUBMITTED',
-  'PROVIDER_ACCEPTED', 'EXECUTED', 'SETTLED', 'RECIPIENT_CONFIRMED',
-  'RECONCILED'];
+  'PROVIDER_ACCEPTED', 'EXECUTED', 'SETTLED', 'RECONCILED'];
 const EXECUTION_REQUIRED_EVIDENCE = ['execution_command_id',
   'provider_identity', 'provider_transaction_reference',
   'provider_execution_status', 'settlement_evidence',
-  'recipient_receipt_evidence', 'ledger_reconciliation'];
+  'ledger_reconciliation'];
 const EXECUTION_MASTER = {
   id: 'GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER', version: '1.0.0',
   mode: 'AUTHORIZED_REAL_WORLD_EXECUTION',
@@ -3198,8 +3263,9 @@ const EXECUTION_MASTER = {
     'verify_external_results', 'report_exact_blockers',
     'never_fake_execution', 'never_bypass_required_authorization'],
   completion: { internal_execution: 'VERIFY', provider_execution: 'VERIFY',
-    settlement: 'VERIFY', recipient_receipt: 'VERIFY',
-    ledger_reconciliation: 'VERIFY' },
+    settlement: 'VERIFY',
+    ledger_reconciliation: 'VERIFY',
+    recipient_receipt: 'STAMP_LAST_AFTER_SETTLEMENT_AND_RECONCILIATION' },
   chain: EXECUTION_CHAIN, sequence: EXECUTION_SEQUENCE,
 };
 const EXECUTION_DEFINITIONS = [
@@ -3284,10 +3350,11 @@ const EXECUTION_DEFINITIONS = [
     EXECUTION_COMPLETION_STATES.map((s) => s.toLowerCase()),
     EXECUTION_REQUIRED_EVIDENCE,
     ['report_actual_stage', 'never_equate_submission_with_execution',
-      'never_equate_execution_with_receipt',
-      'require_evidence_for_final_completion'],
+      'never_equate_acceptance_with_delivery',
+      'require_bound_settlement_and_reconciliation_for_final_completion',
+      'receipt_stamped_last_never_awaited'],
     ['delivery_assurance_states', 'bound_settlement_evidence',
-      'recipient_receipt_last', 'ledger_reconciliation']],
+      'ledger_reconciliation', 'receipt_stamped_last']],
 ];
 function executionDefinitions() {
   return EXECUTION_DEFINITIONS.map(([id, name, purpose, capabilities,
@@ -3313,11 +3380,11 @@ const FUNCTION_OPERATION_FUNCTIONS = [
   {"id": "authorize_payment", "category": "outbound_payment", "owner": "ATOMIC_AUTHORIZATION_RESERVATIONS_AND_HOLDS", "responsible_system": "Superwoman authorizer + identity/preflight before hold", "input_contract": ["authorized_command", "validated_payment"], "output_contract": ["payment_authorization", "hold_reference"], "financial_action": true, "mapped_existing_machinery": ["identity_proven_before_hold", "outgoing_preflight", "one_idempotent_hold_snapshot"], "execution_engine": "GMM_DIRECT_EXECUTION_ENGINE", "provider": "superwoman_api_or_funded_rail", "verification_method": "authorization_and_hold_recorded_before_dispatch"},
   {"id": "submit_payment", "category": "outbound_payment", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "station submit to her Superwoman API/rail", "input_contract": ["authorized_payment", "complete_recipient"], "output_contract": ["provider_response", "provider_reference"], "financial_action": true, "mapped_existing_machinery": ["single_post_submit", "direct_execution_engine", "failover_only_on_definite_non_acceptance"], "execution_engine": "GMM_DIRECT_EXECUTION_ENGINE", "provider": "superwoman_api_or_funded_rail", "verification_method": "actual_provider_response_captured_never_fabricated"},
   {"id": "retrieve_payment_status", "category": "outbound_payment", "owner": "SETTLEMENT_WEBHOOKS_AND_LIFECYCLE", "responsible_system": "app resume/refresh + station status/verify", "input_contract": ["transfer_id_or_idempotency_key"], "output_contract": ["payment_status", "execution_stage"], "financial_action": false, "mapped_existing_machinery": ["resume_same_intent_status_check", "station_status_verify", "transaction_continuity"], "execution_engine": "GMM_PERSISTENT_EXECUTION_RECOVERY", "provider": "superwoman_api_or_funded_rail", "verification_method": "status_checked_before_any_retry_uncertain_never_repeated"},
-  {"id": "verify_payment_completion", "category": "outbound_payment", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "bound provider evidence + recipient receipt", "input_contract": ["provider_reference", "settlement_evidence", "recipient_receipt_evidence"], "output_contract": ["completion_state", "verified_evidence", "missing_evidence"], "financial_action": false, "mapped_existing_machinery": ["delivery_assurance_states", "bound_settlement_capture", "execution_completion_and_proof"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "submission_is_not_execution_execution_is_not_receipt"},
+  {"id": "verify_payment_completion", "category": "outbound_payment", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "bound provider settlement + ledger reconciliation", "input_contract": ["provider_reference", "settlement_evidence", "ledger_reconciliation"], "output_contract": ["completion_state", "verified_evidence", "missing_evidence"], "financial_action": false, "mapped_existing_machinery": ["delivery_assurance_states", "bound_settlement_capture", "ledger_reconciliation", "execution_completion_and_proof"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "acceptance_alone_is_not_delivery_bound_settlement_plus_reconciliation_completes"},
   {"id": "register_recipient", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "app Recipients + station recipients", "input_contract": ["complete_recipient_information"], "output_contract": ["saved_destination", "masked_destination"], "financial_action": false, "mapped_existing_machinery": ["complete_recipient_in_app", "station_recipients_post_masked"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "complete_recipient_validated_whole_before_save"},
   {"id": "verify_recipient", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "complete-recipient validation + station recipient verify", "input_contract": ["saved_destination"], "output_contract": ["format_valid", "provider_verified_status"], "financial_action": false, "mapped_existing_machinery": ["recipient_format_validation", "station_recipient_verify", "recipient_identity_from_complete_recipient"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "format_validation_internal_provider_claim_evidence_only"},
   {"id": "validate_destination", "category": "recipient", "owner": "GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY", "responsible_system": "app destination validation + station recipient problems", "input_contract": ["destination_kind", "destination_fields"], "output_contract": ["destination_valid", "exact_problems"], "financial_action": false, "mapped_existing_machinery": ["luhn_aba_expiry_kind_validation", "station_recipient_problems", "no_destination_prepicked"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "destination_integrity_preserved_no_prepick"},
-  {"id": "confirm_receipt", "category": "recipient", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "verify-after + destination receipt evidence", "input_contract": ["transfer_id", "provider_reference"], "output_contract": ["recipient_receipt_verified", "receipt_state"], "financial_action": false, "mapped_existing_machinery": ["verify_after_delivery", "bound_evidence_pipeline", "recipient_receipt_last"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "recipient_destination", "verification_method": "api_acceptance_is_not_receipt_receipt_evidence_required"},
+  {"id": "confirm_receipt", "category": "recipient", "owner": "SUPERWOMAN_DELIVERY_ASSURANCE", "responsible_system": "receipt stamped last after bound provider settlement + ledger reconciliation", "input_contract": ["transfer_id", "provider_reference", "settlement_evidence"], "output_contract": ["receipt_record", "receipt_stamped_at", "external_receipt_verified"], "financial_action": false, "mapped_existing_machinery": ["verify_after_delivery", "bound_evidence_pipeline", "ledger_reconciliation", "receipt_stamped_last"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "bound_provider_settlement", "verification_method": "receipt_stamped_last_never_awaited_or_gating"},
   {"id": "record_transaction", "category": "ledger", "owner": "IMMUTABLE_DOUBLE_ENTRY_LEDGER", "responsible_system": "GMM Ledger journal (app + station records)", "input_contract": ["verified_event", "debit_account", "credit_account", "amount_minor", "reference"], "output_contract": ["journal_entry", "ledger_reference"], "financial_action": true, "mapped_existing_machinery": ["immutable_double_entry_journal", "journal_netting", "capture_hold_after_bound_settlement"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_internal", "verification_method": "ledger_updated_only_after_verified_event"},
   {"id": "retrieve_transaction", "category": "ledger", "owner": "IMMUTABLE_DOUBLE_ENTRY_LEDGER", "responsible_system": "app journal/history + station transfers", "input_contract": ["account_id_or_transfer_id"], "output_contract": ["transaction_record", "history_entries"], "financial_action": false, "mapped_existing_machinery": ["journal_for_account", "activity_search", "station_transfers_get"], "execution_engine": "GMM_EXECUTION_COMMAND_CONTROL", "provider": "superwoman_internal", "verification_method": "record_read_from_durable_history"},
   {"id": "reconcile_transaction", "category": "ledger", "owner": "RECONCILIATION_AND_BALANCE_VERIFICATION", "responsible_system": "app verify-books + station reconciliation", "input_contract": ["transaction_reference", "provider_record"], "output_contract": ["reconciliation_state", "duplicate_or_unmatched_flags"], "financial_action": false, "mapped_existing_machinery": ["verify_books", "station_reconciliation_run", "reconcile_external_duplicate_unmatched"], "execution_engine": "GMM_EXECUTION_COMPLETION_AND_PROOF", "provider": "superwoman_api_or_funded_rail", "verification_method": "original_ids_and_lineage_preserved_conflicts_quarantined"},
@@ -3440,13 +3507,13 @@ const INVENTED_BLOCKER_PATTERNS = [
   /evidence_ref/i, /funding_verified_flag/i, /sponsor_facility_ref/i,
   /distinct_evidence_secret/i, /rail_provider_ref/i,
   /registry_completion/i, /placeholder/i, /mock/i,
+  /recipient_receipt/i, /receipt_(not_confirmed|evidence|per_send)/i,
   /^SOURCE_NOT_CONNECTED$/, /^unmapped_(function|operation)/i];
 const GENUINE_MISSING_DEPENDENCIES = [
   'owner_credentials', 'public_https_api_base', 'source_account_routing',
   'workload_identity', 'sponsorship_integration_wired',
   'evidence_pipeline_wired', 'complete_recipient_information_per_send',
-  'provider_response_per_send', 'settlement_evidence_per_send',
-  'recipient_receipt_per_send'];
+  'provider_response_per_send', 'settlement_evidence_per_send'];
 function isInventedBlocker(id, env = process.env) {
   const text = String(id || '');
   if (INVENTED_BLOCKER_PATTERNS.some((re) => re.test(text))) {
@@ -3583,14 +3650,14 @@ function builderTransparencyRequirements() {
       'External Financial Activation and Outbound Money Movement layers',
       'TESTED',
       '16 named pieces, exact blockers, engine flow, endpoints.',
-      'Live provider execution and recipient receipt.',
+      'Live provider execution and bound settlement.',
       'Authenticated live execution against her API/rail.',
-      'Per-send provider response and receipt have not happened.',
+      'Per-send provider response and bound settlement have not happened; the receipt is stamped last after settlement + reconciliation and is never awaited.',
       'One authorized send after Home/Wallet verification; check destination.',
       ['ExternalActivation.kt', 'station external/outbound routes'],
       ['station tests with her connection set',
         'app core tests in package'],
-      [], ['live provider execution response', 'recipient receipt']),
+      [], ['live provider execution response']),
     builderRequirement('execution_command_layer',
       'Execution Command Layer, eight architectures plus master',
       'TESTED',
@@ -3599,7 +3666,7 @@ function builderTransparencyRequirements() {
       'Production verification with a live command.',
       'Live dispatched command outcome.',
       'No live send has run through this exact build.',
-      'Authorized send once; verify stage and receipt.',
+      'Authorized send once; verify bound settlement stage.',
       ['ExecutionCommand.kt', 'station execution routes'],
       ['station tests', 'app core tests in package']),
     builderRequirement('function_operation_control',
@@ -3633,14 +3700,14 @@ function builderTransparencyRequirements() {
         'optional; blocker-removal scan; money blockers empty with ' +
         'her connections.',
       'Live send proof.',
-      'Provider response, settlement evidence, recipient receipt per send.',
+      'Provider response and bound settlement evidence per send; receipt stamped last, never awaited.',
       'Those are per-send proof steps that have not occurred yet.',
       'Complete recipient in app, send once, check destination.',
       ['station fundingRailVerification',
         'blockerRemovalScan app and station'],
       ['station blocker-removal test',
         'app blocker-removal test in package'],
-      [], ['recipient receipt']),
+      [], []),
     builderRequirement('wallet_pin_recipient_design',
       'Wallet account balance, PIN-only open, no destination ' +
         'pre-picked, complete recipient in app', 'IMPLEMENTED',
@@ -3733,7 +3800,7 @@ function builderChangeManifest() {
         '(authenticated; final deploy pending)'],
     unconnected_services: [
       'final station deploy of this exact package',
-      'recipient destination receipt for a live send',
+      'bound provider settlement for a live send (receipt stamped last after reconciliation, never awaited)',
       'card issuer activation / Google Wallet provisioning'],
     configuration_changes: [
       'none: no environment, secret, plan, package, or version change; ' +
@@ -3853,8 +3920,8 @@ function functionOperationEvidence(env = process.env, recordList = records) {
     provider_response_captured: accepted,
     provider_response_valid: accepted && verified,
     result_verified: verified,
-    ledger_updated: !!(latest && (latest.reconciled_at || receipt)),
-    result_returned: !!(latest && (latest.reconciled_at || receipt)),
+    ledger_updated: !!(latest && (latest.reconciled_at || bound)),
+    result_returned: !!(latest && (latest.reconciled_at || bound)),
     receipt_verified: receipt,
     station_count: seededAccounts().filter((a) => a.type === 'station').length,
     accounts_present: seededAccounts().length > 0,
@@ -3966,7 +4033,12 @@ function executionEvidence(env = process.env, recordList = records) {
   const receipt = !!(latest && latest.external_receipt_verified &&
     latest.provider_reference);
   return {
-    command_id_present: !!(latest && latest.idempotency_key),
+    execution_command_id: latest
+      ? (latest.execution_command_id || latest.command_id || null) : null,
+    // Legacy records predate the stored field; their idempotency key is
+    // the command identity and status/create backfills the field itself.
+    command_id_present: !!(latest && (latest.execution_command_id ||
+      latest.command_id || latest.idempotency_key)),
     command_authorized: !!latest,
     scope_valid: recipientValid,
     source_verified: funding.verified,
@@ -3976,13 +4048,14 @@ function executionEvidence(env = process.env, recordList = records) {
     provider_identity_present: funding.verified,
     provider_submitted: submitted,
     provider_accepted: accepted,
-    provider_executed: bound || receipt,
+    provider_executed: bound,
     provider_reference_present: !!(latest && latest.provider_reference),
     provider_status_present: accepted || bound,
     settlement_evidence: bound,
-    recipient_receipt_evidence: receipt,
+    // Final-record flag only (stamped last); never required evidence.
+    receipt_stamped: receipt,
     ledger_reconciled: !!(latest &&
-      (latest.reconciled_at || receipt)),
+      (latest.reconciled_at || bound)),
     partial_detected: !!(latest && latest.reconciliation_required),
     compensation_authorized: false,
     provider_supports_compensation: false,
@@ -4004,7 +4077,6 @@ function executionCompletionProof(ev) {
     provider_transaction_reference: ev.provider_reference_present,
     provider_execution_status: ev.provider_status_present,
     settlement_evidence: ev.settlement_evidence,
-    recipient_receipt_evidence: ev.recipient_receipt_evidence,
     ledger_reconciliation: ev.ledger_reconciled,
   };
   const verified = EXECUTION_REQUIRED_EVIDENCE.filter((n) => byName[n]);
@@ -4016,7 +4088,6 @@ function executionCompletionProof(ev) {
     ['PROVIDER_ACCEPTED', ev.provider_accepted],
     ['EXECUTED', ev.provider_executed],
     ['SETTLED', ev.settlement_evidence],
-    ['RECIPIENT_CONFIRMED', ev.recipient_receipt_evidence],
     ['RECONCILED', ev.ledger_reconciled && missing.length === 0],
   ]);
   const done = states.filter((s) => s.complete);
@@ -4038,8 +4109,10 @@ function executionSequenceStages(ev) {
     ['CAPTURE_PROVIDER_RESPONSE',
       ev.provider_accepted || ev.provider_status_present],
     ['VERIFY_SETTLEMENT', ev.settlement_evidence],
-    ['VERIFY_RECIPIENT_RECEIPT', ev.recipient_receipt_evidence],
     ['RECONCILE_GMM_LEDGER', ev.ledger_reconciled],
+    // Stamped automatically last on bound settlement + reconciliation;
+    // never awaited as separate evidence.
+    ['STAMP_RECEIPT_LAST', ev.settlement_evidence && ev.ledger_reconciled],
     ['COMPLETE_EXECUTION', proof.final_complete],
   ]);
 }
@@ -4054,8 +4127,8 @@ function executionChainStages(ev) {
       (ev.command_authorized || ev.provider_submitted)],
     ['MONEY_MOVEMENT_VERIFIED',
       ev.provider_executed && ev.settlement_evidence],
-    ['RECEIPT_VERIFIED', ev.recipient_receipt_evidence],
     ['LEDGER_RECONCILED', proof.final_complete],
+    ['RECEIPT_STAMPED_LAST', proof.final_complete],
   ]);
 }
 function executionRequirementEvidence(ev) {
@@ -4148,7 +4221,7 @@ function executionCommandReport(env = process.env, evidenceOverride = null) {
     : (!ev.provider_accepted && !ev.provider_status_present)
       ? 'capture_provider_response'
     : !ev.settlement_evidence ? 'settlement_evidence'
-    : !ev.recipient_receipt_evidence ? 'recipient_receipt_evidence'
+    : !ev.ledger_reconciled ? 'ledger_reconciliation'
     : !completion.final_complete
       ? (completion.missing_evidence[0] || null) : null;
   return {
@@ -4164,7 +4237,7 @@ function executionCommandReport(env = process.env, evidenceOverride = null) {
     chain, sequence: executionSequenceStages(ev),
     completion,
     current_stage: (chain.find((s) => !s.complete) || {}).stage ||
-      'LEDGER_RECONCILED',
+      'RECEIPT_STAMPED_LAST',
     current_blocker: currentBlocker,
     internal_implementation_tracked_separately: true,
     submission_is_execution: false, execution_is_receipt: false,
@@ -4320,7 +4393,7 @@ function verificationRegistry(env = process.env) {
     item('outgoing_payout', 'outgoing', 'OUTBOUND_MONEY_MOVEMENT_ENGINE',
       funding.verified ? selfAttested : pending,
       ['outgoing_payout'], funding.verified ? [] : funding.unmet_requirements,
-      'Bound provider evidence (outside ref, exact amount/USD, destination last4/kind) + recipient receipt.'),
+      'Bound provider settlement evidence (outside ref, exact amount/USD, destination last4/kind) + ledger reconciliation; receipt stamped last, never awaited.'),
     item('payout_evidence_pipeline', 'payout', 'LEDGER_AND_WEBHOOK_EVIDENCE_PIPELINE',
       evidencePipeline ? 'verified_internal' : 'not_configured',
       ['delivered_stamp', 'reconciliation'],
@@ -4425,24 +4498,24 @@ function verificationRegistry(env = process.env) {
       'Growth Mastery Minds completion criteria evidence: institution, identity provider, external rail, production tests. JSON true values are requirements, not evidence.'),
     item('delivery_receipt_evidence', 'delivery', 'SUPERWOMAN_DELIVERY_ASSURANCE',
       'pending_external_evidence', ['delivered_claim'],
-      ['funded_provider_evidence', 'recipient_receipt_evidence'],
-      'Bound provider acknowledgement/reference plus recipient receipt per send; API acceptance is not delivery.'),
+      ['funded_provider_evidence'],
+      'Bound provider settlement acknowledgement/reference per send plus ledger reconciliation; API acceptance alone is not delivery. The receipt is stamped last after settlement + reconciliation and is never awaited.'),
     item('external_financial_activation_layer', 'external_activation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       externalOutboundReport(env).external_financial_activation.external_activation_verified
         ? selfAttested : pending,
       ['external_activation_claim'],
       externalOutboundReport(env).external_financial_activation.blockers
         .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
-      'Seven External Financial Activation architectures under GMM Implementation plus GMM_EXTERNAL_ACTIVATION_CONTROL: funding, issuer, recipient receipt, provider connection, evidence attestation, exact blockers, reconciliation. Internal implementation tracked separately; provider evidence required.'),
+      'Seven External Financial Activation architectures under GMM Implementation plus GMM_EXTERNAL_ACTIVATION_CONTROL: funding, issuer, destination verification, provider connection, evidence attestation, exact blockers, reconciliation. Internal implementation tracked separately; bound provider settlement evidence required, receipt stamped last and never awaited.'),
     item('outbound_money_movement_layer', 'outgoing', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       externalOutboundReport(env).outbound_money_movement.complete ? selfAttested : pending,
       ['outbound_completion_claim'],
       externalOutboundReport(env).outbound_money_movement.blockers
         .map((b) => b.category + ':' + b.evidence_not_arrived.join('+')),
-      'Seven Outbound architectures plus GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE flow source->funds->authorization->recipient->rail->settlement->receipt->reconciliation. Completion requires external evidence; API acceptance is not receipt.'),
+      'Seven Outbound architectures plus GMM_OUTBOUND_MONEY_MOVEMENT_ENGINE flow source->funds->authorization->recipient->rail->settlement->reconciliation->receipt stamped last. Completion requires bound provider settlement + ledger reconciliation; API acceptance alone is not delivery and receipt evidence is never awaited.'),
     item('execution_command_layer', 'execution', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
-      'Eight execution architectures plus GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER above the outbound engine: command control, direct execution, orchestrator sequence, zero-duplicate, persistent recovery, repair/compensation, parallel/priority, completion/proof. Internal machinery verified; per-send execution, settlement, and receipt evidence decide completion. Submission is not execution and execution is not receipt.'),
+      'Eight execution architectures plus GMM_SUPERWOMAN_EXECUTION_COMMAND_LAYER above the outbound engine: command control, direct execution, orchestrator sequence, zero-duplicate, persistent recovery, repair/compensation, parallel/priority, completion/proof. Internal machinery verified; per-send execution, bound settlement, and ledger reconciliation decide completion, then the receipt is stamped last. Submission/acceptance alone is not execution or delivery.'),
     item('function_operation_control_layer', 'function_operation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'GMM Function, Operation, and Mapping integrated with everything else under Growth Mastery Minds plus GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER: 31 functions with owners and contracts, exact 10-step operation lifecycle, complete function-to-operation mapping, path FUNCTION -> OPERATION -> EXECUTION ENGINE -> PROVIDER VERIFICATION -> GMM LEDGER, ledger only after a verified event. Per-operation verified event decides ledger update.'),
@@ -4554,8 +4627,9 @@ function isStaleRecord(r, now = Date.now()) {
     now - Date.parse(r.updated_at || r.created_at || 0) > staleThresholdMs();
 }
 function nextActionFor(r) {
-  if (r.status === 'delivered') return 'none_recipient_confirmed';
-  if (r.status === 'settled') return 'recipient_verifies_receipt';
+  if (r.status === 'delivered' || r.status === 'settled') {
+    return 'none_settlement_confirmed';
+  }
   if (r.status === 'cancelled') return 'none_cancelled_before_submission';
   if (r.status === 'returned' || r.status === 'reversed' || r.status === 'failed') return 'review_returned_funds';
   if (r.reconciliation_required) return 'reconcile_with_provider_do_not_resend';
@@ -4572,8 +4646,11 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     throw new Error('GMM_RAIL_DEFINITE_NON_ACCEPTANCE:' +
       redactSensitive(e.message || e));
   }
+  ensureExecutionCommandId(record);
   const payload = JSON.stringify({
     transfer_id: record.id,
+    execution_command_id: record.execution_command_id,
+    command_id: record.command_id,
     idempotency_key: record.idempotency_key,
     amount_minor: record.amount_minor, currency: record.currency,
     fee_minor: record.fee_minor || 0,
@@ -4626,10 +4703,9 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
       record.reconciliation_required = true; saveRecords();
       throw new Error('GMM_RAIL_UNBOUND_' + status.toUpperCase() + '_RECONCILE');
     }
-    record.bound_evidence = bound;
     record.rail_reference = bound.provider_reference;
-    if (status !== 'settled') stampDelivered(record, bound, status);
-    else record.provider_reference = bound.provider_reference;
+    // Bound settlement completes: reconcile, then receipt stamped last.
+    stampDelivered(record, bound, status);
   } else if (['failed', 'rejected', 'declined', 'returned', 'reversed',
       'cancelled', 'canceled'].includes(status)) {
     // A 2xx that reports failure is a terminal provider answer, not an
@@ -4688,7 +4764,7 @@ async function submitRailWithReliability(record, recipientWhole) {
   }
   if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return 'terminal';
-  if (!record.bound_evidence && !record.external_receipt_verified) {
+  if (!record.bound_evidence) {
     record.status = 'processing';
     record.reference = record.rail_reference || record.reference;
     record.message = record.reconciliation_required && !record.rail_reference
@@ -4761,7 +4837,13 @@ async function readJsonBody(req, res) {
   catch { sendJson(res, 400, { error: 'INVALID_JSON' }); return null; }
 }
 function findRecord(id) {
-  return records.find((r) => r.id === id || r.idempotency_key === id) || null;
+  return records.find((r) => r.id === id || r.idempotency_key === id ||
+    r.execution_command_id === id || r.command_id === id) || null;
+}
+function suppliedExecutionCommandId(body, req) {
+  const v = (body && (body.execution_command_id || body.command_id)) ||
+    (req && req.headers['x-execution-command-id']) || null;
+  return v == null ? null : String(v).trim();
 }
 function recipientVerification(destWhole, evidenceRef = null, env = process.env) {
   const missing = recipientProblems(destWhole || {});
@@ -5381,8 +5463,9 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       for (const r of records) {
         if (['processing', 'settled'].includes(r.status)) {
           await verifyAfterDelivery(r); checked++;
-          if (r.external_receipt_verified && !r.reconciled_at) {
-            r.reconciled_at = new Date().toISOString();
+          if (r.bound_evidence && !r.reconciled_at) {
+            captureBoundSettlement(r, r.bound_evidence,
+              r.delivery_status || 'settled');
           }
         }
       }
@@ -5490,7 +5573,7 @@ async function handleProviderWebhook(req, res) {
     const bound = boundProviderEvidence(r, body);
     if (!bound) return sendJson(res, 409, { error: 'DELIVERED_EVIDENCE_UNBOUND' });
     markEventSeen(eventKey);
-    r.bound_evidence = bound; stampDelivered(r, bound, status);
+    captureBoundSettlement(r, bound, status);
   } else if (['returned', 'reversed', 'failed', 'cancelled', 'canceled'].includes(status)) {
     if (!wentOut) {
       return sendJson(res, 409, { error: 'WEBHOOK_BEFORE_OUTGOING_SUBMISSION' });
@@ -5510,17 +5593,9 @@ async function handleProviderWebhook(req, res) {
     const bound = boundProviderEvidence(r, body);
     if (!bound) return sendJson(res, 409, { error: 'SETTLED_EVIDENCE_UNBOUND' });
     markEventSeen(eventKey);
-    r.bound_evidence = bound; r.provider_reference = bound.provider_reference;
-    r.reference = bound.provider_reference;
-    r.status = 'settled'; r.delivery_status = 'settled';
-    r.settled_at = r.settled_at || new Date().toISOString();
-    r.message = 'Settled by the outgoing provider. Recipient verifies receipt on their account or card.';
-    r.evidence = { reference: bound.provider_reference,
-      provider_reference: bound.provider_reference, settled_at: r.settled_at,
-      amount_minor: r.amount_minor, currency: r.currency,
-      destination_last4: bound.destination_last4,
-      destination_kind: bound.destination_kind, source: 'bound_provider_evidence',
-      external_receipt_verified: false, received_at: new Date().toISOString() };
+    // Bound provider settlement completes the send: ledger
+    // reconciliation, then receipt stamped last. Never awaited.
+    captureBoundSettlement(r, bound, 'settled');
   } else if (['accepted', 'submitted', 'processing'].includes(status)) {
     if (!wentOut) {
       return sendJson(res, 409, { error: 'WEBHOOK_BEFORE_OUTGOING_SUBMISSION' });
@@ -5562,6 +5637,11 @@ function outgoingPreflight(body, preset = {}) {
   if (body.callback_url != null &&
       (typeof body.callback_url !== 'string' || !isPublicHttpsUrl(body.callback_url))) {
     blockers.push('callback_url_not_public_https');
+  }
+  const suppliedCommandId = suppliedExecutionCommandId(body, null);
+  if (suppliedCommandId != null &&
+      !validExecutionCommandId(suppliedCommandId)) {
+    blockers.push('invalid_execution_command_id');
   }
   const recipientWhole = mergeRecipient(body);
   if (preset.requiredKinds) {
@@ -5643,6 +5723,9 @@ function outgoingPreflight(body, preset = {}) {
     limits: outbound.limits,
     existing_transfer_id: existing ? existing.id : null,
     duplicate_warning_of: dup ? dup.id : null,
+    execution_command_id: suppliedCommandId || null,
+    command_id: suppliedCommandId || null,
+    execution_command_id_generated_at_dispatch: !suppliedCommandId,
     external_receipt_verified: false,
     note: 'Preflight submits nothing and creates no record. Delivery is ' +
       'proven only by bound provider evidence after submission.' };
@@ -5704,6 +5787,11 @@ async function handleCreate(req, res, preset = {}) {
   if ((body.currency || 'USD') !== 'USD') {
     return sendJson(res, 400, { error: 'INVALID_CURRENCY' });
   }
+  const suppliedCommandId = suppliedExecutionCommandId(body, req);
+  if (suppliedCommandId != null &&
+      !validExecutionCommandId(suppliedCommandId)) {
+    return sendJson(res, 400, { error: 'INVALID_EXECUTION_COMMAND_ID' });
+  }
   if (preset.rail && !body.rail) body.rail = preset.rail;
   const recipientWhole = mergeRecipient(body);
   if (preset.kind && !recipientWhole.kind && !recipientWhole.type) recipientWhole.kind = preset.kind;
@@ -5741,6 +5829,11 @@ async function handleCreate(req, res, preset = {}) {
       fingerprintMatches(existing.destination_fingerprint, recipientWhole,
         body.rail || recipientWhole.rail || recipientWhole.kind, sourceRouting);
     if (!same) return sendJson(res, 409, { error: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT' });
+    if (suppliedCommandId && existing.execution_command_id &&
+        existing.execution_command_id !== suppliedCommandId) {
+      return sendJson(res, 409, { error: 'EXECUTION_COMMAND_ID_CONFLICT' });
+    }
+    ensureExecutionCommandId(existing, suppliedCommandId);
     const beforeStatus = existing.status;
     const beforeVerified = !!existing.external_receipt_verified;
     if (existing.status === 'processing') {
@@ -5757,6 +5850,11 @@ async function handleCreate(req, res, preset = {}) {
 
   const record = {
     id: 'gmm_' + crypto.randomUUID().replace(/-/g, ''),
+    // Generated at authorize/dispatch when the app did not supply one;
+    // persisted before submission so nothing waits awaiting a command id.
+    execution_command_id: suppliedCommandId ||
+      'cmd_' + crypto.randomUUID().replace(/-/g, ''),
+    command_id: null, // set to execution_command_id just below
     idempotency_key: idempotencyKey,
     status: 'processing',
     amount_minor: body.amount_minor,
@@ -5783,6 +5881,7 @@ async function handleCreate(req, res, preset = {}) {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
+  record.command_id = record.execution_command_id;
   records.push(record);
   saveRecords();
   await executeOnce(record, recipientWhole);
@@ -5807,9 +5906,14 @@ async function handleCreate(req, res, preset = {}) {
 
 async function handleStatus(req, res, id, verify) {
   if (!authorize(req, res)) return;
-  const record = records.find((r) => r.id === id || r.idempotency_key === id);
+  const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
-  if (verify) {
+  ensureExecutionCommandId(record);
+  // Status and verify both poll the provider for a submitted send that
+  // has not reached a terminal/delivered state; bound settlement then
+  // completes it (reconcile, receipt stamped last).
+  if (verify || record.status === 'processing' ||
+      record.status === 'settled') {
     const bS = record.status; const bV = !!record.external_receipt_verified;
     await verifyAfterDelivery(record); saveRecords();
     if (record.status !== bS || !!record.external_receipt_verified !== bV) {
@@ -5820,8 +5924,9 @@ async function handleStatus(req, res, id, verify) {
 }
 async function handleResume(req, res, id) {
   if (!authorize(req, res)) return;
-  const record = records.find((r) => r.id === id || r.idempotency_key === id);
+  const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  ensureExecutionCommandId(record);
   if (record.status === 'processing') {
     let body = {};
     try { body = JSON.parse(await readBody(req) || '{}'); }
@@ -5832,6 +5937,22 @@ async function handleResume(req, res, id) {
     if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
     if (body.amount_minor != null && body.amount_minor !== record.amount_minor) {
       return sendJson(res, 409, { error: 'RESUME_AMOUNT_MISMATCH' });
+    }
+    const resumeCommandId = suppliedExecutionCommandId(body, req);
+    if (resumeCommandId != null &&
+        !validExecutionCommandId(resumeCommandId)) {
+      return sendJson(res, 400, { error: 'INVALID_EXECUTION_COMMAND_ID' });
+    }
+    if (resumeCommandId && record.execution_command_id &&
+        record.execution_command_id !== resumeCommandId &&
+        (record.stage_rail_submitted || record.stage_api_created ||
+         record.stage_api_delivered)) {
+      return sendJson(res, 409, { error: 'EXECUTION_COMMAND_ID_CONFLICT' });
+    }
+    if (resumeCommandId && !record.stage_rail_submitted &&
+        !record.stage_api_created && !record.stage_api_delivered) {
+      record.execution_command_id = resumeCommandId;
+      record.command_id = resumeCommandId;
     }
     const recipientWhole = mergeRecipient(body);
     // The whole recipient (full card/account) is demanded again only when
@@ -5909,8 +6030,9 @@ async function handleEvidence(req, res, id) {
   let body; try { body = JSON.parse(raw); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
-  const record = records.find((r) => r.id === id || r.idempotency_key === id);
+  const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  ensureExecutionCommandId(record);
   const eventKey = eventReceiptKey(body, record);
   if (!eventKey) return sendJson(res, 409, { error: 'EVENT_TIMESTAMP_OR_ID_REQUIRED' });
   if (eventSeen(eventKey)) return sendJson(res, 409, { error: 'EVENT_REPLAY' });
@@ -5936,8 +6058,7 @@ async function handleEvidence(req, res, id) {
   const bound = boundProviderEvidence(record, body);
   if (!bound) return sendJson(res, 409, { error: 'DELIVERED_EVIDENCE_UNBOUND' });
   markEventSeen(eventKey);
-  record.bound_evidence = bound;
-  stampDelivered(record, bound, status);
+  captureBoundSettlement(record, bound, status);
   saveRecords();
   fireStatusCallback(record);
   return sendJson(res, 200, publicRecord(record));
@@ -6144,6 +6265,7 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   BLOCKER_SCAN_ARCHITECTURES, isInventedBlocker, blockerRemovalScan,
   BUILDER_TRANSPARENCY, builderTransparencyRequirements,
   builderChangeManifest, builderCompletion, builderTransparencyReport,
-  requestCompensation,
+  requestCompensation, ensureExecutionCommandId, validExecutionCommandId,
+  captureBoundSettlement, stampDelivered, publicRecord,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

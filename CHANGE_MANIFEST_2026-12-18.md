@@ -61,7 +61,7 @@ Purpose: prevent silent, hidden, substituted, incomplete, or falsely reported im
 ### Unconnected Services
 
 - final station deploy of this exact package
-- recipient destination receipt for a live send
+- bound provider settlement for a live send (receipt stamped last after reconciliation, never awaited)
 - card issuer activation / Google Wallet provisioning
 
 ### Configuration Changes
@@ -81,11 +81,11 @@ Audit history preserved: true
 |---|---|---|---|---|---|---|
 | original_17_architectures_preserved | TESTED | Catalog registry and machinery in app and station. | Production verification on Corvette's phone. | Phone install/open of this exact build. | Final compile and phone verification are still pending. | Compile final APK, install beside existing builds, open Home. |
 | steel_13_and_growth_mastery_minds | TESTED | Steel machinery, feedback loops, registry, endpoints. | Production verification on phone and final station deploy. | Final deploy and phone System screen. | This exact package has not been deployed or installed yet. | Deploy station, compile APK, verify System on phone. |
-| external_activation_and_outbound | TESTED | 16 named pieces, exact blockers, engine flow, endpoints. | Live provider execution and recipient receipt. | Authenticated live execution against her API/rail. | Per-send provider response and receipt have not happened. | One authorized send after Home/Wallet verification; check destination. |
-| execution_command_layer | TESTED | Command control, direct execution, orchestrator, zero-duplicate, recovery, repair, parallel, completion proof. | Production verification with a live command. | Live dispatched command outcome. | No live send has run through this exact build. | Authorized send once; verify stage and receipt. |
+| external_activation_and_outbound | TESTED | 16 named pieces, exact blockers, engine flow, endpoints. | Live provider execution and bound settlement. | Authenticated live execution against her API/rail. | Per-send provider response and bound settlement have not happened; receipt is stamped last, never awaited. | One authorized send after Home/Wallet verification; check destination. |
+| execution_command_layer | TESTED | Command control, direct execution, orchestrator, zero-duplicate, recovery, repair, parallel, completion proof. | Production verification with a live command. | Live dispatched command outcome. | No live send has run through this exact build. | Authorized send once; verify bound settlement stage. |
 | function_operation_control | TESTED | 31 functions mapped, 10-step lifecycle, ledger after verified event, blocker-removal scan; none unmapped. | Production verification on phone. | Phone System/Send stage lines in this exact build. | Final compile/install pending. | Compile, install, verify System and Send stage lines. |
 | builder_implementation_transparency | IMPLEMENTED | Controls, tracking, disclosure, 8 states, enforcement, computed completion, manifest and traceability report. | Exact-build CI test gate and phone verification. | App core test execution for this exact source. | No local Java in audit; parent CI is the compile gate. | Run exact-build CI; verify System panel on phone. |
-| outgoing_no_invented_blockers | TESTED | Funding gates are her own connections; evidence-ref flags optional; blocker-removal scan; money blockers empty with her connections. | Live send proof. | Provider response, settlement evidence, recipient receipt per send. | Those are per-send proof steps that have not occurred yet. | Complete recipient in app, send once, check destination. |
+| outgoing_no_invented_blockers | TESTED | Funding gates are her own connections; evidence-ref flags optional; blocker-removal scan; money blockers empty with her connections. | Live send proof. | Provider response and bound settlement evidence per send; receipt stamped last, never awaited. | Those are per-send proof steps that have not occurred yet. | Complete recipient in app, send once, check destination. |
 | wallet_pin_recipient_design | IMPLEMENTED | Wallet ACCOUNT BALANCE panel, PIN pad without lockout, target starts null and is never restored, complete recipient form. | Phone verification of this exact build. | Install, PIN, Home, Wallet, Send screens on her phone. | Final APK not yet compiled/installed. | Install final APK; verify PIN, Home, Wallet, Send in order. |
 | credit_card_active_spendable | IN_PROGRESS | Sponsor gates, CVV readiness, Wallet spend machinery; NOT_ACTIVE truthfully reported, no credentials fabricated. | Issuer program, issuance, activation, CVV issuer-held, Google Wallet provisioning, credited available credit. | Every issuer/sponsor activation gate. | Issuer evidence has not been provided or confirmed. | Issuer/sponsor activation evidence through Sponsorship Integration. |
 | final_apk_compile_install | IN_PROGRESS | Source packages audited and hardened; package/version preserved. | Exact-build compile, APK manifest verification, install link, phone open. | Compile gates and phone behavior. | Parent recompiles after this audit/transparency pass. | Compile exactly as-is; verify package; deliver install link. |
@@ -104,7 +104,6 @@ Every requirement also records requested, modified, substituted (nothing), skipp
 ## Unverified connections
 
 - live provider execution response
-- recipient receipt
 - card issuer
 - Google Wallet provisioning
 
@@ -112,3 +111,19 @@ Every requirement also records requested, modified, substituted (nothing), skipp
 
 - none in the station suite run in this audit; app exact-build CI result is still pending and is not claimed as passed.
 
+
+## Receipt-waiting correction (2026-12-18, station)
+Waiting for receipt is out; the receipt itself stays as the final record
+stamped last. Encoded order: validate → authorize → dispatch (execution
+command id app-supplied or generated at authorize/dispatch, persisted and
+returned, sent to the API/rail) → capture provider response/reference →
+verify bound provider settlement (reference + exact amount + USD +
+destination kind/last4) → reconcile ledger → receipt stamped last.
+API/rail acceptance alone is not delivered. No receipt requirement,
+blocker (`RECEIPT_NOT_CONFIRMED` / `RECIPIENT_RECEIPT_NOT_CONFIRMED`
+removed), required-evidence entry, or completion stage remains in the
+external/outbound/execution/function registries; architecture IDs
+(`GMM_RECIPIENT_RECEIPT_VERIFICATION`,
+`GMM_RECIPIENT_RECEIPT_CONFIRMATION`, `confirm_receipt`) are kept
+compatible. Status/verify poll the provider for submitted non-terminal
+sends. Station tests: 69/69 (`npm test`).

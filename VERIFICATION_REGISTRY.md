@@ -30,8 +30,9 @@ Operations: station_backup, outside_certification.
   + GMM_WORKLOAD_IDENTITY. Sponsorship Integration and the bound-evidence
   pipeline are wired in code. Evidence-ref env flags are optional extra
   evidence only, never a source gate. Provider confirmation comes from the
-  API/rail response at execution; delivered requires bound evidence +
-  recipient receipt.
+  API/rail response at execution; delivered requires bound provider
+  settlement + ledger reconciliation, then the receipt is stamped last
+  (never awaited, never a gate).
 - Recipient/KYC/deposit/billpay providers: *_VERIFIER_CONFIGURED or
   GMM_BILLPAY_PROVIDER_CONFIGURED plus *_PROVIDER_REF; per-item evidence ref.
   Bill pay: GMM_BILLPAY_PROVIDER_REF, GMM_BILLPAY_PROVIDER_EVIDENCE_REF.
@@ -57,16 +58,17 @@ Operations: station_backup, outside_certification.
 - Collect earning: owner-named per-cycle amount (not configured; sweeps move
   station balances only).
 
-Delivery still proves only by bound provider evidence (outside reference,
-exact amount/USD, destination last4/kind, unique provider reference) and
-recipient-side receipt (Venmo/card/account). Bill pay paid and deposit
+Delivery proves by bound provider settlement evidence (outside reference,
+exact amount/USD, destination last4/kind, unique provider reference) plus
+ledger reconciliation; the receipt final record is then stamped last and
+is never awaited. Bill pay paid and deposit
 available likewise need per-item provider confirmation evidence.
 
 ## Steel + Growth Mastery Minds (2026-12-18)
 Registry architectures_total is 31. Added gates: steel_internal_machinery,
 growth_mastery_minds_activation, delivery_receipt_evidence. Institution,
-identity provider, external rail, production tests/activation, and
-recipient receipt remain evidence gates.
+identity provider, external rail, and production tests/activation remain
+evidence gates. Receipt evidence is not a gate.
 
 ## External Financial Activation + Outbound endpoints (2026-12-18)
 Layers/components under GMM_IMPLEMENTATION_ARCHITECTURE; architectures_total
@@ -78,8 +80,9 @@ stays 31. Authenticated: `GET /v1/external-activation`,
 Common blocker contract names what is not connected, responsible
 institution, missing authorization, evidence not arrived, already verified,
 remains unverified, and next authorized action. Internal implementation is
-tracked separately from external activation; API acceptance is not receipt;
-nothing external is simulated. Tests 53/53.
+tracked separately from external activation; API acceptance alone is not
+delivery; bound settlement + reconciliation complete, receipt stamped
+last and never awaited; nothing external is simulated.
 
 ## GMM Execution Command Layer endpoints (2026-12-18)
 Eight separate execution architectures plus master
@@ -95,8 +98,9 @@ seven-step chain, eight completion states, required-evidence proof,
 zero-duplicate/conflicting-reuse, persistent recovery/uncertain-outcome
 query, repair/compensation, and parallel/priority account-lock machinery
 are exercised in tests. Her own connections are the connected
-source/provider path; no invented evidence gates. Submission is not
-execution; execution is not receipt; nothing is simulated. Tests 58/58.
+source/provider path; no invented evidence gates. Submission/acceptance
+alone is not execution or delivery; bound settlement + reconciliation
+complete, receipt stamped last; nothing is simulated. Station tests 69/69.
 
 ## GMM Function and Operation Control Layer (2026-12-18)
 

@@ -15,8 +15,8 @@ manually deployed Live. The diff below is against that behavior.
 | Recipient | Passed whole after `44ccf79` | Merged whole; 422 pre-record only if name/destination truly missing |
 | Idempotency | Key dedupe; stranded intent possible | Same key resumes unfinished step; concurrent retries join one execution; `/resume` by id |
 | Settlement | Record after forward; status reconciled on refresh | Settled synchronously in the POST response, SW- reference + settled_at + evidence |
-| Status wording | `delivered` from own system | `settled` + `external_receipt_verified:false` until external confirmation; `delivered` only then |
-| Verify | Status GET refresh | Verify-after-delivery endpoint; capped post-delivery check; never gates |
+| Status wording | `delivered` from own system | Acceptance alone `processing`; bound provider settlement → `delivered` + ledger reconciled + receipt stamped last (`external_receipt_verified:true` final-record flag, never awaited) |
+| Verify | Status GET refresh | Status/verify poll provider settlement; bound settlement completes, receipt stamped last, never gates |
 | External rail | Internal rail only | Pluggable signed rail webhook + status template; no app change when funded rail arrives |
 | Storage | JSON tmp+rename | Atomic write + fsync; fingerprint instead of sensitive destination data |
 | Callbacks | Signed, SSRF-guarded | Same, kept |
@@ -106,8 +106,11 @@ block her source (recognized only as optional extra evidence).
   `GMM_WORKLOAD_IDENTITY`.
 - Rail mode: `GMM_RAIL_WEBHOOK_URL`, `GMM_RAIL_WEBHOOK_SECRET` (distinct from
   station identity), `GMM_WORKLOAD_IDENTITY`.
-`externally_verified` stays false until bound provider evidence and recipient
-receipt prove a send. A missing connection names exactly that gate.
+Completion requires bound provider settlement evidence + ledger
+reconciliation; the receipt is then stamped last and is never awaited or
+a gate. `POST /v1/settlements` accepts an app-supplied
+`execution_command_id`/`command_id` or generates one at authorize/dispatch
+and returns it on the record. A missing connection names exactly that gate.
 
 ## Verification registry (2026-12-18)
 Authenticated `GET /v1/verification` and readiness `verification_registry`
@@ -192,8 +195,9 @@ stays 31. Authenticated: `GET /v1/external-activation`,
 Common blocker contract names what is not connected, responsible
 institution, missing authorization, evidence not arrived, already verified,
 remains unverified, and next authorized action. Internal implementation is
-tracked separately from external activation; API acceptance is not receipt;
-nothing external is simulated. Tests 53/53.
+tracked separately from external activation; API acceptance alone is not
+delivery; bound settlement + reconciliation complete, receipt stamped
+last and never awaited; nothing external is simulated.
 
 ## GMM Execution Command Layer endpoints (2026-12-18)
 Eight separate execution architectures plus master
@@ -209,8 +213,9 @@ seven-step chain, eight completion states, required-evidence proof,
 zero-duplicate/conflicting-reuse, persistent recovery/uncertain-outcome
 query, repair/compensation, and parallel/priority account-lock machinery
 are exercised in tests. Her own connections are the connected
-source/provider path; no invented evidence gates. Submission is not
-execution; execution is not receipt; nothing is simulated. Tests 58/58.
+source/provider path; no invented evidence gates. Submission/acceptance
+alone is not execution or delivery; bound settlement + reconciliation
+complete, receipt stamped last; nothing is simulated. Station tests 69/69.
 
 ## GMM Function and Operation Control Layer (2026-12-18)
 

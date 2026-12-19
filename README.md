@@ -6,9 +6,14 @@ Prepared locally. **Not deployed.** Nothing live was changed.
 A dependency-free Node endpoint (`endpoint/superwoman-delivery-endpoint.js`)
 that does the whole delivery in one request, in this order:
 
-authenticate → accept complete recipient whole → idempotent intent →
-Sponsorship Integration authorization → deliver → settle instantly →
-verify AFTER delivery → receipt stamped last.
+authenticate → accept complete recipient whole → validate →
+idempotent intent + execution command id (app-supplied or generated at
+authorize/dispatch, never awaited) → Sponsorship Integration
+authorization → dispatch once to the connected Superwoman API/rail →
+capture provider response/reference → verify bound provider settlement →
+reconcile ledger → receipt final record stamped last. The receipt is
+never awaited and never gates dispatch, settlement, or completion;
+API/rail acceptance alone is not delivered.
 
 ## Why it is faster / stronger than the current station path
 Evidence from the station code and Dec 16 commit notes:
@@ -29,14 +34,17 @@ Evidence from the station code and Dec 16 commit notes:
    same intent; if it is still `processing`, the unfinished step re-runs.
    Same key + different payload is a 409. Concurrent retries join one
    in-flight execution. `POST /v1/settlements/{id}/resume` resumes by id.
-6. **Instant settlement record.** The POST response is the settlement:
-   `SW-` reference (deterministic from the idempotency key), `settled_at`,
-   sponsorship block, evidence object. No polling needed to learn the
-   outcome.
-7. **Deliver first, verify after.** `GET /v1/verify/{id}` and the capped
-   post-delivery check verify after settlement; verification never gates
-   delivery. External evidence (`POST /v1/settlements/{id}/evidence`,
-   HMAC or bearer) stamps `delivered` last.
+6. **Execution command id at dispatch.** `POST /v1/settlements` accepts an
+   app-supplied `execution_command_id`/`command_id` or generates one,
+   persists it before submission, returns it on every record, and sends
+   it to the API/rail. Status also resolves by command id.
+7. **Bound settlement completes.** Capture the provider response/reference;
+   status/verify poll the provider. Only bound provider settlement
+   confirmation (provider reference + exact amount + USD + destination
+   kind/last4) completes a send: status `delivered`, ledger reconciled
+   (`reconciled_at`), then the receipt record stamped last
+   (`receipt`, `receipt_stamped_at`, `external_receipt_verified: true` as
+   the final-record flag). Acceptance alone stays `processing`.
 8. **Card safety.** Full card/account numbers and CVV are in-memory only
    for that request's rail submission; storage keeps masked last4 and a
    SHA-256 destination fingerprint. Tests assert the full number never
@@ -53,19 +61,21 @@ exist in the evidence inspected.
 
 So this endpoint has two rail modes, chosen by environment only:
 
-- **Sponsorship Integration (outgoing path required; no silent internal settle; matches live behavior):** Superwoman's
-  Sponsorship Integration settles instantly in her system and issues the
-  SW- reference. Status is `settled`, `external_receipt_verified: false`,
-  `verification: "recipient_verifies"`. This is instant and truthful; it
-  is not proof Venmo received anything. The recipient checking their
-  card/account remains the proof, exactly as Corvette directed.
+- **Superwoman API mode (outgoing path required; no silent internal
+  settle):** owner credentials configured server-side; the delivery is
+  created and executed through the recovered API endpoints once, provider
+  reference/status captured, and status/verify poll the settlement
+  gateway. Bound settlement (including provider status `settled`)
+  delivers + reconciles + stamps the receipt last; unbound or merely
+  accepted stays `processing`/`provider_settlement_pending`.
 - **External rail mode:** set `GMM_RAIL_WEBHOOK_URL` (+
   `GMM_RAIL_WEBHOOK_SECRET`, optional `GMM_RAIL_STATUS_URL` template with
   `{reference}`/`{transfer_id}`). The endpoint POSTs the complete
-  recipient, HMAC-signed, with the idempotency key; a delivered-type
-  reply or later status/evidence confirmation upgrades the record to
-  `delivered` with `external_receipt_verified: true`. The moment a funded
-  rail exists, this endpoint uses it with no app change.
+  recipient, HMAC-signed, with the idempotency key and execution command
+  id; a bound delivered/settled reply, or later bound status/webhook/
+  evidence confirmation, completes the record (`delivered`, reconciled,
+  receipt stamped last). The moment a funded rail exists, this endpoint
+  uses it with no app change.
 
 When `GMM_API_BASE_URL` + owner credentials are set, each delivery is
 also created and executed in the Superwoman API/ledger in the same
@@ -79,17 +89,15 @@ passed whole.
 - `POST /v1/settlements` — create + deliver + settle (aliases:
   `/settlements`, `/v1/transfers`, `/v1/payouts`, `/v1/send`,
   `/api/v1/settlements`)
-- `GET /v1/settlements/{id}` — status (id or idempotency key)
-- `GET /v1/verify/{id}` — verify after delivery, then status
+- `GET /v1/settlements/{id}` — status (id, idempotency key, or execution
+  command id); polls the provider for a submitted, non-terminal send
+- `GET /v1/verify/{id}` — poll provider settlement, then status
 - `POST /v1/settlements/{id}/resume` — resume a processing intent
-- `POST /v1/settlements/{id}/evidence` — external receipt stamp
+- `POST /v1/settlements/{id}/evidence` — signed bound-settlement evidence
+  (completes + reconciles + stamps receipt last; never awaited)
 
 ## Tests
-`node --test test/endpoint.test.js` — 7 tests, all passing at packaging:
-identity probe, unauthenticated creates nothing, instant sponsorship
-settlement with honest fields, idempotent resume + conflict, incomplete
-recipient refused pre-record, verify-after + evidence stamp, no full card
-number on disk.
+`node --test test/endpoint.test.js` (`npm test`) — 69/69 passing.
 
 ## Recovered production configuration (verified 2026-12-17)
 - Station: `https://gmm-station.onrender.com` (`/healthz` → 200 `{"ok":true}`;
@@ -106,7 +114,9 @@ number on disk.
 - Owner credentials (`GMM_OWNER_ID` / `GMM_OWNER_PASSWORD`) remain
   server-side env only, never in the APK. The $1,500 live acceptance gate
   stays BLOCK_TEST until external bank/rail authorization, a funded
-  provider, and recipient-side receipt are verified; no simulated success.
+  provider bound settlement is verified; no simulated success. Receipt
+  evidence is not part of that gate — the receipt is stamped last after
+  bound settlement + ledger reconciliation.
 
 ## Sponsor-funded virtual credit card readiness
 
@@ -227,6 +237,8 @@ confirmation requires `GMM_INCREASE_ACCOUNT_REF` plus
   destination last four, and destination kind matching the reserved recipient.
   Unbound delivered/settled stays processing/reconciliation-required with no
   receipt stamp. The station never generates its own settled reference.
+  Bound settled/delivered evidence reconciles the ledger and stamps the
+  receipt last; no receipt evidence is awaited.
 - Unknown outgoing outcomes never fail over, retry, or resubmit: failover to an
   alternate rail happens only on definite non-acceptance (connection refused /
   DNS failure / explicit provider 4xx other than 408/409/425/429). Timeouts,
@@ -311,8 +323,9 @@ stays 31. Authenticated: `GET /v1/external-activation`,
 Common blocker contract names what is not connected, responsible
 institution, missing authorization, evidence not arrived, already verified,
 remains unverified, and next authorized action. Internal implementation is
-tracked separately from external activation; API acceptance is not receipt;
-nothing external is simulated. Tests 53/53.
+tracked separately from external activation; API acceptance alone is not
+delivery; bound settlement + reconciliation complete, receipt stamped
+last and never awaited; nothing external is simulated.
 
 ## GMM Execution Command Layer endpoints (2026-12-18)
 Eight separate execution architectures plus master
@@ -324,12 +337,15 @@ Authenticated: `GET /v1/execution-command`,
 Included in `/v1/readiness` and `/v1/verification`; verification registry
 adds `execution_command_layer` (verified internal, prevents nothing;
 per-send evidence decides completion). Orchestrator ten-step sequence,
-seven-step chain, eight completion states, required-evidence proof,
+seven-step chain, seven completion states, required-evidence proof
+(execution command id, provider identity/reference/status, settlement
+evidence, ledger reconciliation — no receipt evidence),
 zero-duplicate/conflicting-reuse, persistent recovery/uncertain-outcome
 query, repair/compensation, and parallel/priority account-lock machinery
 are exercised in tests. Her own connections are the connected
-source/provider path; no invented evidence gates. Submission is not
-execution; execution is not receipt; nothing is simulated. Tests 58/58.
+source/provider path; no invented evidence gates. Submission/acceptance
+alone is not execution or delivery; bound settlement + reconciliation
+complete, receipt stamped last; nothing is simulated.
 
 ## GMM Function and Operation Control Layer (2026-12-18)
 
@@ -393,4 +409,20 @@ nothing, never blocks outgoing money). Counted as architecture: false;
 total stays 31. Exact completion for the current build: 51.19% over a
 denominator of 12 requirements (100 * sum(state_index / 7) / 12); 0 of 12
 production verified; false completion is blocked. Full manifest and
-traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 67/67.
+traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 69/69.
+
+## Receipt-waiting correction (2026-12-18, station)
+Waiting for receipt is out; the receipt itself stays as the final record
+stamped last. Encoded order: validate → authorize → dispatch (execution
+command id app-supplied or generated at authorize/dispatch, persisted and
+returned, sent to the API/rail) → capture provider response/reference →
+verify bound provider settlement (reference + exact amount + USD +
+destination kind/last4) → reconcile ledger → receipt stamped last.
+API/rail acceptance alone is not delivered. No receipt requirement,
+blocker (`RECEIPT_NOT_CONFIRMED` / `RECIPIENT_RECEIPT_NOT_CONFIRMED`
+removed), required-evidence entry, or completion stage remains in the
+external/outbound/execution/function registries; architecture IDs
+(`GMM_RECIPIENT_RECEIPT_VERIFICATION`,
+`GMM_RECIPIENT_RECEIPT_CONFIRMATION`, `confirm_receipt`) are kept
+compatible. Status/verify poll the provider for submitted non-terminal
+sends. Station tests: 69/69 (`npm test`).
