@@ -1,0 +1,26 @@
+name: Temporary corrected source unpack
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/deploy-corrected-source-temp.yml']
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          ZIP=Superwoman_station_deploy_2026-12-17.zip
+          test "$(stat -c%s "$ZIP")" = "102971"
+          echo "87ff75eb0888f160b614f1461373968a034e93a44cb32a0c737101bc5f74a14c  $ZIP" | sha256sum -c -
+          unzip -o "$ZIP" -d .
+          rm "$ZIP" .github/workflows/deploy-corrected-source-temp.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy corrected source-connected station"
+          git push origin HEAD:main
