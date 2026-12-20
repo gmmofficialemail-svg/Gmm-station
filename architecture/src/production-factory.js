@@ -113,6 +113,17 @@ export function createPostgresSuperwomanRuntime({
     if (existing.rows?.[0]?.processed_at) return { accepted:true, duplicate:true };
     const transfer = await store.findTransferByProviderReference(batchId);
     if (!transfer) throw new Error('PAYPAL_TRANSFER_NOT_FOUND');
+    if (['settled','failed'].includes(transfer.state)) {
+      const eventSuccess=/SUCCESS|SUCCEEDED/.test(event.event_type);
+      const eventFailure=/DENIED|FAILED|BLOCKED|CANCELED|RETURNED|REFUNDED|REVERSED/.test(event.event_type);
+      const conflict=(transfer.state==='settled' && eventFailure) || (transfer.state==='failed' && eventSuccess);
+      // PayPal can later return/refund an already completed payout. Do not
+      // rewrite a settled ledger entry as a failure; persist an operator-review
+      // exception so a separate, verified reversal can be booked.
+      const errorCode=conflict ? 'PAYPAL_TERMINAL_STATUS_CONFLICT_REQUIRES_MANUAL_REVIEW' : null;
+      await pool.query('UPDATE gmm_webhook_inbox SET processed_at=now(),processing_error=$3 WHERE provider=$1 AND event_id=$2', ['paypal',event.id,errorCode]);
+      return { accepted:true, duplicate:inserted.rowCount === 0 };
+    }
     await paypalTransfers.reconcileFromProvider(transfer.id);
     await pool.query('UPDATE gmm_webhook_inbox SET processed_at=now(),processing_error=NULL WHERE provider=$1 AND event_id=$2', ['paypal',event.id]);
     return { accepted:true, duplicate:inserted.rowCount === 0 };
