@@ -111,7 +111,7 @@ export class TransferService {
         if (!current || current.state !== 'ambiguous' || current.providerReference) return;
         if (recovered?.accepted && typeof recovered.providerReference === 'string' && recovered.providerReference) {
           current.providerReference=recovered.providerReference;
-          current.providerRecipientReference=current.recipientVerificationReference;
+          current.providerRecipientReference=current.destination?.receiver ?? current.recipientVerificationReference;
           this.#transition(current,'processing');
         } else if (recovered?.state === 'failed') {
           this.#transition(current,'failed');
