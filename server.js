@@ -4241,7 +4241,16 @@ function blockerRemovalScan(env = process.env, candidateBlockers = null) {
     }
   };
   if (Array.isArray(candidateBlockers)) {
-    candidateBlockers.forEach((v) => add('caller', v));
+    // Preserve the public explicit-candidate contract exactly; callers may
+    // rely on canonical blocker identifiers such as SOURCE_NOT_CONNECTED.
+    candidateBlockers.forEach((v) => {
+      const raw = typeof v === 'string' ? v
+        : (v && (v.id || v.code || v.blocker || v.key || v.name));
+      if (typeof raw === 'string' && raw.trim() && !seen.has(raw.trim())) {
+        seen.add(raw.trim());
+        candidates.push(raw.trim());
+      }
+    });
   } else {
     sourceReports.forEach(([source, report]) => collect(source, report));
   }
