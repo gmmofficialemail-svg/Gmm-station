@@ -219,7 +219,7 @@ export class PayPalPayoutAdapter {
     if (![transmissionId, transmissionTime, certUrl, authAlgo, transmissionSig].every(Boolean)) throw new Error('PAYPAL_WEBHOOK_HEADERS_MISSING');
     let parsedCert;
     try { parsedCert = new URL(certUrl); } catch { throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID'); }
-    if (parsedCert.protocol !== 'https:' || !/(^|\\.)paypal\\.com$/i.test(parsedCert.hostname) || authAlgo !== 'SHA256withRSA') {
+    if (parsedCert.protocol !== 'https:' || !/(^|\.)paypal\.com$/i.test(parsedCert.hostname) || authAlgo !== 'SHA256withRSA') {
       throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID');
     }
     let certificate = certificateCache.get(certUrl);
