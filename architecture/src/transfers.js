@@ -56,10 +56,11 @@ export class TransferService {
       if (!authorization?.approved || !authorization?.mandateReference) throw new Error('TRANSFER_NOT_AUTHORIZED');
       const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
       const recipientReference = verified?.recipientReference ?? verified?.institutionReference;
-      if (!verified?.verified || !recipientReference) throw new Error('RECIPIENT_NOT_VERIFIED');
+      const recipientAccepted = this.payoutProvider ? verified?.accepted === true : verified?.verified === true;
+      if (!recipientAccepted || !recipientReference) throw new Error('RECIPIENT_NOT_VERIFIED');
       await this.store.transact(async tx => {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');
-        this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = authorization.mandateReference; current.recipientVerificationReference = recipientReference;
+        this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = authorization.mandateReference; current.recipientVerificationReference = this.payoutProvider ? verified.consentReference : recipientReference;
       });
       // Reserve funds and advance the transfer in one serializable store
       // transaction. A crash cannot leave a hold without a matching state.
