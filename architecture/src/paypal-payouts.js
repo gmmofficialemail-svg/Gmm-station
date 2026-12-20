@@ -161,6 +161,10 @@ export class PayPalPayoutAdapter {
   }
 
   recoverAmbiguous(transfer) {
+    const createdAt=Date.parse(transfer?.createdAt ?? '');
+    if (!Number.isFinite(createdAt) || this.clock()-createdAt > 29*24*60*60*1000) {
+      throw new Error('PAYPAL_AMBIGUOUS_RECOVERY_WINDOW_EXPIRED');
+    }
     return this.submit({
       transferId:transfer.id, amountMinor:transfer.amountMinor, currency:transfer.currency,
       recipientReference:transfer.providerRecipientReference ?? transfer.recipientVerificationReference,
