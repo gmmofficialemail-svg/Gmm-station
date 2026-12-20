@@ -178,10 +178,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
     verifyInstitutionLink: async () => false,
-    // Statement slot: GMM ledger statement, verified by account + source tag.
-    verifyStatement: async (statement, ctx = {}) => !!sponsor &&
-      statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&
-      Array.isArray(statement.entries),
+    // No external statement verifier is configured in this host.
+    verifyStatement: async () => false,
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
