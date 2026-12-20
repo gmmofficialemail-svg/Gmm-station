@@ -33,7 +33,8 @@ export function createPostgresSuperwomanRuntime({
   ownerId, ownerPasswordHash, resolveSourceAccount, getReadiness, logger,
   verifyMandate, verifySponsorApproval, verifyInstitutionLink, limits, consent,
   webhookSecretProvider, providerStatement, verifyStatement, inboundClearingAccountId, verifyInboundEvidence,
-  increaseCapabilityConfig = {}, increaseCapabilityExtensions
+  increaseCapabilityConfig = {}, increaseCapabilityExtensions,
+  paypalPayoutAdapter = null, paypalRecipientVerifier = null, paypalSettlementAccountId = null, verifyPayPalStatusEvidence = null
 }) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new Error('POSTGRES_POOL_REQUIRED');
   if (!ownerId || !ownerPasswordHash) throw new Error('GMM_OWNER_CREDENTIALS_REQUIRED');
@@ -65,6 +66,16 @@ export function createPostgresSuperwomanRuntime({
     ledger, store, railAdapter, recipientVerifier, authorizationPolicy,
     settlementAccountId, verifyStatusEvidence, requireInstitutionSourceAccountId:true
   });
+  const paypalTransfers = paypalPayoutAdapter ? new TransferService({
+    ledger, store, payoutAdapter:paypalPayoutAdapter,
+    recipientVerifier:paypalRecipientVerifier, authorizationPolicy,
+    settlementAccountId:paypalSettlementAccountId,
+    verifyStatusEvidence:verifyPayPalStatusEvidence,
+    requireInstitutionSourceAccountId:false
+  }) : null;
+  if (paypalPayoutAdapter && (typeof paypalRecipientVerifier !== 'function' || !paypalSettlementAccountId || typeof verifyPayPalStatusEvidence !== 'function')) {
+    throw new Error('PAYPAL_PAYOUT_RUNTIME_CONFIGURATION_INCOMPLETE');
+  }
   const gmm = Object.freeze({
     getBalance: accountId => ledger.balance(accountId),
     createTransfer: request => transfers.create(request),
@@ -72,7 +83,11 @@ export function createPostgresSuperwomanRuntime({
     reconcileTransfer: transferId => transfers.reconcileFromProvider(transferId),
     findTransferByProviderReference: providerReference => store.findTransferByProviderReference(providerReference),
     getTransfer: transferId => transfers.get(transferId),
-    applyVerifiedTransferEvidence: (transferId, evidence) => transfers.applyAuthoritativeStatus(transferId, evidence)
+    applyVerifiedTransferEvidence: (transferId, evidence) => transfers.applyAuthoritativeStatus(transferId, evidence),
+    createPayPalPayout: request => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.create(request); },
+    executePayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.move(transferId); },
+    reconcilePayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.reconcileFromProvider(transferId); },
+    getPayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.get(transferId); }
   });
 
   const webhookInbox = new VerifiedWebhookInbox({ repository:controlPlane, secretProvider:webhookSecretProvider });
@@ -84,6 +99,24 @@ export function createPostgresSuperwomanRuntime({
   });
 
   const recoveryWorker = new GmmRecoveryWorker({ webhookInbox, gmm, logger });
+
+  const paypalWebhookHandler = paypalPayoutAdapter ? async ({ headers, event, rawBody } = {}) => {
+    await paypalPayoutAdapter.verifyWebhook({ headers, event, rawBody });
+    const resource = event.resource ?? {};
+    const batchId = resource.payout_batch_id ?? resource.batch_header?.payout_batch_id ?? resource.batch_id ?? resource.payout_batch?.id ?? null;
+    if (!batchId) throw new Error('PAYPAL_WEBHOOK_BATCH_REFERENCE_MISSING');
+    const inserted = await pool.query(
+      `INSERT INTO gmm_webhook_inbox (provider,event_id,event_type,provider_object_id,raw_payload,signature_verified_at) VALUES ('paypal',$1,$2,$3,$4::jsonb,now()) ON CONFLICT (provider,event_id) DO NOTHING RETURNING event_id`,
+      [event.id,event.event_type,batchId,JSON.stringify(event)]
+    );
+    const existing = await pool.query('SELECT processed_at FROM gmm_webhook_inbox WHERE provider=$1 AND event_id=$2', ['paypal',event.id]);
+    if (existing.rows?.[0]?.processed_at) return { accepted:true, duplicate:true };
+    const transfer = await store.findTransferByProviderReference(batchId);
+    if (!transfer) throw new Error('PAYPAL_TRANSFER_NOT_FOUND');
+    await paypalTransfers.reconcileFromProvider(transfer.id);
+    await pool.query('UPDATE gmm_webhook_inbox SET processed_at=now(),processing_error=NULL WHERE provider=$1 AND event_id=$2', ['paypal',event.id]);
+    return { accepted:true, duplicate:inserted.rowCount === 0 };
+  } : null;
 
   const readiness = async () => {
     const db = await pool.query('SELECT 1 AS ok');
@@ -111,10 +144,10 @@ export function createPostgresSuperwomanRuntime({
   const increaseCapabilityModules = buildIncreaseCapabilityModules({ records:capabilityRecords, accountStore:store, ledger, config:increaseCapabilityConfig });
   const increaseCapabilities = new IncreaseCapabilityArchitecture({ accounts:accountInfrastructure, ledger, transfers, authorization:authorizationPolicy, webhooks:webhookInbox, reconciliation, recovery:recoveryWorker, inboundPayments, internalTransfers, ...increaseCapabilityModules });
   const masterControl = new SuperwomanMasterControl({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture:increaseCapabilities, reconciliation, recoveryWorker, readiness });
-  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, logger });
+  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, paypalWebhookHandler, logger });
   return Object.freeze({
     server, gmm, masterControl, unifiedArchitecture:masterControl, ledger, transfers, store, controlPlane, ownership, sponsorship,
-    accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker,
+    accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker, paypalTransfers, paypalWebhookHandler,
     readiness, close:() => pool.end?.()
   });
 }
