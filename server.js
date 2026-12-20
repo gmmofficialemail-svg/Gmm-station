@@ -1109,9 +1109,11 @@ function creditCardReadiness(env = process.env) {
   const raw = {
     issuer_program_approved: !!(issuerName && issuerProgramId && cardNetwork &&
       envTrue(env, 'GMM_CARD_ISSUER_PROGRAM_APPROVED') && refOk.program),
-    // Internal sponsor approval: Sponsorship Integration is her sponsor and
-    // Corvette directed exactly $150,000.00; env cannot inflate or revoke it.
-    sponsor_credit_approved: true,
+    // Sponsor approval is an external authorization, not an internal
+    // assumption. Require an explicit issuer/sponsor decision and its own
+    // distinct evidence reference before the credit lifecycle can advance.
+    sponsor_credit_approved: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') &&
+      refOk.sponsor),
     // Her own connections are the funding source; no invented evidence-ref gate.
     funding_verified: fundingRailVerification(env).verified,
     issuer_api_contract_verified: !!(issuerApiHttps &&
@@ -1154,7 +1156,7 @@ function creditCardReadiness(env = process.env) {
     issuer_program_approved: ['program', 'GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF',
       'Issuer name/program id/network + program-approved flag + program evidence ref.'],
     sponsor_credit_approved: ['sponsor', 'GMM_SPONSOR_CREDIT_APPROVAL_REF',
-      'Internal Sponsorship Integration approval at Corvette direction, exactly 15000000 minor; no external ref required.'],
+      'Explicit sponsor/issuer approval for exactly 15000000 minor plus a distinct evidence reference.'],
     funding_verified: ['funding', 'GMM_SPONSOR_FUNDING_EVIDENCE_REF',
       'Her own connected source via fundingRailVerification (owner/API/source/workload identity or funded rail); optional refs are extra evidence only.'],
     issuer_api_contract_verified: ['contract', 'GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF',
@@ -1185,7 +1187,7 @@ function creditCardReadiness(env = process.env) {
       met = !!raw[id];
     }
     const [refKey, envName, required] = gateEvidence[id];
-    const internal = id === 'sponsor_credit_approved' || id === 'funding_verified';
+    const internal = id === 'funding_verified';
     return { id, label, met,
       architecture: 'Sponsorship Integration',
       sequence: idx + 1,
@@ -1209,6 +1211,7 @@ function creditCardReadiness(env = process.env) {
   const active = activationGateIds.every((id) => gates.find((g) => g.id === id).met);
   const displayAllowed = !!(active && last4 && expiryTextValid(expiry) && cardholder);
   const lifecycleStage = active ? 'available_credit_credited'
+    : !met.sponsor_credit_approved ? 'pending_sponsor_credit_approval'
     : met.issuer_activation_confirmed ? 'activated_pending_available_credit_sync'
     : met.real_card_issued ? 'issued_pending_activation'
     : met.issuer_api_contract_verified ? 'issuer_contract_verified_pending_issuance'
