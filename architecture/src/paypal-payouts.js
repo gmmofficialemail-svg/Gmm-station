@@ -273,9 +273,9 @@ export class PayPalPayoutAdapter {
     const receiver = destination?.receiver;
     const consentReference=destination?.recipientConsentReference;
     if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || receiver.length > 127 ||
-        !/^[\\x21-\\x7E]+$/.test(receiver) || destinationToken !== receiver ||
+        !/^[\x21-\x7E]+$/.test(receiver) || destinationToken !== receiver ||
         !PAYPAL_PAYOUT_PURPOSES.includes(destination?.purpose) ||
-        typeof consentReference !== 'string' || !consentReference.trim() || consentReference.length > 256 || /[\\r\\n\\0]/.test(consentReference)) {
+        typeof consentReference !== 'string' || !consentReference.trim() || consentReference.length > 256 || /[\r\n\0]/.test(consentReference)) {
       return { verified: false };
     }
     if (recipientType === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiver)) {
