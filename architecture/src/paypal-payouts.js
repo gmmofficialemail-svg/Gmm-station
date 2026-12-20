@@ -114,28 +114,26 @@ export class PayPalPayoutAdapter {
         method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
       });
     } catch (error) {
-      // A single replay uses the identical PayPal idempotency key and sender
-      // batch ID. It cannot create a second payout for this GMM transfer.
-      if (error.status && error.status < 500 && error.status !== 429) {
-        return { accepted: false, state: 'failed', reason: error.message };
-      }
-      try {
-        result = await this.request('/v1/payments/payouts', {
-          method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
-        });
-      } catch (retryError) {
-        const duplicateLink = (retryError.providerBody?.links ?? []).find(link =>
-          link.method === 'GET' && typeof link.href === 'string' && link.href.includes('/v1/payments/payouts/'));
-        if (duplicateLink) {
-          const originalUrl = new URL(duplicateLink.href);
-          if (originalUrl.origin !== this.baseUrl) throw new Error('PAYPAL_DUPLICATE_LINK_ORIGIN_INVALID');
-          result = await this.request(originalUrl.pathname + originalUrl.search);
-        } else {
-          const duplicate = /DUPLICATE|ALREADY_EXISTS/i.test(JSON.stringify(retryError.providerBody ?? {}));
-          if (retryError.status && retryError.status < 500 && retryError.status !== 429 && !duplicate) {
-            return { accepted: false, state: 'failed', reason: retryError.message };
+      // PayPal returns a link to the original batch when the stable sender
+      // batch ID has already been used. Resolve that batch instead of releasing.
+      result = await this.#resolveDuplicate(error);
+      if (!result) {
+        if (error.status && error.status < 500 && error.status !== 429) {
+          return { accepted: false, state: 'failed', reason: error.message };
+        }
+        try {
+          result = await this.request('/v1/payments/payouts', {
+            method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
+          });
+        } catch (retryError) {
+          result = await this.#resolveDuplicate(retryError);
+          if (!result) {
+            const duplicate = /DUPLICATE|ALREADY_EXISTS/i.test(JSON.stringify(retryError.providerBody ?? {}));
+            if (retryError.status && retryError.status < 500 && retryError.status !== 429 && !duplicate) {
+              return { accepted: false, state: 'failed', reason: retryError.message };
+            }
+            throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');
           }
-          throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');
         }
       }
     }
@@ -147,6 +145,23 @@ export class PayPalPayoutAdapter {
       return { accepted: false, state: 'failed', reason: `PAYPAL_BATCH_${batch.batch_status}` };
     }
     return { accepted: true, providerReference: batch.payout_batch_id, state: batch.batch_status ?? 'PENDING' };
+  }
+
+  async #resolveDuplicate(error) {
+    const duplicateLink = (error?.providerBody?.links ?? []).find(link =>
+      link.method === 'GET' && typeof link.href === 'string' && link.href.includes('/v1/payments/payouts/'));
+    if (!duplicateLink) return null;
+    const originalUrl = new URL(duplicateLink.href);
+    if (originalUrl.origin !== this.baseUrl) throw new Error('PAYPAL_DUPLICATE_LINK_ORIGIN_INVALID');
+    return this.request(originalUrl.pathname + originalUrl.search);
+  }
+
+  recoverAmbiguous(transfer) {
+    return this.submit({
+      transferId:transfer.id, amountMinor:transfer.amountMinor, currency:transfer.currency,
+      recipientReference:transfer.providerRecipientReference ?? transfer.recipientVerificationReference,
+      idempotencyKey:transfer.idempotencyHash, destination:transfer.destination
+    });
   }
 
   async status(providerReference, expected) {
