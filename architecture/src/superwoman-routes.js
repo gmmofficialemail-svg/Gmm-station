@@ -1,4 +1,5 @@
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
+import { PAYPAL_PAYOUT_PURPOSES } from './paypal-payouts.js';
 
 /**
  * Superwoman's existing production route contract, implemented as a
@@ -122,14 +123,18 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         }
         const recipientType=String(body.recipient_type ?? '').trim().toUpperCase();
         const receiver=String(body.receiver ?? '').trim();
-        if (!['EMAIL','PHONE'].includes(recipientType) || !receiver) return response(400,{error:'PAYPAL_RECIPIENT_INVALID'});
+        const purpose=String(body.purpose ?? '').trim().toUpperCase();
+        const recipientConsentReference=String(body.recipient_consent_reference ?? '').trim();
+        if (!['EMAIL','PHONE'].includes(recipientType) || !receiver || !PAYPAL_PAYOUT_PURPOSES.includes(purpose) || !recipientConsentReference) {
+          return response(400,{error:'PAYPAL_RECIPIENT_PURPOSE_OR_CONSENT_REFERENCE_INVALID'});
+        }
         const transfer=await gmm.createPayPalPayout({
           ownerId:owner.ownerId, entityId:sourceBinding.entityId ?? owner.entityId,
           sponsorId:sourceBinding.sponsorId ?? owner.sponsorId,
           programId:sourceBinding.programId ?? owner.programId,
           mandateReference:sourceBinding.mandateReference ?? owner.mandateReference,
           sourceAccountId, destinationToken:receiver,
-          destination:{recipientType,receiver}, amountMinor:body.amount_minor,
+          destination:{recipientType,receiver,purpose,recipientConsentReference}, amountMinor:body.amount_minor,
           currency:body.currency ?? 'USD', idempotencyKey
         });
         return response(202,{payout_id:transfer.id,status:transfer.state,provider:'paypal-payouts',amount_minor:transfer.amountMinor,currency:transfer.currency});
