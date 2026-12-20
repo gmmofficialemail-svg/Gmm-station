@@ -77,7 +77,7 @@ export class TransferService {
           if (result?.state === 'incomplete' || result?.state === 'failed') {
             // Incomplete: nothing was dispatched, release the reservation
             // so the money stays in the balance.
-            this.#transition(current,'failed'); current.lastErrorCode='DELIVERY_INCOMPLETE';
+            this.#transition(current,'failed'); current.lastErrorCode=String(result.reason ?? 'DELIVERY_INCOMPLETE').slice(0,120);
             this.ledger.releaseInTransaction(tx, { transferId });
           } else { this.#transition(current,'ambiguous'); current.lastErrorCode='RAIL_ACCEPTANCE_UNCONFIRMED'; }
           return;
