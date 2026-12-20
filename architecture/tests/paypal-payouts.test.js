@@ -34,7 +34,7 @@ test('PayPal adapter caches OAuth credentials and submits a single idempotent pa
     throw new Error('UNEXPECTED_REQUEST');
   }});
   const result=await adapter.submit({transferId:'transfer-1',amountMinor:1234,currency:'USD',recipientReference:'recipient@example.com',
-    destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},idempotencyKey:'key-1'});
+    destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'},idempotencyKey:'key-1'});
   assert.equal(result.accepted,true);
   assert.equal(result.providerReference,'BATCH-1');
   const payout= calls.find(x=>x.url.endsWith('/v1/payments/payouts'));
@@ -42,6 +42,7 @@ test('PayPal adapter caches OAuth credentials and submits a single idempotent pa
   assert.equal(body.items[0].amount.value,'12.34');
   assert.equal(body.items[0].sender_item_id,'transfer-1');
   assert.equal(body.items[0].receiver,'recipient@example.com');
+  assert.equal(body.items[0].purpose,'REBATES');
   assert.ok(payout.options.headers['PayPal-Request-Id'].startsWith('gmm-'));
   assert.equal(calls.filter(x=>x.url.endsWith('/v1/oauth2/token')).length,1);
 });
@@ -54,7 +55,7 @@ test('PayPal status settles only an exact matching successful payout item', asyn
     throw new Error('UNEXPECTED_REQUEST');
   }});
   const evidence=await adapter.status('BATCH-1',{transferId:'transfer-1',sourceAccountId:'gmm-account',recipientReference:'recipient@example.com',
-    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}});
+    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}});
   assert.equal(evidence.state,'settled');
   assert.equal(evidence.source,'paypal-payouts');
   assert.equal(evidence.providerVerified,true);
@@ -69,7 +70,7 @@ test('PayPal status refuses a payout item whose receiver or amount differs from 
     throw new Error('UNEXPECTED_REQUEST');
   }});
   await assert.rejects(()=>adapter.status('BATCH-1',{transferId:'transfer-1',sourceAccountId:'gmm-account',recipientReference:'recipient@example.com',
-    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}}),/PAYPAL_ITEM_BINDING_MISMATCH/);
+    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}),/PAYPAL_ITEM_BINDING_MISMATCH/);
 });
 
 test('PayPal held and unclaimed payouts remain processing, not settled or released', async () => {
@@ -80,7 +81,7 @@ test('PayPal held and unclaimed payouts remain processing, not settled or releas
     throw new Error('UNEXPECTED_REQUEST');
   }});
   const evidence=await adapter.status('BATCH-1',{transferId:'transfer-1',sourceAccountId:'gmm-account',recipientReference:'recipient@example.com',
-    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}});
+    amountMinor:1234,currency:'USD',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}});
   assert.equal(evidence.state,'processing');
 });
 
@@ -92,14 +93,14 @@ test('PayPal transport uncertainty remains ambiguous and does not become a relea
     throw new Error('UNEXPECTED_REQUEST');
   }});
   await assert.rejects(()=>adapter.submit({transferId:'transfer-1',amountMinor:1234,currency:'USD',recipientReference:'recipient@example.com',
-    destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},idempotencyKey:'key-1'}),/PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS/);
+    destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'},idempotencyKey:'key-1'}),/PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS/);
   assert.equal(payoutCalls,2);
 });
 
 test('PayPal recipient validation checks identifier format but does not claim PayPal account verification', () => {
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}}).verified,true);
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'bad',destination:{recipientType:'EMAIL',receiver:'bad'}}).verified,false);
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'+447700900123',destination:{recipientType:'PHONE',receiver:'+447700900123'}}).verified,true);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,true);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'bad',destination:{recipientType:'EMAIL',receiver:'bad',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,false);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'+447700900123',destination:{recipientType:'PHONE',receiver:'+447700900123',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,true);
 });
 
 test('PayPal webhook signature verification rejects untrusted certificate hosts before fetching', async () => {
@@ -133,7 +134,7 @@ test('PayPal payout uses the existing GMM authorization, reservation and verifie
     requireInstitutionSourceAccountId:false
   });
   const transfer=await service.create({ownerId:'owner-1',sourceAccountId:'source-account',
-    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},
+    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'},
     amountMinor:1234,currency:'USD',idempotencyKey:'paypal-lifecycle-key'});
   const submitted=await service.move(transfer.id);
   assert.equal(submitted.state,'submitted');
@@ -158,7 +159,7 @@ test('ambiguous PayPal submission retains the reservation and cannot be dispatch
     authorizationPolicy:async()=>({approved:true,mandateReference:'mandate-1'}),
     settlementAccountId:'paypal-clearing',verifyStatusEvidence:async()=>true,requireInstitutionSourceAccountId:false});
   const transfer=await service.create({ownerId:'owner-1',sourceAccountId:'source-account',
-    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},
+    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'},
     amountMinor:1234,currency:'USD',idempotencyKey:'paypal-ambiguous-key'});
   const first=await service.move(transfer.id);
   const second=await service.move(transfer.id);
@@ -172,7 +173,7 @@ test('ambiguous PayPal submission retains the reservation and cannot be dispatch
 test('PayPal ambiguous retry resolves the original batch by duplicate sender batch ID', async () => {
   let payoutPosts=0;
   const transfer={id:'transfer-ambiguous',amountMinor:1234,currency:'USD',recipientVerificationReference:'recipient@example.com',
-    idempotencyHash:'same-idempotency-hash',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}};
+    idempotencyHash:'same-idempotency-hash',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}};
   const senderBatchId=`gmm${createHash('sha256').update(transfer.id).digest('hex').slice(0,24)}`;
   const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',fetchImpl:async(url,options={})=>{
     if(url.endsWith('/v1/oauth2/token')) return response({access_token:'access',expires_in:3600});
@@ -207,7 +208,7 @@ test('authenticated PayPal payout route binds the owner source account and deleg
   const handler=createSuperwomanRouteHandler({gmm,authenticateOwner:async()=>({authenticated:true,ownerId:'owner-1'}),
     resolveSourceAccount:async({ownerId,sourceAccountId})=>({verified:true,ownerId,gmmAccountId:sourceAccountId,entityId:'entity-1',sponsorId:'sponsor-1',programId:'program-1',mandateReference:'mandate-1'})});
   const created=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalPayouts,headers:{'Idempotency-Key':'paypal-route-idempotency-1'},
-    body:{source_account_id:'account-1',recipient_type:'EMAIL',receiver:'recipient@example.com',amount_minor:1234,currency:'USD'}});
+    body:{source_account_id:'account-1',recipient_type:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipient_consent_reference:'consent-1',amount_minor:1234,currency:'USD'}});
   assert.equal(created.status,202);
   assert.equal(calls[0][1].ownerId,'owner-1');
   assert.equal(calls[0][1].sourceAccountId,'account-1');
