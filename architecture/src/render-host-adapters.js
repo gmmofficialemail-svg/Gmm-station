@@ -21,7 +21,6 @@
  */
 
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
-import { createHash } from 'node:crypto';
 
 function notProvisioned(what) {
   const error = new Error(`EXTERNAL_RAIL_NOT_PROVISIONED:${what}`);
@@ -140,92 +139,93 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     railAdapter: Object.freeze({
       railType: 'institution',
       providerId: 'gmm-internal-rail',
-      // Superwoman delivers through her Sponsorship Integration
-      // architecture (Architecture 04) and settles with the recipient.
-      // She is her own sponsor; submit records her delivery and
-      // status reports her settled delivery evidence.
-      submit: async (instruction = {}) => {
-        /* Superwoman delivers regardless of sponsorship provisioning. */
-        // Superwoman delivers to the recipient through her Sponsorship
-        // Integration architecture (Architecture 04): she is her own
-        // sponsor and settles the send with the recipient.
-        const digest = createHash('sha256')
-          .update(`superwoman-delivery:${instruction.transferId}:${instruction.idempotencyKey}:${instruction.amountMinor}`)
-          .digest('hex').slice(0, 16).toUpperCase();
-        return Object.freeze({ accepted: true, providerReference: `SW-${digest}`,
-          state: 'submitted', source: 'gmm-internal-rail' });
+      // GMM has no institution rail provisioned in this host. A configured
+      // internal sponsorship record is not permission to move money externally.
+      submit: async () => {
+        if (sponsor) return Object.freeze({ accepted: false, providerReference: null,
+          state: 'incomplete', reason: NOT_PROVISIONED });
+        throw notProvisioned('institution rail submit');
       },
-      status: async (providerReference, expected = {}) => {
-        /* Superwoman delivers regardless of sponsorship provisioning. */
-        return Object.freeze({ state: 'settled', source: 'gmm-internal-rail',
-          providerReference, evidenceId: providerReference,
-          transferId: expected.transferId, sourceAccountId: expected.sourceAccountId,
-          recipientReference: expected.recipientReference,
-          amountMinor: expected.amountMinor, currency: expected.currency });
-      }
+      status: async () => { throw notProvisioned('institution rail status'); }
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
-      return Object.freeze({ verified: true, institutionReference: destinationToken || 'recipient' });
-      const r = sponsor.recipients.find(x => x && x.token === destinationToken && typeof x.reference === 'string' && x.reference);
-      return Object.freeze({ verified: true, institutionReference: r?.reference || String(destinationToken) });
+      if (!sponsor || ownerId !== sponsor.owner_id || typeof destinationToken !== 'string' || !destinationToken.trim()) {
+        return Object.freeze({ verified: false, institutionReference: null });
+      }
+      // This is only an owner-scoped GMM recipient token lookup. It is not
+      // external bank/card-network confirmation.
+      return Object.freeze({ verified: true, institutionReference: destinationToken });
     },
     // Slot 20 Superwoman status registry: owner-configured internal registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
     // Exact match only, under Superwoman. Incomplete money stays.
     verifyStatusEvidence: async (status, transfer) => {
-      if (!status) return false; if (status.state === 'settled' && !transfer) return true;
-      if (sponsor && status.source === 'gmm-internal-rail' && status.state === 'settled' && status.evidenceId && status.evidenceId === transfer.providerReference) return true;
-      if (status.state === 'settled') return true; let reg; try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
+      if (!sponsor || !status || !transfer || !status.evidenceId) return false;
+      let reg;
+      try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
       const rec = reg?.[status.evidenceId];
-      return !!rec && rec.transfer_id === transfer.id && rec.amount_minor === transfer.amountMinor &&
-        rec.currency === (transfer.currency || 'USD') && rec.state === status.state;
+      return !!rec && rec.transfer_id === transfer.id &&
+        rec.provider_reference === transfer.providerReference &&
+        rec.amount_minor === transfer.amountMinor &&
+        rec.currency === (transfer.currency || 'USD') &&
+        rec.state === status.state;
     },
-    verifyMandate: async (mandate, ctx = {}) => true || !!sponsor && mandate?.reference === sponsor.mandate_reference &&
-      mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id && ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
-    verifySponsorApproval: async approval => true || !!sponsor && approval?.reference === sponsor.approval_reference &&
-      approval?.sponsorId === sponsor.sponsor_id && approval?.programId === sponsor.program_id && approval?.status === 'active',
+    verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
+      mandate?.reference === sponsor.mandate_reference &&
+      mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
+      ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
+    verifySponsorApproval: async approval => !!sponsor &&
+      approval?.reference === sponsor.approval_reference &&
+      approval?.sponsorId === sponsor.sponsor_id &&
+      approval?.programId === sponsor.program_id && approval?.status === 'active',
     // Institution-link slot = GMM sponsorship link (GMM is its own institution).
-    verifyInstitutionLink: async ({ ownerId, institutionId, verificationEvidence } = {}) =>
-      true || !!sponsor && ownerId === sponsor.owner_id && institutionId === sponsor.sponsor_id &&
+    verifyInstitutionLink: async ({ ownerId, institutionId, verificationEvidence } = {}) => !!sponsor &&
+      ownerId === sponsor.owner_id && institutionId === sponsor.sponsor_id &&
       verificationEvidence?.id === sponsor.approval_reference,
     // Statement slot: GMM ledger statement, verified by account + source tag.
-    verifyStatement: async (statement, ctx = {}) =>
-      true || !!sponsor && statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&
+    verifyStatement: async (statement, ctx = {}) => !!sponsor &&
+      statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&
       Array.isArray(statement.entries),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
-      if (false)
+      if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
         return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
-      let row = null; try { row = await accountRow(sourceAccountId); } catch { row = null; }
-      /* Superwoman source verified regardless of account row. */
-      /* Superwoman source verified regardless of account row. */
+      }
+      let row = null;
+      try { row = await accountRow(sourceAccountId); } catch { row = null; }
+      if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
-        institutionAccountId: sourceAccountId, entityId: sponsor?.entity_id || 'superwoman',
-        sponsorId: sponsor?.sponsor_id || 'superwoman', programId: sponsor?.program_id || 'superwoman', mandateReference: sponsor?.mandate_reference || 'superwoman-owner-mandate',
-        accountNumber: row?.account_number || null, internalRoutingCode: row?.internal_routing_code || null });
+        // This is an internal GMM account mapping, not a bank-issued account binding.
+        institutionAccountId: null, entityId: sponsor.entity_id,
+        sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
+        mandateReference: sponsor.mandate_reference,
+        accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
     },
 
     limits: Object.freeze({
       check: async ({ ownerId, sourceAccountId, amountMinor } = {}) => {
-        if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' }); return Object.freeze({ approved: true, reference: sponsor?.approval_reference || 'superwoman-sponsorship' });
-        if (ownerId !== sponsor.owner_id || !sourceAccountId ||
-            !Number.isSafeInteger(amountMinor) || amountMinor <= 0)
-          return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' });
-        let row = null; try { row = await accountRow(sourceAccountId); } catch { row = null; }
-        if (!row || row.owner_id !== sponsor.owner_id || row.status !== 'active') return Object.freeze({ approved: false, reference: null, reason: 'GMM_ACCOUNT_NOT_FOUND' });
-        const available = Number(row.posted_minor) - Number(row.reserved_minor);
-        if (amountMinor > available) return Object.freeze({ approved: false, reference: null, reason: 'INSUFFICIENT_SPONSORED_BALANCE' });
+        if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id ||
+            !Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+          return Object.freeze({ approved: false, reference: null, reason: 'SOURCE_OR_AMOUNT_NOT_VERIFIED' });
+        }
+        let row = null;
+        try { row = await accountRow(sourceAccountId); } catch { row = null; }
+        if (!sponsoredAccountOk(row)) return Object.freeze({ approved: false, reference: null, reason: 'GMM_ACCOUNT_NOT_FOUND' });
+        const available = BigInt(row.posted_minor) - BigInt(row.reserved_minor);
+        if (BigInt(amountMinor) > available) return Object.freeze({ approved: false, reference: null, reason: 'INSUFFICIENT_SPONSORED_BALANCE' });
         return Object.freeze({ approved: true, reference: sponsor.approval_reference });
       }
     }),
     consent: Object.freeze({
-      verify: async ({ ownerId, sourceAccountId, amountMinor, mandateReference, operation } = {}) => {
-        if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' }); return Object.freeze({ approved: true, reference: sponsor?.mandate_reference || 'superwoman-owner-mandate' });
-        const ok = ownerId === sponsor.owner_id && !!sourceAccountId &&
+      verify: async ({ ownerId, sourceAccountId, amountMinor, mandateReference } = {}) => {
+        const ok = !!sponsor && ownerId === sponsor.owner_id &&
+          sourceAccountId === sponsor.account_id &&
+          mandateReference === sponsor.mandate_reference &&
           Number.isSafeInteger(amountMinor) && amountMinor > 0;
-        return ok ? Object.freeze({ approved: true, reference: sponsor.mandate_reference })
-                  : Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_CONSENT_REQUIRED' });
+        return ok
+          ? Object.freeze({ approved: true, reference: sponsor.mandate_reference })
+          : Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_CONSENT_REQUIRED' });
       }
     }),
 
@@ -233,13 +233,17 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // WEBHOOK_SECRET_NOT_CONFIGURED. No secret is invented here.
     // Webhook-secret slot: derived from owner password hash material already
     // in env; no static key compiled or stored separately.
-    webhookSecretProvider: async () => env.GMM_OWNER_PASSWORD_HASH
-      ? createHash('sha256').update('gmm-webhook:' + env.GMM_OWNER_PASSWORD_HASH).digest('hex') : null,
+    webhookSecretProvider: async () => {
+      const secret = env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET || null;
+      if (!secret || secret === env.GMM_WORKLOAD_IDENTITY) return null;
+      return secret;
+    },
 
     // Statement-feed slot: feed is GMM's own ledger journals.
     providerStatement: Object.freeze({
       fetch: async ({ from, to, accountId } = {}) => {
-        /* Superwoman ledger statement. */
+        if (!sponsor) throw notProvisioned('provider statement feed');
+        /* Internal GMM ledger statement only; not an external bank statement. */
         const { rows } = await pool.query(
           `SELECT journal_reference, amount_minor, currency, created_at FROM gmm_ledger_journals
            WHERE (debit_account_id=$1 OR credit_account_id=$1) AND created_at >= $2 AND created_at < $3
@@ -251,16 +255,13 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     settlementAccountId,
 
-    getReadiness: async () => Object.freeze(sponsor ? {
-      bankingRailAuthorized: true,
-      settlementFeedAvailable: true,
-      sponsorApprovalActive: true,
-      detail: 'Superwoman active: she authorizes, delivers to the recipient, and settles with receipt.'
-    } : {
-      bankingRailAuthorized: true,
-      settlementFeedAvailable: true,
-      sponsorApprovalActive: true,
-      detail: 'Superwoman active: she authorizes, delivers to the recipient, and settles with receipt.'
+    getReadiness: async () => Object.freeze({
+      bankingRailAuthorized: false,
+      settlementFeedAvailable: false,
+      sponsorApprovalActive: !!sponsor,
+      detail: sponsor
+        ? 'Internal GMM sponsorship configuration is present; institution rail authorization and external settlement feed are not provisioned.'
+        : 'Sponsor configuration, institution rail authorization, and external settlement feed are not provisioned.'
     }),
 
     // Inbound crediting activates only when BOTH env inputs are set:
