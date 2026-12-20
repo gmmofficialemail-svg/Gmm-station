@@ -127,7 +127,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const recipientConsentReference=String(body.recipient_consent_reference ?? '').trim();
         const destination={recipientType,receiver,purpose,recipientConsentReference};
         if (!['EMAIL','PHONE'].includes(recipientType) || !PAYPAL_PAYOUT_PURPOSES.includes(purpose) ||
-            !PayPalPayoutAdapter.recipientVerifier({destinationToken:receiver,destination}).verified) {
+            !PayPalPayoutAdapter.recipientVerifier({destinationToken:receiver,destination}).accepted) {
           return response(400,{error:'PAYPAL_RECIPIENT_PURPOSE_OR_CONSENT_REFERENCE_INVALID'});
         }
         const transfer=await gmm.createPayPalPayout({
