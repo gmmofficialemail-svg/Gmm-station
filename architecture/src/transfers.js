@@ -10,7 +10,7 @@ const fingerprint = x => createHash('sha256').update(JSON.stringify({ ownerId:x.
 export class TransferService {
   constructor({ ledger, store, railAdapter = null, payoutAdapter = null, recipientVerifier, authorizationPolicy, settlementAccountId = null, verifyStatusEvidence = null, requireInstitutionSourceAccountId = false }) {
     if (railAdapter && payoutAdapter) throw new Error('TRANSFER_PROVIDER_ADAPTER_CONFLICT');
-    this.ledger = ledger; this.store = store; this.rail = payoutAdapter ?? railAdapter;
+    this.ledger = ledger; this.store = store; this.rail = payoutAdapter ?? railAdapter; this.payoutProvider = Boolean(payoutAdapter);
     if (railAdapter) this.railIdentity = validateInstitutionRailAdapter(railAdapter);
     else if (payoutAdapter) {
       if (payoutAdapter.providerType !== 'payout' || typeof payoutAdapter.providerId !== 'string' || !payoutAdapter.providerId || typeof payoutAdapter.submit !== 'function' || typeof payoutAdapter.status !== 'function') throw new Error('PAYOUT_PROVIDER_ADAPTER_INVALID');
@@ -54,7 +54,7 @@ export class TransferService {
     try {
       const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
       if (!authorization?.approved || !authorization?.mandateReference) throw new Error('TRANSFER_NOT_AUTHORIZED');
-      const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken, destination:t.destination });
+      const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
       const recipientReference = verified?.recipientReference ?? verified?.institutionReference;
       if (!verified?.verified || !recipientReference) throw new Error('RECIPIENT_NOT_VERIFIED');
       await this.store.transact(async tx => {
@@ -70,7 +70,7 @@ export class TransferService {
         this.ledger.reserveInTransaction(tx, { accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
         this.#transition(current, 'reserved');
       });
-      const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, destination:t.destination, idempotencyKey:t.idempotencyHash });
+      const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, idempotencyKey:t.idempotencyHash, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
         if (!result?.accepted || !result?.providerReference) {
@@ -131,7 +131,7 @@ export class TransferService {
       recipientReference: transfer.providerRecipientReference,
       amountMinor: transfer.amountMinor,
       currency: transfer.currency,
-      ...(transfer.destination ? { destination:transfer.destination } : {})
+      ...(this.payoutProvider && transfer.destination ? { destination:transfer.destination } : {})
     };
     const status = await this.rail.status(transfer.providerReference, expected);
     this.#assertEvidenceBinding(status, transfer);
