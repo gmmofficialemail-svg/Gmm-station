@@ -145,8 +145,15 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const existing=await gmm.getPayPalPayout(body.transfer_id);
         if (existing.ownerId!==owner.ownerId) return response(404,{error:'PAYOUT_NOT_FOUND'});
         let transfer=await gmm.executePayPalPayout(body.transfer_id);
-        if (['submitted','processing','ambiguous'].includes(transfer.state) && transfer.providerReference) {
-          transfer=await gmm.reconcilePayPalPayout(body.transfer_id);
+        if (['submitted','processing','ambiguous'].includes(transfer.state)) {
+          try { transfer=await gmm.reconcilePayPalPayout(body.transfer_id); }
+          catch (error) {
+            if (transfer.state==='ambiguous' && !transfer.providerReference &&
+                /PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS|PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION/.test(String(error?.message ?? ''))) {
+              return response(202,{payout_id:transfer.id,status:'ambiguous',provider:'paypal-payouts',provider_reference:null});
+            }
+            throw error;
+          }
         }
         return response(transfer.state==='settled' ? 200 : 202,{payout_id:transfer.id,status:transfer.state,provider:'paypal-payouts',provider_reference:transfer.providerReference ?? null});
       }
