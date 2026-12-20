@@ -207,6 +207,10 @@ test('authenticated PayPal payout route binds the owner source account and deleg
   };
   const handler=createSuperwomanRouteHandler({gmm,authenticateOwner:async()=>({authenticated:true,ownerId:'owner-1'}),
     resolveSourceAccount:async({ownerId,sourceAccountId})=>({verified:true,ownerId,gmmAccountId:sourceAccountId,entityId:'entity-1',sponsorId:'sponsor-1',programId:'program-1',mandateReference:'mandate-1'})});
+  const invalid=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalPayouts,headers:{'Idempotency-Key':'paypal-route-invalid-1'},
+    body:{source_account_id:'account-1',recipient_type:'EMAIL',receiver:'recipient@example.com',amount_minor:1234,currency:'USD'}});
+  assert.equal(invalid.status,400);
+  assert.equal(calls.length,0);
   const created=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalPayouts,headers:{'Idempotency-Key':'paypal-route-idempotency-1'},
     body:{source_account_id:'account-1',recipient_type:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipient_consent_reference:'consent-1',amount_minor:1234,currency:'USD'}});
   assert.equal(created.status,202);
