@@ -53,7 +53,7 @@ JSON body:
 }
 ```
 
-`recipient_type` currently supports `EMAIL` and E.164 `PHONE`. Local validation checks the identifier's shape; it does not claim that the PayPal account exists. PayPal's item status is authoritative for eligibility and completion.
+`recipient_type` currently supports `EMAIL` and E.164 `PHONE`. PayPal Sandbox does not support the `PHONE` recipient type, so use an email recipient for sandbox tests. Local validation checks the identifier's shape; it does not claim that the PayPal account exists. PayPal's item status is authoritative for eligibility and completion.
 
 ### Deliver payout
 
@@ -96,7 +96,7 @@ The listener verifies PayPal's transmission signature against the original raw r
 - GMM authorizes the transfer and reserves funds before provider submission.
 - A provider timeout or uncertain response remains `ambiguous`; the reservation is not released.
 - `PENDING`, `PROCESSING`, `ONHOLD`, and `UNCLAIMED` remain processing; funds remain reserved.
-- A matching PayPal item `SUCCESS` is the only payout-item state that settles the GMM transfer.
+- A matching PayPal item `SUCCESS` is the only payout-item state that settles the GMM transfer. PayPal item fees are retained in the verified status evidence; this first version does not automatically post a separate GMM fee-expense journal, so reconcile those fees to the PayPal account before live operations.
 - A definitive pre-settlement `FAILED`, `BLOCKED`, `CANCELED`, `RETURNED`, or `REFUNDED` result releases the reservation.
 - A return/refund/reversal reported after GMM already marked a payout settled is recorded as a terminal-status conflict for manual ledger review. This version does not automatically reverse a previously posted settlement.
 
