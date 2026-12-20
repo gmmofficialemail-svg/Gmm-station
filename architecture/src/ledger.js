@@ -65,19 +65,22 @@ export class Ledger {
     });
   }
   async reserve({ accountId, amountMinor, transferId }) {
+    return this.store.transact(async tx => this.reserveInTransaction(tx, { accountId, amountMinor, transferId }));
+  }
+  reserveInTransaction(tx, { accountId, amountMinor, transferId }) {
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !transferId) throw new Error('INVALID_RESERVATION');
-    return this.store.transact(async tx => {
-      const a = tx.accounts.get(accountId); if (!a) throw new Error('ACCOUNT_NOT_FOUND');
-      const existing = tx.idempotency.get(`reserve:${transferId}`);
-      if (existing) {
-        if (existing.accountId !== accountId || existing.amountMinor !== amountMinor) throw new Error('RESERVATION_REFERENCE_CONFLICT');
-        return structuredClone(existing);
-      }
-      if (a.balanceMinor - a.reservedMinor < amountMinor) throw new Error('INSUFFICIENT_AVAILABLE_FUNDS');
-      a.reservedMinor += amountMinor;
-      const reservation = { transferId, accountId, amountMinor, status: 'reserved', createdAt: new Date().toISOString() };
-      tx.idempotency.set(`reserve:${transferId}`, reservation); return structuredClone(reservation);
-    });
+    const a = tx.accounts.get(accountId); if (!a) throw new Error('ACCOUNT_NOT_FOUND');
+    const existing = tx.idempotency.get(`reserve:${transferId}`);
+    if (existing) {
+      if (existing.accountId !== accountId || existing.amountMinor !== amountMinor) throw new Error('RESERVATION_REFERENCE_CONFLICT');
+      if (existing.status !== 'reserved') throw new Error('RESERVATION_NOT_ACTIVE');
+      return structuredClone(existing);
+    }
+    if (a.balanceMinor - a.reservedMinor < amountMinor) throw new Error('INSUFFICIENT_AVAILABLE_FUNDS');
+    a.reservedMinor += amountMinor;
+    const reservation = { transferId, accountId, amountMinor, status: 'reserved', createdAt: new Date().toISOString() };
+    tx.idempotency.set(`reserve:${transferId}`, reservation);
+    return structuredClone(reservation);
   }
   async release({ transferId }) { return this.store.transact(async tx => this.releaseInTransaction(tx, { transferId })); }
   releaseInTransaction(tx, { transferId }) {
