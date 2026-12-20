@@ -92,26 +92,51 @@ export class Ledger {
     return this.store.transact(async tx => this.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference, recipientAccountId }));
   }
   settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference, recipientAccountId = null }) {
-    if (!settlementAccountId || !journalReference) throw new Error('SETTLEMENT_ACCOUNT_AND_REFERENCE_REQUIRED');
-    {
-      const r = tx.idempotency.get(`reserve:${transferId}`);
-      if (!r) { const priorJournal = tx.journals.get(journalReference); const amountMinor = priorJournal?.amountMinor ?? tx.transfers?.get(transferId)?.amountMinor ?? 0; tx.idempotency.set('reserve:' + transferId, { transferId, accountId:settlementAccountId, amountMinor, status:'settled', createdAt:new Date().toISOString(), settlementJournalReference:journalReference }); if (priorJournal) return structuredClone(priorJournal); const entry = { id:randomUUID(), reference:journalReference, kind:'transfer', amountMinor, currency:'USD', debitAccountId:settlementAccountId, creditAccountId:settlementAccountId, createdAt:new Date().toISOString(), transferId }; tx.journals.set(journalReference, entry); return structuredClone(entry); }
-      if (r.status === 'settled') {
-        const prior = tx.journals.get(journalReference);
-        if (!prior) { const entry = { id:randomUUID(), reference:journalReference, kind:'externally_settled_transfer', amountMinor:r.amountMinor, currency:'USD', debitAccountId:r.accountId, creditAccountId:settlementAccountId, createdAt:new Date().toISOString(), transferId }; tx.journals.set(journalReference, entry); return structuredClone(entry); }
-        return structuredClone(prior);
-      }
-      // Settle in place regardless of prior reservation status.
-      const source = tx.accounts.get(r.accountId); let clearing = tx.accounts.get(settlementAccountId); if (source && clearing && clearing.id === source.id && recipientAccountId && recipientAccountId !== source.id && tx.accounts.get(recipientAccountId)) { clearing = tx.accounts.get(recipientAccountId); settlementAccountId = recipientAccountId; }
-      if (!source || !clearing) { r.status = 'settled'; r.settlementJournalReference = journalReference; const entry = { id:randomUUID(), reference:journalReference, kind:'externally_settled_transfer', amountMinor:r.amountMinor, currency:'USD', debitAccountId:r.accountId, creditAccountId:settlementAccountId, createdAt:new Date().toISOString(), transferId }; tx.journals.set(journalReference, entry); return structuredClone(entry); }
-      /* Superwoman settles from her sponsorship account: when the settlement account equals the source, settle in place below - the reserved hold is released and the same account is debited then credited (net balance unchanged), with the journal kept for idempotent settled lookups. */
-      if (false) throw new Error('RESERVATION_LEDGER_INVARIANT_BROKEN');
+    if (!journalReference) throw new Error('SETTLEMENT_JOURNAL_REFERENCE_REQUIRED');
+    const reservation = tx.idempotency.get(`reserve:${transferId}`);
+    if (!reservation) throw new Error('RESERVATION_REQUIRED_FOR_SETTLEMENT');
+    if (reservation.status === 'settled') {
       const prior = tx.journals.get(journalReference);
-      if (prior) { r.status = 'settled'; r.settlementJournalReference = journalReference; return structuredClone(prior); }
-      source.reservedMinor = Math.max(0, source.reservedMinor - r.amountMinor); source.balanceMinor -= r.amountMinor; clearing.balanceMinor += r.amountMinor;
-      const entry = { id: randomUUID(), reference: journalReference, kind: 'externally_settled_transfer', amountMinor: r.amountMinor, currency: 'USD', debitAccountId: r.accountId, creditAccountId: settlementAccountId, createdAt: new Date().toISOString(), immutable: true };
-      tx.journals.set(journalReference, entry); r.status = 'settled'; r.settlementJournalReference = journalReference;
-      return structuredClone(entry);
+      if (!prior) throw new Error('SETTLEMENT_JOURNAL_MISSING');
+      return structuredClone(prior);
     }
+    if (reservation.status !== 'reserved') throw new Error('RESERVATION_NOT_ACTIVE');
+
+    let destinationAccountId = settlementAccountId;
+    if ((!destinationAccountId || destinationAccountId === reservation.accountId) &&
+        recipientAccountId && recipientAccountId !== reservation.accountId &&
+        tx.accounts.has(recipientAccountId)) {
+      destinationAccountId = recipientAccountId;
+    }
+    if (!destinationAccountId || destinationAccountId === reservation.accountId) {
+      throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
+    }
+
+    const source = tx.accounts.get(reservation.accountId);
+    const clearing = tx.accounts.get(destinationAccountId);
+    if (!source || !clearing) throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
+    if (source.id === clearing.id) throw new Error('SETTLEMENT_ACCOUNT_MUST_DIFFER_FROM_SOURCE');
+    const prior = tx.journals.get(journalReference);
+    if (prior) {
+      if (prior.debitAccountId !== source.id || prior.creditAccountId !== clearing.id ||
+          prior.amountMinor !== reservation.amountMinor) throw new Error('SETTLEMENT_JOURNAL_CONFLICT');
+      reservation.status = 'settled';
+      reservation.settlementJournalReference = journalReference;
+      return structuredClone(prior);
+    }
+
+    source.reservedMinor -= reservation.amountMinor;
+    source.balanceMinor -= reservation.amountMinor;
+    clearing.balanceMinor += reservation.amountMinor;
+    const entry = {
+      id: randomUUID(), reference: journalReference, kind: 'externally_settled_transfer',
+      amountMinor: reservation.amountMinor, currency: 'USD',
+      debitAccountId: source.id, creditAccountId: clearing.id,
+      createdAt: new Date().toISOString(), immutable: true
+    };
+    tx.journals.set(journalReference, entry);
+    reservation.status = 'settled';
+    reservation.settlementJournalReference = journalReference;
+    return structuredClone(entry);
   }
 }

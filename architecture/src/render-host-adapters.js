@@ -20,8 +20,6 @@
  * require node_modules to be installed.
  */
 
-import { createHash } from 'node:crypto';
-
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 
 function notProvisioned(what) {
@@ -162,38 +160,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       status: async () => { throw notProvisioned('institution rail status'); }
     }),
 
-    recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
-      if (!ownerId || typeof destinationToken !== 'string' || !destinationToken.trim()) {
-        return Object.freeze({ verified: false, institutionReference: null });
-      }
-      // A recipient is verified only when its token hash resolves to an
-      // institution-verified account record for this owner. Never echo or
-      // persist the raw provider token.
-      const tokenHash = createHash('sha256').update(destinationToken.trim()).digest('hex');
-      const { rows } = await pool.query(
-        `SELECT external_account_id, status FROM gmm_external_accounts WHERE owner_id=$1 AND token_hash=$2`,
-        [ownerId, tokenHash]
-      );
-      const account = rows[0];
-      if (!account || account.status !== 'verified' || !account.external_account_id) {
-        return Object.freeze({ verified: false, institutionReference: null });
-      }
-      return Object.freeze({ verified: true, institutionReference: account.external_account_id });
-    },
-    // Slot 20 Superwoman status registry: owner-configured internal registry
-    // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
-    // Exact match only, under Superwoman. Incomplete money stays.
-    verifyStatusEvidence: async (status, transfer) => {
-      if (!sponsor || !status || !transfer || !status.evidenceId) return false;
-      let reg;
-      try { reg = JSON.parse(env.GMM_STATUS_EVIDENCE_JSON || '{}'); } catch { return false; }
-      const rec = reg?.[status.evidenceId];
-      return !!rec && rec.transfer_id === transfer.id &&
-        rec.provider_reference === transfer.providerReference &&
-        rec.amount_minor === transfer.amountMinor &&
-        rec.currency === (transfer.currency || 'USD') &&
-        rec.state === status.state;
-    },
+    // No independent institution verifier is configured in this host.
+    // Existing owner-entered token records are not sufficient proof.
+    recipientVerifier: async () => Object.freeze({ verified:false, institutionReference:null }),
+    // Owner-configured JSON is not independent provider evidence. Until
+    // a trusted institution verifier is installed, settlement proof fails closed.
+    verifyStatusEvidence: async () => false,
     verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
       mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
@@ -206,10 +178,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
     verifyInstitutionLink: async () => false,
-    // Statement slot: GMM ledger statement, verified by account + source tag.
-    verifyStatement: async (statement, ctx = {}) => !!sponsor &&
-      statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&
-      Array.isArray(statement.entries),
+    // No external statement verifier is configured in this host.
+    verifyStatement: async () => false,
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
@@ -262,18 +232,10 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       return secret;
     },
 
-    // Statement-feed slot: feed is GMM's own ledger journals.
+    // The internal ledger is not an independent provider statement.
+    // Reconciliation remains unavailable until a trusted statement feed exists.
     providerStatement: Object.freeze({
-      fetch: async ({ from, to, accountId } = {}) => {
-        if (!sponsor) throw notProvisioned('provider statement feed');
-        /* Internal GMM ledger statement only; not an external bank statement. */
-        const { rows } = await pool.query(
-          `SELECT journal_reference, amount_minor, currency, created_at FROM gmm_ledger_journals
-           WHERE (debit_account_id=$1 OR credit_account_id=$1) AND created_at >= $2 AND created_at < $3
-           ORDER BY created_at`, [accountId, from, to]);
-        return Object.freeze({ source: 'gmm-ledger', accountId,
-          entries: rows.map(r => ({ reference: r.journal_reference, amountMinor: Number(r.amount_minor), currency: r.currency })) });
-      }
+      fetch: async () => { throw notProvisioned('external provider statement feed'); }
     }),
 
     settlementAccountId,

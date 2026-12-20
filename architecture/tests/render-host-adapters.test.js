@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import {
   createGmmHostAdapters,
@@ -129,22 +128,16 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.match(readiness.detail, /GMM sponsorship/);
 });
 
-test('recipient verification requires a matching owner-scoped institution-verified token hash', async () => {
-  const token = 'provider-issued-recipient-token';
-  let queryValues;
+test('recipient verification fails closed without an independent institution verifier', async () => {
   const pool = {
     connect: async () => ({ query: async () => ({ rows: [] }), release() {} }),
-    query: async (sql, values) => {
-      assert.match(sql, /FROM gmm_external_accounts/);
-      queryValues = values;
-      return { rows: [{ external_account_id:'external-account-1', status:'verified' }] };
-    }
+    query: async () => ({ rows: [{ external_account_id:'self-attested-row', status:'verified' }] })
   };
   const adapters = buildFailClosedHostAdapters({ pool, env:{} });
-  const result = await adapters.recipientVerifier({ ownerId:'owner-1', destinationToken:token });
-  assert.deepEqual(result, { verified:true, institutionReference:'external-account-1' });
-  assert.equal(queryValues[0], 'owner-1');
-  assert.equal(queryValues[1], createHash('sha256').update(token).digest('hex'));
+  assert.deepEqual(
+    await adapters.recipientVerifier({ ownerId:'owner-1', destinationToken:'any-token' }),
+    { verified:false, institutionReference:null }
+  );
 });
 
 test('GMM self-sponsorship cannot certify an external institution account link', async () => {
@@ -234,7 +227,7 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal(railResult.accepted, false);
   await assert.rejects(() => a.railAdapter.status('x'), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), false);
-  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
+  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), false);
   assert.equal(await a.verifyStatusEvidence({}, {}), false);
   const r = await a.getReadiness();
   assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false);
