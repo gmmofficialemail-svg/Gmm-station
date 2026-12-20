@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { PayPalPayoutAdapter } from '../src/paypal-payouts.js';
 import { Ledger, MemoryLedgerStore } from '../src/ledger.js';
 import { TransferService } from '../src/transfers.js';
+import { createSuperwomanRouteHandler, SUPERWOMAN_ROUTE_PATHS } from '../src/superwoman-routes.js';
 
 function response(payload, status = 200) {
   return { ok:status >= 200 && status < 300, status, json:async()=>payload, text:async()=>String(payload) };
@@ -164,4 +165,65 @@ test('ambiguous PayPal submission retains the reservation and cannot be dispatch
   assert.equal(second.state,'ambiguous');
   assert.equal(submissions,1);
   assert.equal((await ledger.balance('source-account')).reservedMinor,1234);
+});
+
+
+test('PayPal ambiguous retry resolves the original batch by duplicate sender batch ID', async () => {
+  let payoutPosts=0;
+  const transfer={id:'transfer-ambiguous',amountMinor:1234,currency:'USD',recipientVerificationReference:'recipient@example.com',
+    idempotencyHash:'same-idempotency-hash',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'}};
+  const senderBatchId=`gmm${createHash('sha256').update(transfer.id).digest('hex').slice(0,24)}`;
+  const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',fetchImpl:async(url,options={})=>{
+    if(url.endsWith('/v1/oauth2/token')) return response({access_token:'access',expires_in:3600});
+    if(url.endsWith('/v1/payments/payouts') && options.method==='POST') {
+      payoutPosts++;
+      if(payoutPosts<=2) throw new Error('socket timeout');
+      return response({name:'DUPLICATE_BATCH_ID',links:[{method:'GET',href:'https://api-m.sandbox.paypal.com/v1/payments/payouts/BATCH-RECOVERED'}]},400);
+    }
+    if(url.includes('/v1/payments/payouts/BATCH-RECOVERED')) return response({batch_header:{
+      payout_batch_id:'BATCH-RECOVERED',batch_status:'PENDING',sender_batch_header:{sender_batch_id:senderBatchId}
+    }});
+    throw new Error('UNEXPECTED_REQUEST');
+  }});
+  await assert.rejects(()=>adapter.submit({transferId:transfer.id,amountMinor:transfer.amountMinor,currency:transfer.currency,
+    recipientReference:'recipient@example.com',idempotencyKey:transfer.idempotencyHash,destination:transfer.destination}),/PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS/);
+  const recovered=await adapter.recoverAmbiguous(transfer);
+  assert.equal(recovered.accepted,true);
+  assert.equal(recovered.providerReference,'BATCH-RECOVERED');
+  assert.equal(payoutPosts,3);
+});
+
+test('authenticated PayPal payout route binds the owner source account and delegates to GMM lifecycle', async () => {
+  const calls=[];
+  const transfer={id:'payout-1',ownerId:'owner-1',state:'created',amountMinor:1234,currency:'USD',providerReference:null};
+  const gmm={
+    createPayPalPayout:async request=>{calls.push(['create',request]);return transfer;},
+    getPayPalPayout:async id=>({...transfer,id}),
+    executePayPalPayout:async id=>{calls.push(['execute',id]);return {...transfer,id,state:'submitted',providerReference:'BATCH-1'};},
+    reconcilePayPalPayout:async id=>{calls.push(['reconcile',id]);return {...transfer,id,state:'settled',providerReference:'BATCH-1'};}
+  };
+  const handler=createSuperwomanRouteHandler({gmm,authenticateOwner:async()=>({authenticated:true,ownerId:'owner-1'}),
+    resolveSourceAccount:async({ownerId,sourceAccountId})=>({verified:true,ownerId,gmmAccountId:sourceAccountId,entityId:'entity-1',sponsorId:'sponsor-1',programId:'program-1',mandateReference:'mandate-1'})});
+  const created=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalPayouts,headers:{'Idempotency-Key':'paypal-route-idempotency-1'},
+    body:{source_account_id:'account-1',recipient_type:'EMAIL',receiver:'recipient@example.com',amount_minor:1234,currency:'USD'}});
+  assert.equal(created.status,202);
+  assert.equal(calls[0][1].ownerId,'owner-1');
+  assert.equal(calls[0][1].sourceAccountId,'account-1');
+  assert.equal(calls[0][1].destination.receiver,'recipient@example.com');
+  const delivered=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalPayoutDeliver,body:{transfer_id:'payout-1'}});
+  assert.equal(delivered.status,200);
+  assert.equal(delivered.body.status,'settled');
+  assert.deepEqual(calls.slice(1),[['execute','payout-1'],['reconcile','payout-1']]);
+});
+
+test('PayPal webhook route bypasses owner login only through the injected signature verifier', async () => {
+  let invoked=false;
+  const handler=createSuperwomanRouteHandler({gmm:{createTransfer(){},getTransfer(){},executeTransfer(){},reconcileTransfer(){}},
+    authenticateOwner:async()=>{throw new Error('owner auth should not run for provider webhook');},
+    paypalWebhookHandler:async({headers,event,rawBody})=>{invoked=headers['paypal-transmission-id']==='tx'&&event.id==='event-1'&&rawBody==='{"id":"event-1","event_type":"PAYMENT.PAYOUTSBATCH.SUCCESS"}';return {accepted:true,duplicate:false};}});
+  const rawBody='{"id":"event-1","event_type":"PAYMENT.PAYOUTSBATCH.SUCCESS"}';
+  const result=await handler({method:'POST',path:SUPERWOMAN_ROUTE_PATHS.paypalWebhook,
+    headers:{'paypal-transmission-id':'tx'},body:JSON.parse(rawBody),rawBody});
+  assert.equal(result.status,202);
+  assert.equal(invoked,true);
 });
