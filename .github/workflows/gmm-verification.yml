@@ -26,20 +26,11 @@ jobs:
         run: node --check server.js
       - name: Run station test suite
         run: npm test
-
-  architecture:
-    name: Architecture tests (when source is present)
-    runs-on: ubuntu-latest
-    if: ${{ hashFiles('architecture/package.json') != '' }}
-    defaults:
-      run:
+      - name: Install architecture dependencies when present
+        if: ${{ hashFiles('architecture/package.json') != '' }}
         working-directory: architecture
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install architecture dependencies
         run: npm install
-      - name: Run architecture tests
+      - name: Run architecture tests when present
+        if: ${{ hashFiles('architecture/package.json') != '' }}
+        working-directory: architecture
         run: npm test
