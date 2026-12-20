@@ -13,6 +13,27 @@ export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadines
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
+      const pathname = url.pathname.replace(/\/+$/, '') || '/';
+
+      // Liveness is deliberately separate from readiness: Render must be able
+      // to keep the process running while external banking rails are pending.
+      if (req.method === 'GET' && pathname === '/healthz') {
+        return sendJson(res, 200, { ok: true, service: 'superwoman-gmm-api' });
+      }
+
+      // Readiness includes durable DB and independently provisioned banking
+      // dependencies. A 503 here must never be confused with process failure.
+      if (req.method === 'GET' && pathname === '/readyz') {
+        const readiness = typeof getReadiness === 'function' ? await getReadiness() : null;
+        const ready = readiness?.ready === true;
+        return sendJson(res, ready ? 200 : 503, {
+          ready,
+          banking_rail_authorized: readiness?.bankingRailAuthorized === true,
+          settlement_feed_available: readiness?.settlementFeedAvailable === true,
+          detail: String(readiness?.detail ?? 'Readiness provider is not configured.')
+        });
+      }
+
       const parsed = await readRequestBody(req);
       const result = await handle({
         method: req.method,
@@ -23,16 +44,19 @@ export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadines
         query: Object.fromEntries(url.searchParams.entries()),
         ip: req.socket?.remoteAddress ?? 'unknown'
       });
-      res.writeHead(result.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-      res.end(JSON.stringify(result.body));
+      return sendJson(res, result.status, result.body);
     } catch (error) {
       const code = error?.message === 'REQUEST_BODY_TOO_LARGE' ? 413
         : error?.message === 'INVALID_JSON_BODY' ? 400 : 500;
       logger({ event: 'superwoman_http_error', code: error?.message ?? 'UNKNOWN' });
-      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR' }));
+      sendJson(res, code, { error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR' });
     }
   });
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.end(JSON.stringify(body));
 }
 
 async function readRequestBody(req) {

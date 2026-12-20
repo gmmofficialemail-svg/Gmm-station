@@ -53,12 +53,23 @@ function notProvisioned(what) {
  * drops identity verification. Prefer the internal URL instead.
  */
 export function resolveDatabaseSsl({ url, env = {} }) {
+  const publicRenderHost = url.hostname.endsWith('.render.com');
   const sslmode = url.searchParams.get('sslmode')?.toLowerCase();
+
+  // Render's public Postgres endpoint is internet-facing and must never be
+  // downgraded to plaintext, including by URL query or environment override.
+  if (publicRenderHost && (sslmode === 'disable' || env.GMM_DATABASE_SSL === 'false')) {
+    throw new Error('GMM_DATABASE_TLS_REQUIRED_FOR_PUBLIC_HOST');
+  }
+  if (publicRenderHost && env.GMM_DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
+    throw new Error('GMM_DATABASE_CERTIFICATE_VERIFICATION_REQUIRED_FOR_PUBLIC_HOST');
+  }
+
   let useSsl;
   if (sslmode) useSsl = sslmode !== 'disable';
   else if (env.GMM_DATABASE_SSL === 'true') useSsl = true;
   else if (env.GMM_DATABASE_SSL === 'false') useSsl = false;
-  else useSsl = url.hostname.endsWith('.render.com');
+  else useSsl = publicRenderHost;
   if (!useSsl) return false;
   const ssl = { rejectUnauthorized: env.GMM_DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' };
   if (env.GMM_DATABASE_CA_CERT) ssl.ca = env.GMM_DATABASE_CA_CERT;

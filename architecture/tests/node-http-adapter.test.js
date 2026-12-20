@@ -2,18 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSuperwomanHttpServer } from '../src/node-http-adapter.js';
 
-test('Node HTTP adapter mounts readiness and enforces JSON request bodies', async t => {
+test('Node HTTP adapter separates process liveness from external dependency readiness', async t => {
   const server = createSuperwomanHttpServer({
     gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
     authenticateOwner: async () => ({ authenticated: false }),
-    getReadiness: async () => ({ ready: false, bankingRailAuthorized: false, settlementFeedAvailable: false, detail: 'Not approved.' })
+    getReadiness: async () => ({ ready: false, bankingRailAuthorized: false, settlementFeedAvailable: false, detail: 'External rail not provisioned.' })
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const readiness = await fetch(`${base}/v1/superwoman/readiness`);
-  assert.equal(readiness.status, 503);
-  assert.equal((await readiness.json()).banking_rail_authorized, false);
+
+  const health = await fetch(`${base}/healthz`);
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true, service: 'superwoman-gmm-api' });
+
+  const ready = await fetch(`${base}/readyz`);
+  assert.equal(ready.status, 503);
+  assert.equal((await ready.json()).banking_rail_authorized, false);
+
+  const routeReadiness = await fetch(`${base}/v1/superwoman/readiness`);
+  assert.equal(routeReadiness.status, 503);
+  assert.equal((await routeReadiness.json()).banking_rail_authorized, false);
+
   const malformed = await fetch(`${base}/api/source/v1/superwoman/deliveries`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{'
   });
