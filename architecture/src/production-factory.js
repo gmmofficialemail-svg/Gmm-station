@@ -108,7 +108,7 @@ export function createPostgresSuperwomanRuntime({
 
   const paypalWebhookHandler = paypalPayoutAdapter ? async ({ headers, event, rawBody } = {}) => {
     await paypalPayoutAdapter.verifyWebhook({ headers, event, rawBody });
-    if (!/^PAYMENT\\.PAYOUTS(?:BATCH|-ITEM)\\./.test(event.event_type)) throw new Error('PAYPAL_WEBHOOK_EVENT_TYPE_UNSUPPORTED');
+    if (!/^PAYMENT\.PAYOUTS(?:BATCH|-ITEM)\./.test(event.event_type)) throw new Error('PAYPAL_WEBHOOK_EVENT_TYPE_UNSUPPORTED');
     const resource = event.resource ?? {};
     const batchId = resource.payout_batch_id ?? resource.batch_header?.payout_batch_id ?? resource.batch_id ?? resource.payout_batch?.id ?? null;
     if (!batchId) throw new Error('PAYPAL_WEBHOOK_BATCH_REFERENCE_MISSING');
