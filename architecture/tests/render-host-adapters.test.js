@@ -58,10 +58,10 @@ test('database SSL policy: internal Render host plain, external host verified TL
     resolveDatabaseSsl({ url: new URL(INTERNAL_URL), env: { GMM_DATABASE_SSL: 'true' } }),
     { rejectUnauthorized: true }
   );
-  // Dropping certificate verification requires an explicit operator opt-out.
-  assert.deepEqual(
-    resolveDatabaseSsl({ url: new URL(EXTERNAL_URL), env: { GMM_DATABASE_SSL_REJECT_UNAUTHORIZED: 'false' } }),
-    { rejectUnauthorized: false }
+  // Public Render Postgres always verifies its server certificate.
+  assert.throws(
+    () => resolveDatabaseSsl({ url: new URL(EXTERNAL_URL), env: { GMM_DATABASE_SSL_REJECT_UNAUTHORIZED: 'false' } }),
+    /GMM_DATABASE_CERTIFICATE_VERIFICATION_REQUIRED_FOR_PUBLIC_HOST/
   );
   assert.deepEqual(
     resolveDatabaseSsl({ url: new URL(EXTERNAL_URL), env: { GMM_DATABASE_CA_CERT: 'PEM-TEXT' } }),
