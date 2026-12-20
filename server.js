@@ -4182,13 +4182,79 @@ function isInventedBlocker(id, env = process.env) {
 function blockerRemovalScan(env = process.env, candidateBlockers = null) {
   const funding = fundingRailVerification(env);
   const mapping = validateFunctionOperationMapping();
-  const candidates = candidateBlockers || [
-    ...funding.unmet_requirements.map((u) => 'funding:' + u)];
+
+  // One shared scan consumes the existing architecture reports. These are
+  // control layers under GMM_IMPLEMENTATION_ARCHITECTURE, not new counted
+  // architectures. Keep each source label so a blocker can be traced to its
+  // owning subsystem instead of being flattened into a generic "missing" flag.
+  const sourceReports = [
+    ['funding', funding],
+    ['verification', verificationRegistry(env)],
+    ['credit', creditCardReadiness(env)],
+    ['wallet', walletReadiness(env)],
+    ['external_activation', externalActivationReport(env)],
+    ['outbound', outboundMoneyMovementReport(env)],
+    ['execution', executionCommandReport(env)],
+    ['function_operation', functionOperationReport(env)],
+  ];
+  const candidates = [];
+  const seen = new Set();
+  const add = (source, value) => {
+    if (value == null || value === false || value === '') return;
+    const raw = typeof value === 'string' ? value
+      : (value.id || value.code || value.blocker || value.key || value.name);
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const id = source + ':' + raw.trim();
+    if (!seen.has(id)) { seen.add(id); candidates.push(id); }
+  };
+  const collect = (source, report) => {
+    if (!report || typeof report !== 'object') return;
+    for (const key of ['exact_blockers', 'blockers', 'money_blockers',
+      'unmet_requirements', 'still_needed', 'missing_requirements',
+      'genuine_missing_dependencies']) {
+      const values = report[key];
+      if (Array.isArray(values)) values.forEach((v) => add(source, v));
+    }
+    if (report.current_blocker) add(source, report.current_blocker);
+    if (Array.isArray(report.items)) {
+      for (const item of report.items) {
+        if (!item || typeof item !== 'object') continue;
+        for (const key of ['unmet_requirements', 'still_needed',
+          'exact_blockers', 'blockers']) {
+          if (Array.isArray(item[key])) item[key].forEach((v) =>
+            add(source + '/' + (item.id || 'item'), v));
+        }
+      }
+    }
+    if (Array.isArray(report.architectures)) {
+      for (const item of report.architectures) {
+        if (!item || typeof item !== 'object') continue;
+        for (const key of ['missing_requirements', 'exact_blockers',
+          'blockers']) {
+          if (Array.isArray(item[key])) item[key].forEach((v) =>
+            add(source + '/' + (item.id || 'architecture'), v));
+        }
+      }
+    }
+    if (report.common_blocker_report) {
+      collect(source + '/common', report.common_blocker_report);
+    }
+  };
+  if (Array.isArray(candidateBlockers)) {
+    candidateBlockers.forEach((v) => add('caller', v));
+  } else {
+    sourceReports.forEach(([source, report]) => collect(source, report));
+  }
   const invented = candidates.filter((c) => isInventedBlocker(c, env));
   const genuine = candidates.filter((c) => !isInventedBlocker(c, env));
   return {
     scanned_by: BLOCKER_SCAN_ARCHITECTURES,
     integrated_with_everything_else: true,
+    parent_architecture: 'GMM_IMPLEMENTATION_ARCHITECTURE',
+    architectures_total: 31,
+    counted_as_architecture: false,
+    blocker_sources_scanned: candidateBlockers ? ['caller'] :
+      sourceReports.map(([source]) => source),
     her_connections_present: funding.verified,
     invented_blockers_found: invented,
     removed_or_flagged_for_removal: invented,
@@ -4200,6 +4266,7 @@ function blockerRemovalScan(env = process.env, candidateBlockers = null) {
     unmapped_operations: mapping.unmapped_operations,
     unmapped_silently_blocks: false,
     never_simulate_execution: true,
+    external_execution_verified: false,
   };
 }
 
