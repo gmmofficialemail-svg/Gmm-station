@@ -4195,7 +4195,23 @@ function blockerRemovalScan(env = process.env, candidateBlockers = null) {
     ['external_activation', externalActivationReport(env)],
     ['outbound', outboundMoneyMovementReport(env)],
     ['execution', executionCommandReport(env)],
-    ['function_operation', functionOperationReport(env)],
+    // functionOperationReport embeds blockerRemovalScan itself. Read its
+    // underlying evidence here to avoid recursive report construction.
+    ['function_operation', { current_blocker: (() => {
+      const ev = functionOperationEvidence(env);
+      return !ev.connected ? 'her_connected_source_provider_path'
+        : !ev.command_received ? 'authorized_command'
+        : !ev.operation_identified ? 'identify_operation'
+        : !ev.inputs_valid ? 'validate_inputs'
+        : !ev.permissions_checked ? 'check_permissions'
+        : !ev.dependencies_resolved ? 'resolve_dependencies'
+        : !ev.operation_executed ? 'execute_operation'
+        : !ev.provider_response_captured ? 'capture_provider_response'
+        : !ev.provider_response_valid ? 'provider_response_validation'
+        : !ev.result_verified ? 'verify_result'
+        : !ev.ledger_updated ? 'update_gmm_ledger_after_verified_event'
+        : !ev.result_returned ? 'return_operation_result' : null;
+    })() }],
   ];
   const candidates = [];
   const seen = new Set();
