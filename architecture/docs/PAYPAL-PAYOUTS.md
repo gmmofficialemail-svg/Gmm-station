@@ -89,7 +89,7 @@ Subscribe to these payout events:
 - `PAYMENT.PAYOUTS-ITEM.SUCCEEDED`
 - `PAYMENT.PAYOUTS-ITEM.UNCLAIMED`
 
-The listener verifies PayPal's transmission signature against the original raw request body, records the event ID in the durable webhook inbox, and queries PayPal for the bound batch/item status before changing the ledger. Webhook content alone never settles a payout.
+The listener verifies PayPal's transmission signature against the original raw request body, records the event ID in the durable webhook inbox, and queries PayPal for the bound batch/item status before changing the ledger. Webhook content alone never settles a payout. The current Render web service is on the Free compute plan, which spins down after 15 minutes idle and can take about a minute to wake. Move the API to an always-on paid instance before live payouts so webhook delivery and reconciliation do not depend on cold starts.
 
 ## Ledger and status rules
 
