@@ -99,7 +99,28 @@ export class TransferService {
   }
   async reconcileFromProvider(transferId) {
     if (!this.rail || typeof this.rail.status !== 'function') throw new Error('RAIL_STATUS_RECONCILIATION_NOT_CONFIGURED');
-    const transfer = await this.get(transferId);
+    let transfer = await this.get(transferId);
+    // PayPal's stable sender_batch_id makes an ambiguous POST safely
+    // recoverable: a duplicate response links to the original payout batch.
+    // This is a provider-idempotent lookup, not a new payment instruction.
+    if (transfer.state === 'ambiguous' && !transfer.providerReference && typeof this.rail.recoverAmbiguous === 'function') {
+      const recovered = await this.rail.recoverAmbiguous(transfer);
+      await this.store.transact(async tx => {
+        const current=tx.transfers.get(transferId);
+        if (!current || current.state !== 'ambiguous' || current.providerReference) return;
+        if (recovered?.accepted && typeof recovered.providerReference === 'string' && recovered.providerReference) {
+          current.providerReference=recovered.providerReference;
+          current.providerRecipientReference=current.recipientVerificationReference;
+          this.#transition(current,'processing');
+        } else if (recovered?.state === 'failed') {
+          this.#transition(current,'failed');
+          current.lastErrorCode=recovered.reason ?? 'PROVIDER_REJECTED_PAYOUT';
+          this.ledger.releaseInTransaction(tx,{transferId});
+        }
+      });
+      transfer = await this.get(transferId);
+      if (transfer.state === 'failed') return transfer;
+    }
     if (!transfer.providerReference) throw new Error('PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION');
     if (!['submitted','processing','ambiguous'].includes(transfer.state)) throw new Error('TRANSFER_STATE_NOT_RECONCILABLE');
     if (!transfer.providerRecipientReference) throw new Error('PROVIDER_RECIPIENT_BINDING_MISSING');
