@@ -1,8 +1,18 @@
-import { createHash } from 'node:crypto';
+import { createHash, createVerify } from 'node:crypto';
 
 const SANDBOX_URL = 'https://api-m.sandbox.paypal.com';
 const LIVE_URL = 'https://api-m.paypal.com';
 const PAYPAL_PROVIDER_ID = 'paypal-payouts';
+const certificateCache = new Map();
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of Buffer.from(buffer)) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 
 function minorToDecimal(amountMinor) {
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new Error('PAYPAL_AMOUNT_INVALID');
@@ -10,7 +20,7 @@ function minorToDecimal(amountMinor) {
 }
 function decimalToMinor(value) {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const match = /^(\\d+)(?:\\.(\\d{1,2}))?$/.exec(String(value));
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
   if (!match) return null;
   const minor = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
   return Number.isSafeInteger(minor) ? minor : null;
@@ -114,10 +124,19 @@ export class PayPalPayoutAdapter {
           method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
         });
       } catch (retryError) {
-        if (retryError.status && retryError.status < 500 && retryError.status !== 429) {
-          return { accepted: false, state: 'failed', reason: retryError.message };
+        const duplicateLink = (retryError.providerBody?.links ?? []).find(link =>
+          link.method === 'GET' && typeof link.href === 'string' && link.href.includes('/v1/payments/payouts/'));
+        if (duplicateLink) {
+          const originalUrl = new URL(duplicateLink.href);
+          if (originalUrl.origin !== this.baseUrl) throw new Error('PAYPAL_DUPLICATE_LINK_ORIGIN_INVALID');
+          result = await this.request(originalUrl.pathname + originalUrl.search);
+        } else {
+          const duplicate = /DUPLICATE|ALREADY_EXISTS/i.test(JSON.stringify(retryError.providerBody ?? {}));
+          if (retryError.status && retryError.status < 500 && retryError.status !== 429 && !duplicate) {
+            return { accepted: false, state: 'failed', reason: retryError.message };
+          }
+          throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');
         }
-        throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');
       }
     }
     const batch = result?.batch_header ?? {};
@@ -187,9 +206,11 @@ export class PayPalPayoutAdapter {
     });
   }
 
-  async verifyWebhook({ headers = {}, event } = {}) {
+  async verifyWebhook({ headers = {}, event, rawBody } = {}) {
     if (!this.webhookId) throw new Error('PAYPAL_WEBHOOK_ID_REQUIRED');
-    if (!event || typeof event.id !== 'string' || typeof event.event_type !== 'string') throw new Error('PAYPAL_WEBHOOK_EVENT_INVALID');
+    if (!event || typeof event.id !== 'string' || typeof event.event_type !== 'string' || typeof rawBody !== 'string') {
+      throw new Error('PAYPAL_WEBHOOK_EVENT_INVALID');
+    }
     const transmissionId = header(headers, 'paypal-transmission-id');
     const transmissionTime = header(headers, 'paypal-transmission-time');
     const certUrl = header(headers, 'paypal-cert-url');
@@ -198,20 +219,24 @@ export class PayPalPayoutAdapter {
     if (![transmissionId, transmissionTime, certUrl, authAlgo, transmissionSig].every(Boolean)) throw new Error('PAYPAL_WEBHOOK_HEADERS_MISSING');
     let parsedCert;
     try { parsedCert = new URL(certUrl); } catch { throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID'); }
-    if (parsedCert.protocol !== 'https:' || !/(^|\\.)paypal\\.com$/i.test(parsedCert.hostname)) throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID');
-    const result = await this.request('/v1/notifications/verify-webhook-signature', {
-      method: 'POST',
-      body: {
-        transmission_id: transmissionId,
-        transmission_time: transmissionTime,
-        cert_url: certUrl,
-        auth_algo: authAlgo,
-        transmission_sig: transmissionSig,
-        webhook_id: this.webhookId,
-        webhook_event: event
-      }
-    });
-    if (result.verification_status !== 'SUCCESS') throw new Error('PAYPAL_WEBHOOK_SIGNATURE_INVALID');
+    if (parsedCert.protocol !== 'https:' || !/(^|\\.)paypal\\.com$/i.test(parsedCert.hostname) || authAlgo !== 'SHA256withRSA') {
+      throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID');
+    }
+    let certificate = certificateCache.get(certUrl);
+    if (!certificate) {
+      const response = await this.fetch(certUrl, { method: 'GET', headers: { accept: 'application/x-pem-file, application/octet-stream' } });
+      if (!response.ok) throw new Error('PAYPAL_WEBHOOK_CERT_FETCH_FAILED');
+      certificate = await response.text();
+      if (!certificate.includes('BEGIN CERTIFICATE')) throw new Error('PAYPAL_WEBHOOK_CERT_INVALID');
+      certificateCache.set(certUrl, certificate);
+    }
+    const checksum = crc32(Buffer.from(rawBody, 'utf8'));
+    const signedMessage = `${transmissionId}|${transmissionTime}|${this.webhookId}|${checksum}`;
+    const verifier = createVerify('SHA256');
+    verifier.update(signedMessage);
+    verifier.end();
+    const signature = Buffer.from(transmissionSig, 'base64');
+    if (!verifier.verify(certificate, signature)) throw new Error('PAYPAL_WEBHOOK_SIGNATURE_INVALID');
     return true;
   }
 
@@ -221,10 +246,10 @@ export class PayPalPayoutAdapter {
     if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || destinationToken !== receiver) {
       return { verified: false };
     }
-    if (recipientType === 'EMAIL' && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(receiver)) {
+    if (recipientType === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiver)) {
       return { verified: true, recipientReference: receiver };
     }
-    if (recipientType === 'PHONE' && /^\\+[1-9]\\d{7,14}$/.test(receiver)) {
+    if (recipientType === 'PHONE' && /^\+[1-9]\d{7,14}$/.test(receiver)) {
       return { verified: true, recipientReference: receiver };
     }
     return { verified: false };
