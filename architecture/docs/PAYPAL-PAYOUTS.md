@@ -73,7 +73,7 @@ This executes the existing GMM authorization and reservation flow, then submits 
 
 Register this HTTPS listener URL in the PayPal REST app:
 
-`https://gmm-station.onrender.com/v1/superwoman/webhooks/paypal`
+`https://superwoman-gmm-api.onrender.com/v1/superwoman/webhooks/paypal`
 
 Subscribe to these payout events:
 
