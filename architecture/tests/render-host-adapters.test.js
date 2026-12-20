@@ -227,7 +227,7 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal(railResult.accepted, false);
   await assert.rejects(() => a.railAdapter.status('x'), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), false);
-  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
+  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), false);
   assert.equal(await a.verifyStatusEvidence({}, {}), false);
   const r = await a.getReadiness();
   assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false);
