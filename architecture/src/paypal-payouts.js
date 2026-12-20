@@ -3,6 +3,7 @@ import { createHash, createVerify } from 'node:crypto';
 const SANDBOX_URL = 'https://api-m.sandbox.paypal.com';
 const LIVE_URL = 'https://api-m.paypal.com';
 const PAYPAL_PROVIDER_ID = 'paypal-payouts';
+export const PAYPAL_PAYOUT_PURPOSES = Object.freeze(['AWARDS','PRIZES','DONATIONS','GOODS','SERVICES','REBATES','CASHBACK','DISCOUNTS','NON_GOODS_OR_SERVICES']);
 const certificateCache = new Map();
 
 function crc32(buffer) {
@@ -92,7 +93,9 @@ export class PayPalPayoutAdapter {
   }
 
   async submit({ transferId, amountMinor, currency, recipientReference, idempotencyKey, destination } = {}) {
-    if (!transferId || !recipientReference || !destination || destination.receiver !== recipientReference) {
+    if (!transferId || !recipientReference || !destination || destination.receiver !== recipientReference ||
+        !PAYPAL_PAYOUT_PURPOSES.includes(destination.purpose) ||
+        typeof destination.recipientConsentReference !== 'string' || !destination.recipientConsentReference.trim()) {
       return { accepted: false, state: 'failed', reason: 'PAYPAL_RECIPIENT_BINDING_INVALID' };
     }
     if (currency !== 'USD') return { accepted: false, state: 'failed', reason: 'PAYPAL_CURRENCY_NOT_ENABLED' };
@@ -105,6 +108,7 @@ export class PayPalPayoutAdapter {
         amount: { value: minorToDecimal(amountMinor), currency: 'USD' },
         receiver: recipientReference,
         sender_item_id: transferId,
+        purpose: destination.purpose,
         note: 'GMM payout'
       }]
     };
@@ -263,7 +267,9 @@ export class PayPalPayoutAdapter {
   static recipientVerifier({ destinationToken, destination } = {}) {
     const recipientType = destination?.recipientType;
     const receiver = destination?.receiver;
-    if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || destinationToken !== receiver) {
+    if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || destinationToken !== receiver ||
+        !PAYPAL_PAYOUT_PURPOSES.includes(destination?.purpose) ||
+        typeof destination?.recipientConsentReference !== 'string' || !destination.recipientConsentReference.trim()) {
       return { verified: false };
     }
     if (recipientType === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiver)) {
