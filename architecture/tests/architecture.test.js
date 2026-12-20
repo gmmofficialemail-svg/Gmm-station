@@ -61,6 +61,31 @@ test('insufficient funds fail the transfer before the institution rail is called
   assert.equal(balance.reservedMinor,0);
 });
 
+test('external settlement cannot be finalized into the source account when no clearing account exists', async () => {
+  const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);
+  const ledger = new Ledger(store);
+  const railAdapter = { railType:'institution', providerId:'test-bank-rail',
+    submit:async()=>({accepted:true,providerReference:'provider-settle-no-clearing'}) };
+  const transfers = new TransferService({
+    ledger, store, railAdapter,
+    recipientVerifier:async()=>({verified:true,institutionReference:'recipient-ref'}),
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'}),
+    verifyStatusEvidence:async()=>true
+  });
+  const created=await transfers.create({ownerId:'owner',sourceAccountId:'source',destinationToken:'external-recipient',amountMinor:250,idempotencyKey:'settle-without-clearing-0001'});
+  const submitted=await transfers.move(created.id);
+  assert.equal(submitted.state,'submitted');
+  const evidence={source:'test-bank-rail',providerReference:'provider-settle-no-clearing',state:'settled',
+    evidenceId:'provider-event-1',transferId:created.id,sourceAccountId:'source',
+    recipientReference:'recipient-ref',amountMinor:250,currency:'USD'};
+  await assert.rejects(()=>transfers.applyAuthoritativeStatus(created.id,evidence),/SETTLEMENT_ACCOUNT_NOT_CONFIGURED/);
+  assert.equal((await transfers.get(created.id)).state,'submitted');
+  const balance=await ledger.balance('source');
+  assert.equal(balance.postedMinor,1000);
+  assert.equal(balance.reservedMinor,250);
+  assert.equal(store.journals.size,0);
+});
+
 test('settlement needs authoritative matching provider evidence', async () => {
   const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
