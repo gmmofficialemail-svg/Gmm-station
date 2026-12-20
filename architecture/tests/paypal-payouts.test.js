@@ -197,6 +197,7 @@ test('authenticated PayPal payout route binds the owner source account and deleg
   const calls=[];
   const transfer={id:'payout-1',ownerId:'owner-1',state:'created',amountMinor:1234,currency:'USD',providerReference:null};
   const gmm={
+    createTransfer(){},getTransfer(){},executeTransfer(){},reconcileTransfer(){},
     createPayPalPayout:async request=>{calls.push(['create',request]);return transfer;},
     getPayPalPayout:async id=>({...transfer,id}),
     executePayPalPayout:async id=>{calls.push(['execute',id]);return {...transfer,id,state:'submitted',providerReference:'BATCH-1'};},
