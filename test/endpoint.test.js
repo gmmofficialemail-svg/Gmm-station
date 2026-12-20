@@ -195,7 +195,7 @@ test('http rail webhook is refused, https gate', async () => {
   rail.close();
 });
 
-test('sponsor credit card: NOT_ACTIVE, sponsor approved internal, no credentials shown', async () => {
+test('sponsor credit card: NOT_ACTIVE until sponsor evidence, no credentials shown', async () => {
   const unauth = await fetch(base + '/v1/credit-card/readiness');
   assert.equal(unauth.status, 401);
   const res = await fetch(base + '/v1/credit-card/readiness', { headers: auth });
@@ -222,7 +222,7 @@ test('sponsor credit card: NOT_ACTIVE, sponsor approved internal, no credentials
   assert.deepEqual(cc.post_activation_unmet_requirements, [
     'google_wallet_provisioned', 'external_bank_linked_verified',
     'authorization_settlement_verified']);
-  assert.equal(cc.next_required_gate, 'funding_verified');
+  assert.equal(cc.next_required_gate, 'sponsor_credit_approved');
   const check = await fetch(base + '/v1/credit-card/activation-check',
     { method: 'POST', headers: auth, body: '{}' });
   assert.equal(check.status, 409);
