@@ -116,7 +116,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const idempotencyKey=header(headers,'idempotency-key');
         if (!idempotencyKey || idempotencyKey.length < 16) return response(400,{error:'IDEMPOTENCY_KEY_REQUIRED'});
         const sourceAccountId=body.source_account_id;
-        const sourceBinding=typeof resolveSourceAccount==='function' ? await resolveSourceAccount({ownerId:owner.ownerId,sourceAccountId}) : null;
+        const sourceBinding=typeof resolveSourceAccount==='function' ? await resolveSourceAccount({ownerId:owner.ownerId,sourceAccountId,provider:'paypal'}) : null;
         if (!sourceBinding?.verified || sourceBinding.ownerId!==owner.ownerId || sourceBinding.gmmAccountId!==sourceAccountId) {
           return response(403,{error:'VERIFIED_GMM_SOURCE_ACCOUNT_REQUIRED'});
         }
