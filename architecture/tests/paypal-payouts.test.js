@@ -98,9 +98,9 @@ test('PayPal transport uncertainty remains ambiguous and does not become a relea
 });
 
 test('PayPal recipient validation checks identifier format but does not claim PayPal account verification', () => {
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,true);
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'bad',destination:{recipientType:'EMAIL',receiver:'bad',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,false);
-  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'+447700900123',destination:{recipientType:'PHONE',receiver:'+447700900123',purpose:'REBATES',recipientConsentReference:'consent-1'}}).verified,true);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}).accepted,true);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'bad',destination:{recipientType:'EMAIL',receiver:'bad',purpose:'REBATES',recipientConsentReference:'consent-1'}}).accepted,false);
+  assert.equal(PayPalPayoutAdapter.recipientVerifier({destinationToken:'+447700900123',destination:{recipientType:'PHONE',receiver:'+447700900123',purpose:'REBATES',recipientConsentReference:'consent-1'}}).accepted,true);
 });
 
 test('PayPal webhook signature verification rejects untrusted certificate hosts before fetching', async () => {
