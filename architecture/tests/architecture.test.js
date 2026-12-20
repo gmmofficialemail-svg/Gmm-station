@@ -26,6 +26,22 @@ test('no rail provisioning fails closed; no local success is fabricated', async 
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
   await assert.rejects(() => transfers.move(t.id), /EXTERNAL_RAIL_NOT_PROVISIONED/);
 });
+test('production transfer refuses to dispatch without an institution-bound source account', async () => {
+  const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);
+  const ledger = new Ledger(store); let submitCount = 0;
+  const railAdapter = { railType:'institution', providerId:'test-bank-rail', submit:async()=>{submitCount++;return {accepted:true,providerReference:'must-not-submit'};} };
+  const transfers = new TransferService({
+    ledger, store, railAdapter, requireInstitutionSourceAccountId:true,
+    recipientVerifier:async()=>({verified:true,institutionReference:'recipient-ref'}),
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'})
+  });
+  const created=await transfers.create({ownerId:'owner',sourceAccountId:'gmm-internal-account',destinationToken:'recipient',amountMinor:100,idempotencyKey:'missing-bank-binding-0001'});
+  await assert.rejects(()=>transfers.move(created.id),/INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED/);
+  assert.equal((await transfers.get(created.id)).state,'failed');
+  assert.equal(submitCount,0);
+  assert.equal((await ledger.balance('source')).reservedMinor,0);
+});
+
 test('insufficient funds fail the transfer before the institution rail is called', async () => {
   const store = new MemoryLedgerStore(); await store.seedAccount('source', 0);
   const ledger = new Ledger(store); let submitCount = 0;
