@@ -147,10 +147,12 @@ export function createPostgresSuperwomanRuntime({
     };
   };
 
-  const verifiedSourceResolver = async ({ownerId, sourceAccountId}) => {
-    const binding = await resolveSourceAccount({ownerId, sourceAccountId, accountDirectory, controlPlane});
-    if (!binding?.verified || !binding?.institutionAccountId || binding.ownerId !== ownerId || binding.gmmAccountId !== sourceAccountId) {
-      throw new Error('VERIFIED_INSTITUTION_SOURCE_ACCOUNT_REQUIRED');
+  const verifiedSourceResolver = async ({ownerId, sourceAccountId, provider = 'institution'}) => {
+    const binding = await resolveSourceAccount({ownerId, sourceAccountId, provider, accountDirectory, controlPlane});
+    const institutionBindingRequired = provider !== 'paypal';
+    if (!binding?.verified || (institutionBindingRequired && !binding?.institutionAccountId) ||
+        binding.ownerId !== ownerId || binding.gmmAccountId !== sourceAccountId) {
+      throw new Error(institutionBindingRequired ? 'VERIFIED_INSTITUTION_SOURCE_ACCOUNT_REQUIRED' : 'VERIFIED_GMM_SOURCE_ACCOUNT_REQUIRED');
     }
     return binding;
   };
