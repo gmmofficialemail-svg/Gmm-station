@@ -51,9 +51,15 @@ export class TransferService {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');
         this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = authorization.mandateReference; current.recipientVerificationReference = verified.institutionReference;
       });
-      // A failed reservation is a hard pre-dispatch stop. Never call the rail without a durable hold.
-      await this.ledger.reserve({ accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
-      await this.store.transact(async tx => { const current=tx.transfers.get(transferId); this.#transition(current,'reserved'); });
+      // Reserve funds and advance the transfer in one serializable store
+      // transaction. A crash cannot leave a hold without a matching state.
+      if (typeof this.ledger.reserveInTransaction !== 'function') throw new Error('ATOMIC_RESERVATION_NOT_CONFIGURED');
+      await this.store.transact(async tx => {
+        const current = tx.transfers.get(transferId);
+        if (!current || current.state !== 'authorized') throw new Error('TRANSFER_NOT_AUTHORIZED_FOR_RESERVATION');
+        this.ledger.reserveInTransaction(tx, { accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
+        this.#transition(current, 'reserved');
+      });
       const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference:verified.institutionReference, idempotencyKey:t.idempotencyHash });
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
