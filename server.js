@@ -4755,7 +4755,7 @@ function functionOperationReport(env = process.env, evidenceOverride = null) {
     ledger_before_verified_event: !!(ev.ledger_updated &&
       !ev.result_verified),
     ledger_update_allowed_only_after_verified_event: true,
-    blocker_removal: blockerRemovalScan(env),
+    blocker_removal: blockerRemovalScan(env, []),
     internal_implementation_tracked_separately: true,
     never_simulate_execution: true, externally_verified: false,
   };
