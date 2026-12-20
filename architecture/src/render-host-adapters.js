@@ -261,7 +261,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       sponsorApprovalActive: !!sponsor,
       detail: sponsor
         ? 'Internal GMM sponsorship configuration is present; institution rail authorization and external settlement feed are not provisioned.'
-        : 'Sponsor configuration, institution rail authorization, and external settlement feed are not provisioned.'
+        : 'GMM sponsorship configuration, institution rail authorization, and external settlement feed are not provisioned.'
     }),
 
     // Inbound crediting activates only when BOTH env inputs are set:
