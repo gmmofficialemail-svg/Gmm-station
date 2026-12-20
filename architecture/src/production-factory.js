@@ -87,8 +87,8 @@ export function createPostgresSuperwomanRuntime({
     createPayPalPayout: async request => {
       if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED');
       if (!request?.sourceAccountId || request.sourceAccountId === paypalSettlementAccountId) throw new Error('PAYPAL_SOURCE_ACCOUNT_INVALID');
-      const clearing = await pool.query('SELECT account_id,status,currency FROM gmm_accounts WHERE account_id=$1', [paypalSettlementAccountId]);
-      if (!clearing.rows?.[0] || clearing.rows[0].status !== 'active' || clearing.rows[0].currency !== 'USD') throw new Error('PAYPAL_SETTLEMENT_ACCOUNT_INVALID');
+      const clearing = await pool.query('SELECT account_id,owner_id,account_kind,status,currency FROM gmm_accounts WHERE account_id=$1', [paypalSettlementAccountId]);
+      if (!clearing.rows?.[0] || clearing.rows[0].owner_id !== 'system' || clearing.rows[0].account_kind !== 'paypal_payout_clearing' || clearing.rows[0].status !== 'active' || clearing.rows[0].currency !== 'USD') throw new Error('PAYPAL_SETTLEMENT_ACCOUNT_INVALID');
       return paypalTransfers.create(request);
     },
     executePayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.move(transferId); },
