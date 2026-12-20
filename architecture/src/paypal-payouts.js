@@ -1,0 +1,232 @@
+import { createHash } from 'node:crypto';
+
+const SANDBOX_URL = 'https://api-m.sandbox.paypal.com';
+const LIVE_URL = 'https://api-m.paypal.com';
+const PAYPAL_PROVIDER_ID = 'paypal-payouts';
+
+function minorToDecimal(amountMinor) {
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new Error('PAYPAL_AMOUNT_INVALID');
+  return (amountMinor / 100).toFixed(2);
+}
+function decimalToMinor(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const match = /^(\\d+)(?:\\.(\\d{1,2}))?$/.exec(String(value));
+  if (!match) return null;
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+function header(headers, name) {
+  const key = Object.keys(headers ?? {}).find(k => k.toLowerCase() === name);
+  return key ? String(headers[key]) : '';
+}
+function safeErrorCode(body, status) {
+  const code = String(body?.name ?? body?.details?.[0]?.issue ?? body?.error ?? 'REQUEST_FAILED').replace(/[^A-Z0-9_]/gi, '_').slice(0, 80);
+  return `PAYPAL_HTTP_${status}_${code}`;
+}
+
+/**
+ * PayPal Payouts API adapter. This is a payout destination provider, not an
+ * institution/bank rail and not a card/payment processor. It is injected into
+ * the existing Superwoman delivery lifecycle.
+ */
+export class PayPalPayoutAdapter {
+  constructor({ clientId, clientSecret, environment = 'sandbox', webhookId, fetchImpl = globalThis.fetch, clock = () => Date.now() } = {}) {
+    if (!clientId || !clientSecret) throw new Error('PAYPAL_API_CREDENTIALS_REQUIRED');
+    if (!['sandbox', 'live'].includes(environment)) throw new Error('PAYPAL_ENVIRONMENT_INVALID');
+    if (typeof fetchImpl !== 'function') throw new Error('PAYPAL_FETCH_REQUIRED');
+    this.clientId = clientId;
+    this.clientSecret = clientSecret;
+    this.environment = environment;
+    this.webhookId = webhookId ?? null;
+    this.fetch = fetchImpl;
+    this.clock = clock;
+    this.baseUrl = environment === 'live' ? LIVE_URL : SANDBOX_URL;
+    this.token = null;
+    this.tokenExpiresAt = 0;
+    this.providerId = PAYPAL_PROVIDER_ID;
+    this.providerType = 'payout';
+  }
+
+  async accessToken() {
+    if (this.token && this.tokenExpiresAt - this.clock() > 60_000) return this.token;
+    const auth = Buffer.from(`${this.clientId}:${this.clientSecret}`).toString('base64');
+    const response = await this.fetch(`${this.baseUrl}/v1/oauth2/token`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=client_credentials'
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || typeof body.access_token !== 'string' || !Number.isFinite(Number(body.expires_in))) {
+      throw new Error(safeErrorCode(body, response.status));
+    }
+    this.token = body.access_token;
+    this.tokenExpiresAt = this.clock() + Number(body.expires_in) * 1000;
+    return this.token;
+  }
+
+  async request(path, { method = 'GET', body, headers = {} } = {}) {
+    const token = await this.accessToken();
+    const response = await this.fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(safeErrorCode(payload, response.status));
+      error.status = response.status;
+      error.providerBody = payload;
+      throw error;
+    }
+    return payload;
+  }
+
+  async submit({ transferId, amountMinor, currency, recipientReference, idempotencyKey, destination } = {}) {
+    if (!transferId || !recipientReference || !destination || destination.receiver !== recipientReference) {
+      return { accepted: false, state: 'failed', reason: 'PAYPAL_RECIPIENT_BINDING_INVALID' };
+    }
+    if (currency !== 'USD') return { accepted: false, state: 'failed', reason: 'PAYPAL_CURRENCY_NOT_ENABLED' };
+    const senderBatchId = `gmm${createHash('sha256').update(transferId).digest('hex').slice(0, 24)}`;
+    const requestId = `gmm-${createHash('sha256').update(String(idempotencyKey ?? transferId)).digest('hex').slice(0, 32)}`;
+    const body = {
+      sender_batch_header: { sender_batch_id: senderBatchId, email_subject: 'You have a GMM payout' },
+      items: [{
+        recipient_type: destination.recipientType,
+        amount: { value: minorToDecimal(amountMinor), currency: 'USD' },
+        receiver: recipientReference,
+        sender_item_id: transferId,
+        note: 'GMM payout'
+      }]
+    };
+    let result;
+    try {
+      result = await this.request('/v1/payments/payouts', {
+        method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
+      });
+    } catch (error) {
+      // A single replay uses the identical PayPal idempotency key and sender
+      // batch ID. It cannot create a second payout for this GMM transfer.
+      if (error.status && error.status < 500 && error.status !== 429) {
+        return { accepted: false, state: 'failed', reason: error.message };
+      }
+      try {
+        result = await this.request('/v1/payments/payouts', {
+          method: 'POST', body, headers: { 'PayPal-Request-Id': requestId }
+        });
+      } catch (retryError) {
+        if (retryError.status && retryError.status < 500 && retryError.status !== 429) {
+          return { accepted: false, state: 'failed', reason: retryError.message };
+        }
+        throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');
+      }
+    }
+    const batch = result?.batch_header ?? {};
+    if (!batch.payout_batch_id || batch.sender_batch_header?.sender_batch_id !== senderBatchId) {
+      throw new Error('PAYPAL_PAYOUT_RESPONSE_BINDING_INVALID');
+    }
+    if (['DENIED', 'CANCELED'].includes(batch.batch_status)) {
+      return { accepted: false, state: 'failed', reason: `PAYPAL_BATCH_${batch.batch_status}` };
+    }
+    return { accepted: true, providerReference: batch.payout_batch_id, state: batch.batch_status ?? 'PENDING' };
+  }
+
+  async status(providerReference, expected) {
+    if (!providerReference || !expected?.transferId || !expected?.destination) throw new Error('PAYPAL_STATUS_BINDING_REQUIRED');
+    const batch = await this.request(`/v1/payments/payouts/${encodeURIComponent(providerReference)}?page=1&page_size=100`);
+    const header = batch.batch_header ?? {};
+    const expectedBatchId = `gmm${createHash('sha256').update(expected.transferId).digest('hex').slice(0, 24)}`;
+    if (header.payout_batch_id !== providerReference || header.sender_batch_header?.sender_batch_id !== expectedBatchId) {
+      throw new Error('PAYPAL_BATCH_BINDING_MISMATCH');
+    }
+    const rows = Array.isArray(batch.items) ? batch.items : [];
+    const row = rows.find(item => {
+      const payout = item.payout_item ?? item;
+      return payout.sender_item_id === expected.transferId;
+    });
+    if (!row) {
+      if (['DENIED', 'CANCELED'].includes(header.batch_status)) {
+        return this.#evidence('failed', providerReference, expected, `${providerReference}:${header.batch_status}`);
+      }
+      return this.#evidence('processing', providerReference, expected, `${providerReference}:${header.batch_status ?? 'PENDING'}`);
+    }
+    let item = row.payout_item ?? row;
+    const itemId = item.payout_item_id ?? row.payout_item_id;
+    if (itemId) {
+      const details = await this.request(`/v1/payments/payouts-item/${encodeURIComponent(itemId)}`);
+      item = details.payout_item ?? details;
+    }
+    const amount = item.amount ?? {};
+    const itemCurrency = amount.currency ?? amount.currency_code;
+    const itemMinor = decimalToMinor(amount.value);
+    if (item.sender_item_id !== expected.transferId ||
+        item.receiver !== expected.recipientReference ||
+        itemMinor !== expected.amountMinor ||
+        itemCurrency !== expected.currency) {
+      throw new Error('PAYPAL_ITEM_BINDING_MISMATCH');
+    }
+    const itemStatus = String(item.transaction_status ?? row.transaction_status ?? '').toUpperCase();
+    const batchStatus = String(header.batch_status ?? '').toUpperCase();
+    if (['SUCCESS', 'SUCCEEDED'].includes(itemStatus)) {
+      return this.#evidence('settled', providerReference, expected, itemId ?? `${providerReference}:SUCCESS`);
+    }
+    if (['FAILED', 'BLOCKED', 'CANCELED'].includes(itemStatus) || ['DENIED', 'CANCELED'].includes(batchStatus)) {
+      return this.#evidence('failed', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus}`);
+    }
+    // HELD and UNCLAIMED are not successful or terminal failures. Keep the
+    // ledger reservation in place until PayPal reports a definitive outcome.
+    return this.#evidence('processing', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus || 'PROCESSING'}`);
+  }
+
+  #evidence(state, providerReference, expected, evidenceId) {
+    return Object.freeze({
+      source: PAYPAL_PROVIDER_ID, providerVerified: true, evidenceId,
+      providerReference, transferId: expected.transferId,
+      sourceAccountId: expected.sourceAccountId,
+      recipientReference: expected.recipientReference,
+      amountMinor: expected.amountMinor, currency: expected.currency, state
+    });
+  }
+
+  async verifyWebhook({ headers = {}, event } = {}) {
+    if (!this.webhookId) throw new Error('PAYPAL_WEBHOOK_ID_REQUIRED');
+    if (!event || typeof event.id !== 'string' || typeof event.event_type !== 'string') throw new Error('PAYPAL_WEBHOOK_EVENT_INVALID');
+    const transmissionId = header(headers, 'paypal-transmission-id');
+    const transmissionTime = header(headers, 'paypal-transmission-time');
+    const certUrl = header(headers, 'paypal-cert-url');
+    const authAlgo = header(headers, 'paypal-auth-algo');
+    const transmissionSig = header(headers, 'paypal-transmission-sig');
+    if (![transmissionId, transmissionTime, certUrl, authAlgo, transmissionSig].every(Boolean)) throw new Error('PAYPAL_WEBHOOK_HEADERS_MISSING');
+    let parsedCert;
+    try { parsedCert = new URL(certUrl); } catch { throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID'); }
+    if (parsedCert.protocol !== 'https:' || !/(^|\\.)paypal\\.com$/i.test(parsedCert.hostname)) throw new Error('PAYPAL_WEBHOOK_CERT_URL_INVALID');
+    const result = await this.request('/v1/notifications/verify-webhook-signature', {
+      method: 'POST',
+      body: {
+        transmission_id: transmissionId,
+        transmission_time: transmissionTime,
+        cert_url: certUrl,
+        auth_algo: authAlgo,
+        transmission_sig: transmissionSig,
+        webhook_id: this.webhookId,
+        webhook_event: event
+      }
+    });
+    if (result.verification_status !== 'SUCCESS') throw new Error('PAYPAL_WEBHOOK_SIGNATURE_INVALID');
+    return true;
+  }
+
+  static recipientVerifier({ destinationToken, destination } = {}) {
+    const recipientType = destination?.recipientType;
+    const receiver = destination?.receiver;
+    if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || destinationToken !== receiver) {
+      return { verified: false };
+    }
+    if (recipientType === 'EMAIL' && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(receiver)) {
+      return { verified: true, recipientReference: receiver };
+    }
+    if (recipientType === 'PHONE' && /^\\+[1-9]\\d{7,14}$/.test(receiver)) {
+      return { verified: true, recipientReference: receiver };
+    }
+    return { verified: false };
+  }
+}
