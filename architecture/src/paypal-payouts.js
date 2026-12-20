@@ -203,6 +203,7 @@ export class PayPalPayoutAdapter {
     const itemCurrency = amount.currency ?? amount.currency_code;
     const itemMinor = decimalToMinor(amount.value);
     if (item.sender_item_id !== expected.transferId ||
+        (item.recipient_type && item.recipient_type !== expected.destination.recipientType) ||
         item.receiver !== expected.recipientReference ||
         itemMinor !== expected.amountMinor ||
         itemCurrency !== expected.currency) {
