@@ -1211,6 +1211,7 @@ function creditCardReadiness(env = process.env) {
   const active = activationGateIds.every((id) => gates.find((g) => g.id === id).met);
   const displayAllowed = !!(active && last4 && expiryTextValid(expiry) && cardholder);
   const lifecycleStage = active ? 'available_credit_credited'
+    : !met.sponsor_credit_approved ? 'pending_sponsor_credit_approval'
     : met.issuer_activation_confirmed ? 'activated_pending_available_credit_sync'
     : met.real_card_issued ? 'issued_pending_activation'
     : met.issuer_api_contract_verified ? 'issuer_contract_verified_pending_issuance'
