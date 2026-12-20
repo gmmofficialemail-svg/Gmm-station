@@ -167,7 +167,7 @@ export class PayPalPayoutAdapter {
     }
     return this.submit({
       transferId:transfer.id, amountMinor:transfer.amountMinor, currency:transfer.currency,
-      recipientReference:transfer.providerRecipientReference ?? transfer.recipientVerificationReference,
+      recipientReference:transfer.providerRecipientReference ?? transfer.destination?.receiver ?? transfer.recipientVerificationReference,
       idempotencyKey:transfer.idempotencyHash, destination:transfer.destination
     });
   }
@@ -280,10 +280,10 @@ export class PayPalPayoutAdapter {
       return { verified: false };
     }
     if (recipientType === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiver)) {
-      return { verified: true, recipientReference: receiver };
+      return { accepted: true, recipientReference: receiver, consentReference };
     }
     if (recipientType === 'PHONE' && /^\+[1-9]\d{7,14}$/.test(receiver)) {
-      return { verified: true, recipientReference: receiver };
+      return { accepted: true, recipientReference: receiver, consentReference };
     }
     return { verified: false };
   }
