@@ -5,6 +5,7 @@ import { PayPalPayoutAdapter } from '../src/paypal-payouts.js';
 import { Ledger, MemoryLedgerStore } from '../src/ledger.js';
 import { TransferService } from '../src/transfers.js';
 import { createSuperwomanRouteHandler, SUPERWOMAN_ROUTE_PATHS } from '../src/superwoman-routes.js';
+import { buildFailClosedHostAdapters } from '../src/render-host-adapters.js';
 
 function response(payload, status = 200) {
   return { ok:status >= 200 && status < 300, status, json:async()=>payload, text:async()=>String(payload) };
@@ -227,4 +228,19 @@ test('PayPal webhook route bypasses owner login only through the injected signat
     headers:{'paypal-transmission-id':'tx'},body:JSON.parse(rawBody),rawBody});
   assert.equal(result.status,202);
   assert.equal(invoked,true);
+});
+
+
+test('Render host keeps PayPal disabled until all server-side credentials and a settlement account are present', () => {
+  const pool={connect(){},query:async()=>({rows:[]})};
+  const disabled=buildFailClosedHostAdapters({pool,env:{}});
+  assert.equal(disabled.paypalPayoutAdapter,null);
+  const enabled=buildFailClosedHostAdapters({pool,env:{
+    PAYPAL_CLIENT_ID:'client-id',PAYPAL_CLIENT_SECRET:'secret',
+    PAYPAL_WEBHOOK_ID:'webhook-id',PAYPAL_SETTLEMENT_ACCOUNT_ID:'paypal-clearing'
+  }});
+  assert.equal(enabled.paypalPayoutAdapter.environment,'sandbox');
+  assert.equal(enabled.paypalSettlementAccountId,'paypal-clearing');
+  assert.equal(typeof enabled.paypalRecipientVerifier,'function');
+  assert.equal(typeof enabled.verifyPayPalStatusEvidence,'function');
 });
