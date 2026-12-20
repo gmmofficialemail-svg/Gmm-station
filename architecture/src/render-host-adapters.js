@@ -264,23 +264,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         : 'GMM sponsorship configuration, institution rail authorization, and external settlement feed are not provisioned.'
     }),
 
-    // Inbound crediting activates only when BOTH env inputs are set:
-    // GMM_INBOUND_CLEARING_ACCOUNT_ID (pre-provisioned internal_clearing
-    // account, see scripts/provision-inbound.mjs) and
-    // GMM_EVIDENCE_REGISTRY_JSON: owner-attested evidence records keyed by
-    // source_reference -> {amount_minor,currency,evidence_reference}.
-    // The verifier accepts ONLY an exact registry match bound to the
-    // payment's source reference, amount and currency; anything else
-    // No third parties, no static keys; owner-configured registry only.
-    ...(env.GMM_INBOUND_CLEARING_ACCOUNT_ID && env.GMM_EVIDENCE_REGISTRY_JSON ? {
-      inboundClearingAccountId: env.GMM_INBOUND_CLEARING_ACCOUNT_ID,
-      verifyInboundEvidence: async (evidence, payment) => {
-        let registry; try { registry = JSON.parse(env.GMM_EVIDENCE_REGISTRY_JSON); } catch { return { verified:false }; }
-        const rec = registry?.[payment.sourceReference];
-        if (!rec || evidence?.evidence_reference !== rec.evidence_reference) return { verified:false };
-        return { verified:true, evidenceReference:rec.evidence_reference, sourceReference:payment.sourceReference, amountMinor:rec.amount_minor, currency:rec.currency };
-      }
-    } : {})
+    // Inbound ledger crediting remains disabled until an institution-signed
+    // evidence verifier is injected. An owner-attested JSON registry is not
+    // independent proof that external funds arrived.
   });
 }
 
