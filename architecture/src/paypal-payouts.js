@@ -184,10 +184,12 @@ export class PayPalPayoutAdapter {
       return this.#evidence('processing', providerReference, expected, `${providerReference}:${header.batch_status ?? 'PENDING'}`);
     }
     let item = row.payout_item ?? row;
+    let detailStatus = null;
     const itemId = item.payout_item_id ?? row.payout_item_id;
     if (itemId) {
       const details = await this.request(`/v1/payments/payouts-item/${encodeURIComponent(itemId)}`);
       item = details.payout_item ?? details;
+      detailStatus = details.transaction_status ?? null;
     }
     const amount = item.amount ?? {};
     const itemCurrency = amount.currency ?? amount.currency_code;
@@ -198,26 +200,29 @@ export class PayPalPayoutAdapter {
         itemCurrency !== expected.currency) {
       throw new Error('PAYPAL_ITEM_BINDING_MISMATCH');
     }
-    const itemStatus = String(item.transaction_status ?? row.transaction_status ?? '').toUpperCase();
+    const itemStatus = String(item.transaction_status ?? detailStatus ?? row.transaction_status ?? '').toUpperCase();
     const batchStatus = String(header.batch_status ?? '').toUpperCase();
+    const payoutFee = row.payout_item_fee ?? item.payout_item_fee ?? null;
+    const feeMinor = payoutFee?.currency === 'USD' ? decimalToMinor(payoutFee.value) : null;
     if (['SUCCESS', 'SUCCEEDED'].includes(itemStatus)) {
-      return this.#evidence('settled', providerReference, expected, itemId ?? `${providerReference}:SUCCESS`);
+      return this.#evidence('settled', providerReference, expected, itemId ?? `${providerReference}:SUCCESS`, feeMinor, payoutFee?.currency ?? null);
     }
     if (['FAILED', 'BLOCKED', 'CANCELED', 'RETURNED', 'REFUNDED', 'REVERSED'].includes(itemStatus) || ['DENIED', 'CANCELED'].includes(batchStatus)) {
-      return this.#evidence('failed', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus}`);
+      return this.#evidence('failed', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus}`, feeMinor, payoutFee?.currency ?? null);
     }
     // HELD and UNCLAIMED are not successful or terminal failures. Keep the
     // ledger reservation in place until PayPal reports a definitive outcome.
-    return this.#evidence('processing', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus || 'PROCESSING'}`);
+    return this.#evidence('processing', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus || 'PROCESSING'}`, feeMinor, payoutFee?.currency ?? null);
   }
 
-  #evidence(state, providerReference, expected, evidenceId) {
+  #evidence(state, providerReference, expected, evidenceId, feeMinor = null, feeCurrency = null) {
     return Object.freeze({
       source: PAYPAL_PROVIDER_ID, providerVerified: true, evidenceId,
       providerReference, transferId: expected.transferId,
       sourceAccountId: expected.sourceAccountId,
       recipientReference: expected.recipientReference,
-      amountMinor: expected.amountMinor, currency: expected.currency, state
+      amountMinor: expected.amountMinor, currency: expected.currency, state,
+      ...(Number.isSafeInteger(feeMinor) ? { feeMinor, feeCurrency } : {})
     });
   }
 
