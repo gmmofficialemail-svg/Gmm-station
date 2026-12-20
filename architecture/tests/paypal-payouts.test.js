@@ -172,7 +172,7 @@ test('ambiguous PayPal submission retains the reservation and cannot be dispatch
 
 test('PayPal ambiguous retry resolves the original batch by duplicate sender batch ID', async () => {
   let payoutPosts=0;
-  const transfer={id:'transfer-ambiguous',amountMinor:1234,currency:'USD',recipientVerificationReference:'recipient@example.com',
+  const transfer={id:'transfer-ambiguous',createdAt:new Date().toISOString(),amountMinor:1234,currency:'USD',recipientVerificationReference:'recipient@example.com',
     idempotencyHash:'same-idempotency-hash',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}};
   const senderBatchId=`gmm${createHash('sha256').update(transfer.id).digest('hex').slice(0,24)}`;
   const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',fetchImpl:async(url,options={})=>{
@@ -276,4 +276,13 @@ test('PayPal webhook verifies the signature over the exact raw request body', as
     'paypal-transmission-id':transmissionId,'paypal-transmission-time':transmissionTime,
     'paypal-cert-url':certUrl,'paypal-auth-algo':'SHA256withRSA','paypal-transmission-sig':signature
   },event,rawBody:rawBody+' '}),/PAYPAL_WEBHOOK_SIGNATURE_INVALID/);
+});
+
+
+test('PayPal ambiguous recovery stops before PayPal duplicate protection expires', async () => {
+  const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',fetchImpl:async()=>{throw new Error('should not make a network request');}});
+  await assert.rejects(()=>adapter.recoverAmbiguous({id:'old-transfer',createdAt:'2026-01-01T00:00:00.000Z',
+    amountMinor:100,currency:'USD',recipientVerificationReference:'recipient@example.com',
+    idempotencyHash:'old-key',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}),
+    /PAYPAL_AMBIGUOUS_RECOVERY_WINDOW_EXPIRED/);
 });
