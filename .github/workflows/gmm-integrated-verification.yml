@@ -1,0 +1,50 @@
+name: GMM integrated verification
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gmm-integrated-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  station:
+    name: Station tests and syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check station runtime syntax
+        run: node --check server.js
+      - name: Run station test suite
+        run: npm test
+
+  architecture:
+    name: API architecture tests and security
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: architecture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: architecture/package.json
+      - name: Install architecture dependencies
+        run: npm install
+      - name: Run architecture test suite
+        run: npm test
+      - name: Run architecture syntax checks
+        run: npm run check
+      - name: Run static security preflight
+        run: npm run preflight
