@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { PayPalPayoutAdapter } from '../src/paypal-payouts.js';
+import { Ledger, MemoryLedgerStore } from '../src/ledger.js';
+import { TransferService } from '../src/transfers.js';
 
 function response(payload, status = 200) {
   return { ok:status >= 200 && status < 300, status, json:async()=>payload, text:async()=>String(payload) };
@@ -106,4 +108,60 @@ test('PayPal webhook signature verification rejects untrusted certificate hosts 
     'paypal-cert-url':'https://evil.example/cert','paypal-auth-algo':'SHA256withRSA','paypal-transmission-sig':'AA=='
   },event:{id:'event-1',event_type:'PAYMENT.PAYOUTSBATCH.SUCCESS'},rawBody:'{}'}),/PAYPAL_WEBHOOK_CERT_URL_INVALID/);
   assert.equal(fetched,false);
+});
+
+
+test('PayPal payout uses the existing GMM authorization, reservation and verified settlement lifecycle', async () => {
+  const store=new MemoryLedgerStore();
+  await store.seedAccount('source-account',5000,{ownerId:'owner-1',accountKind:'customer',currency:'USD'});
+  await store.seedAccount('paypal-clearing',0,{ownerId:'system',accountKind:'payout_clearing',currency:'USD'});
+  const ledger=new Ledger(store);
+  const calls=[];
+  const adapter={
+    providerType:'payout',providerId:'paypal-payouts',
+    submit:async args=>{calls.push(args);return {accepted:true,providerReference:'BATCH-1',state:'PENDING'};},
+    status:async(reference,expected)=>({source:'paypal-payouts',providerVerified:true,evidenceId:'ITEM-1',
+      providerReference:reference,transferId:expected.transferId,sourceAccountId:expected.sourceAccountId,
+      recipientReference:expected.recipientReference,amountMinor:expected.amountMinor,currency:expected.currency,state:'settled'})
+  };
+  const service=new TransferService({ledger,store,payoutAdapter:adapter,
+    recipientVerifier:PayPalPayoutAdapter.recipientVerifier,
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate-1'}),
+    settlementAccountId:'paypal-clearing',verifyStatusEvidence:async evidence=>evidence.providerVerified===true,
+    requireInstitutionSourceAccountId:false
+  });
+  const transfer=await service.create({ownerId:'owner-1',sourceAccountId:'source-account',
+    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},
+    amountMinor:1234,currency:'USD',idempotencyKey:'paypal-lifecycle-key'});
+  const submitted=await service.move(transfer.id);
+  assert.equal(submitted.state,'submitted');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].sourceAccountId,'source-account');
+  const settled=await service.reconcileFromProvider(transfer.id);
+  assert.equal(settled.state,'settled');
+  assert.equal((await ledger.balance('source-account')).availableMinor,3766);
+  assert.equal((await ledger.balance('paypal-clearing')).postedMinor,1234);
+});
+
+test('ambiguous PayPal submission retains the reservation and cannot be dispatched twice', async () => {
+  const store=new MemoryLedgerStore();
+  await store.seedAccount('source-account',5000,{ownerId:'owner-1',accountKind:'customer',currency:'USD'});
+  const ledger=new Ledger(store);
+  let submissions=0;
+  const service=new TransferService({ledger,store,payoutAdapter:{
+    providerType:'payout',providerId:'paypal-payouts',
+    submit:async()=>{submissions++;throw new Error('PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS');},
+    status:async()=>{throw new Error('NO_PROVIDER_REFERENCE');}
+  },recipientVerifier:PayPalPayoutAdapter.recipientVerifier,
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate-1'}),
+    settlementAccountId:'paypal-clearing',verifyStatusEvidence:async()=>true,requireInstitutionSourceAccountId:false});
+  const transfer=await service.create({ownerId:'owner-1',sourceAccountId:'source-account',
+    destinationToken:'recipient@example.com',destination:{recipientType:'EMAIL',receiver:'recipient@example.com'},
+    amountMinor:1234,currency:'USD',idempotencyKey:'paypal-ambiguous-key'});
+  const first=await service.move(transfer.id);
+  const second=await service.move(transfer.id);
+  assert.equal(first.state,'ambiguous');
+  assert.equal(second.state,'ambiguous');
+  assert.equal(submissions,1);
+  assert.equal((await ledger.balance('source-account')).reservedMinor,1234);
 });
