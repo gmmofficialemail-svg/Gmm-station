@@ -271,9 +271,11 @@ export class PayPalPayoutAdapter {
   static recipientVerifier({ destinationToken, destination } = {}) {
     const recipientType = destination?.recipientType;
     const receiver = destination?.receiver;
-    if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || destinationToken !== receiver ||
+    const consentReference=destination?.recipientConsentReference;
+    if (!destinationToken || typeof receiver !== 'string' || !receiver.trim() || receiver.length > 127 ||
+        !/^[\\x21-\\x7E]+$/.test(receiver) || destinationToken !== receiver ||
         !PAYPAL_PAYOUT_PURPOSES.includes(destination?.purpose) ||
-        typeof destination?.recipientConsentReference !== 'string' || !destination.recipientConsentReference.trim()) {
+        typeof consentReference !== 'string' || !consentReference.trim() || consentReference.length > 256 || /[\\r\\n\\0]/.test(consentReference)) {
       return { verified: false };
     }
     if (recipientType === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiver)) {
