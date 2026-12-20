@@ -203,7 +203,7 @@ export class PayPalPayoutAdapter {
     if (['SUCCESS', 'SUCCEEDED'].includes(itemStatus)) {
       return this.#evidence('settled', providerReference, expected, itemId ?? `${providerReference}:SUCCESS`);
     }
-    if (['FAILED', 'BLOCKED', 'CANCELED'].includes(itemStatus) || ['DENIED', 'CANCELED'].includes(batchStatus)) {
+    if (['FAILED', 'BLOCKED', 'CANCELED', 'RETURNED', 'REFUNDED', 'REVERSED'].includes(itemStatus) || ['DENIED', 'CANCELED'].includes(batchStatus)) {
       return this.#evidence('failed', providerReference, expected, itemId ?? `${providerReference}:${itemStatus || batchStatus}`);
     }
     // HELD and UNCLAIMED are not successful or terminal failures. Keep the
