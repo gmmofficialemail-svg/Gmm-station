@@ -143,3 +143,19 @@ sends. Station tests: 69/69 (`npm test`).
 
 - Real card issuance extended to virtual debit (v1040phoenixcards): same RealCardIssuer verify/issue/activate/retrieve/secure credential session; issuer supplies PAN/expiry/CVV/activation/Checking link; GMM manufactures nothing; CVV secure-session only, never stored/logged/plain; exact blocker ISSUER_PROGRAM_REQUIRED when debit issuer program absent; credit issuance preserved.
 - GMM Card Usability + GMM Issuer Architecture + GMM_CARD_ACTIVATION: backend separate debit/credit issuer adapters, unified activation transaction with account/facility/deposit checks, cardNetwork activate + getStatus confirmation, ledger record, purchase authorize only issuer ACTIVE, no PAN/CVV storage, no simulated/fake; exact blockers when issuer dependency/program/token absent. Endpoints /v1/{credit,debit}-card/{usability,verify,usability-activate,status,authorize-purchase}, /v1/cards/usability, /v1/cards/activate-both.
+
+
+## 2026-12-20 — Shared GMM blocker-resolution integration
+
+- Parent architecture: `GMM_IMPLEMENTATION_ARCHITECTURE`.
+- Architecture count: preserved at 31; this is a control-layer integration, not a new architecture.
+- Modified: `server.js`.
+  - `blockerRemovalScan()` now consumes the existing funding, verification registry, credit, wallet, external activation, outbound movement, execution-command, and function/operation evidence reports.
+  - Candidate identifiers retain their owning source prefix for traceability.
+  - Explicit caller-supplied blocker identifiers retain their original canonical form and behavior.
+  - Function/operation reporting uses its scoped blocker view to avoid recursion and preserve its existing contract; the top-level shared scan performs cross-layer aggregation.
+  - External execution remains unverified unless independently proven; no provider success or settlement is fabricated.
+- Modified: `test/endpoint.test.js`.
+  - Added assertions for all eight scan sources, genuine outbound blocker visibility, external-verification fail-closed behavior, and preservation of the 31-architecture count.
+- Validation: CI syntax checks passed on the first run; the first station test run exposed a compatibility assertion, which was corrected. The latest full CI run for the current commit is pending at the time of this manifest update.
+- Not done: no production deployment, no bank/issuer/provider activation, no payment submission, and no claim of externally verified settlement.
