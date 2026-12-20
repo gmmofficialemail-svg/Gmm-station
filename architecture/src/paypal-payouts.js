@@ -247,7 +247,7 @@ export class PayPalPayoutAdapter {
       const response = await this.fetch(certUrl, { method: 'GET', headers: { accept: 'application/x-pem-file, application/octet-stream' } });
       if (!response.ok) throw new Error('PAYPAL_WEBHOOK_CERT_FETCH_FAILED');
       certificate = await response.text();
-      if (!certificate.includes('BEGIN CERTIFICATE')) throw new Error('PAYPAL_WEBHOOK_CERT_INVALID');
+      if (!certificate.includes('BEGIN CERTIFICATE') && !certificate.includes('BEGIN PUBLIC KEY')) throw new Error('PAYPAL_WEBHOOK_CERT_INVALID');
       certificateCache.set(certUrl, certificate);
     }
     const checksum = crc32(Buffer.from(rawBody, 'utf8'));
