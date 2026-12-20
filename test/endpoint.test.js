@@ -212,11 +212,11 @@ test('sponsor credit card: NOT_ACTIVE, sponsor approved internal, no credentials
   assert.equal(cc.card_display.display_allowed, false);
   assert.equal(cc.card_display.last4, null);
   assert.equal(cc.card_display.full_credentials_on_station, false);
-  // Sponsor approval is internal exactly $150,000; funding needs her
-  // connections (absent in this bare test env); activation unmet only.
+  // Sponsor approval must be evidenced externally; funding needs her
+  // source connections too. Neither can be inferred from internal wiring.
   assert.equal(cc.approved_limit_minor, 15000000);
   assert.deepEqual(cc.unmet_requirements, [
-    'funding_verified', 'issuer_program_approved',
+    'sponsor_credit_approved', 'funding_verified', 'issuer_program_approved',
     'issuer_api_contract_verified', 'real_card_issued',
     'issuer_activation_confirmed', 'available_credit_synchronized']);
   assert.deepEqual(cc.post_activation_unmet_requirements, [
@@ -232,7 +232,7 @@ test('sponsor credit card: NOT_ACTIVE, sponsor approved internal, no credentials
   // Sponsor gates are named with evidence state; CVV is not issued and
   // no credential value is ever returned.
   assert.equal(cc.sponsor_gates.length, 10);
-  assert.equal(cc.sponsor_gates_met, 1);
+  assert.equal(cc.sponsor_gates_met, 0);
   assert.equal(cc.sponsor_gates_total, 10);
   assert.ok(cc.sponsor_gates.every((g) => g.architecture === 'Sponsorship Integration'));
   assert.ok(cc.sponsor_gates.every((g) => g.evidence.ref_configured === false));
@@ -299,7 +299,7 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(pending.lifecycle_stage, 'issued_pending_activation');
   assert.equal(pending.available_credit_minor, null);
   assert.equal(pending.credited_available_credit_minor, null);
-  // Sponsor approval is internal; removing her funding connections blocks.
+  // Removing her funding connection blocks even with sponsor evidence.
   const skipped = creditCardReadiness({ ...full,
     GMM_OWNER_ID: '', GMM_OWNER_PASSWORD: '' });
   assert.equal(skipped.status, 'NOT_ACTIVE');
