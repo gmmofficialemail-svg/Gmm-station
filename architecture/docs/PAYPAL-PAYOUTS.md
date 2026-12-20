@@ -100,7 +100,7 @@ The listener verifies PayPal's transmission signature against the original raw r
 - A definitive pre-settlement `FAILED`, `BLOCKED`, `CANCELED`, `RETURNED`, or `REFUNDED` result releases the reservation.
 - A return/refund/reversal reported after GMM already marked a payout settled is recorded as a terminal-status conflict for manual ledger review. This version does not automatically reverse a previously posted settlement.
 
-The PayPal Payouts API is intended for eligible business payout use cases. The UK Payouts terms require a business account in good standing and permission to use Payouts, and restrict certain uses (including payroll, family/friends transfers, and merchant purchases). Confirm that the actual GMM payout purpose fits PayPal's current terms before going live.
+The PayPal UK terms describe Payouts as a service for large-scale, multiple, bulk, or recurring business payouts; they direct one-off payments to other PayPal services. This GMM endpoint creates one PayPal item per GMM transfer, so use it only as part of an approved bulk/recurring payout programme—not for isolated one-off transfers. The terms also require each recipient to have opted in to receive the payout and related email/text contact, and require the sender's recipient details to have been provided by that recipient. The UK terms restrict certain uses (including payroll, family/friends transfers, and merchant purchases). Confirm that the actual GMM payout purpose and recipient-consent process fit PayPal's current terms before going live.
 
 ## Official PayPal references
 
