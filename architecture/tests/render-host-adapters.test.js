@@ -121,6 +121,15 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.match(readiness.detail, /GMM sponsorship/);
 });
 
+test('owner-attested inbound registry cannot activate external ledger crediting', () => {
+  const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env: {
+    GMM_INBOUND_CLEARING_ACCOUNT_ID: 'clearing-account',
+    GMM_EVIDENCE_REGISTRY_JSON: JSON.stringify({ source: { amount_minor: 100, currency: 'USD', evidence_reference: 'owner-note' } })
+  } });
+  assert.equal(adapters.inboundClearingAccountId, undefined);
+  assert.equal(adapters.verifyInboundEvidence, undefined);
+});
+
 test('production factory accepts the fail-closed shapes and still reports not ready', async () => {
   const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env: {} });
   const runtime = createPostgresSuperwomanRuntime({
