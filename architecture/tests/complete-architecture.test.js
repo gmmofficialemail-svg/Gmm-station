@@ -18,9 +18,34 @@ test('external account directory stores token hash only after institution verifi
  await directory.registerExternal({ownerId:'o',accountToken:'secret-token',institutionId:'bank',accountFingerprint:'a'.repeat(64),verificationEvidence:{id:'ev'}});
  assert.ok(saved.tokenHash); assert.equal(saved.accountToken,undefined); assert.equal(saved.status,'verified');
 });
-test('authorization requires owner mandate, sponsor, limits and consent',async()=>{
- const policy=new TransferAuthorizationPolicy({ownership:{assertOwner:async()=>({mandateReference:'m'})},sponsorship:{requireActive:async()=>({approvalReference:'s'})},limits:{check:async()=>({approved:true,reference:'l'})},consent:{verify:async()=>({approved:true,reference:'c'})}});
- assert.equal((await policy.authorize({ownerId:'o',entityId:'e',sourceAccountId:'a',amountMinor:100,destinationToken:'d',sponsorId:'s',programId:'p'})).approved,true);
+test('authorization invokes owner mandate sponsor limit and consent checks before approval',async()=>{
+ const calls=[];
+ const policy=new TransferAuthorizationPolicy({
+  ownership:{assertOwner:async input=>{calls.push(['ownership',input]);return {mandateReference:'m'};}},
+  sponsorship:{requireActive:async input=>{calls.push(['sponsorship',input]);return {approvalReference:'s'};}},
+  limits:{check:async input=>{calls.push(['limits',input]);return {approved:true,reference:'l'};}},
+  consent:{verify:async input=>{calls.push(['consent',input]);return {approved:true,reference:'c'};}}
+ });
+ const result=await policy.authorize({ownerId:'o',entityId:'e',sourceAccountId:'a',amountMinor:100,currency:'USD',destinationToken:'d',sponsorId:'s',programId:'p'});
+ assert.deepEqual(result,{approved:true,mandateReference:'m',sponsorshipReference:'s',consentReference:'c',limitReference:'l'});
+ assert.deepEqual(calls.map(([name])=>name),['ownership','sponsorship','limits','consent']);
+ assert.equal(calls[0][1].accountId,'a');
+ assert.equal(calls[1][1].capability,'ach_transfer');
+ assert.equal(calls[3][1].mandateReference,'m');
+});
+
+test('authorization fails closed when owner mandate, sponsor, limit or consent is denied',async()=>{
+ const base={
+  ownership:{assertOwner:async()=>({mandateReference:'m'})},
+  sponsorship:{requireActive:async()=>({approvalReference:'s'})},
+  limits:{check:async()=>({approved:true,reference:'l'})},
+  consent:{verify:async()=>({approved:true,reference:'c'})}
+ };
+ const request={ownerId:'o',entityId:'e',sourceAccountId:'a',amountMinor:100,currency:'USD',destinationToken:'d',sponsorId:'s',programId:'p'};
+ await assert.rejects(()=>new TransferAuthorizationPolicy({...base,ownership:{assertOwner:async()=>{throw new Error('VALID_MANDATE_REQUIRED');}}}).authorize(request),/VALID_MANDATE_REQUIRED/);
+ await assert.rejects(()=>new TransferAuthorizationPolicy({...base,sponsorship:{requireActive:async()=>{throw new Error('SPONSORSHIP_NOT_AUTHORIZED');}}}).authorize(request),/SPONSORSHIP_NOT_AUTHORIZED/);
+ await assert.rejects(()=>new TransferAuthorizationPolicy({...base,limits:{check:async()=>({approved:false})}}).authorize(request),/TRANSFER_LIMIT_EXCEEDED/);
+ await assert.rejects(()=>new TransferAuthorizationPolicy({...base,consent:{verify:async()=>({approved:false})}}).authorize(request),/TRANSFER_CONSENT_REQUIRED/);
 });
 test('reconciliation reports differences without mutating the ledger',async()=>{
  const recorded=[]; const service=new ReconciliationService({providerStatement:{fetch:async()=>({entries:[{reference:'r1',amountMinor:100,currency:'USD'},{reference:'r2',amountMinor:200,currency:'USD'}]})},ledgerJournal:{list:async()=>[{externalReference:'r1',amountMinor:100,currency:'USD'},{externalReference:'r3',amountMinor:300,currency:'USD'}]},exceptionStore:{recordBatch:async x=>recorded.push(...x)},verifyStatement:async()=>true});
