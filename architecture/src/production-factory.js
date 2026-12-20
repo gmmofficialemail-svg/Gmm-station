@@ -84,7 +84,13 @@ export function createPostgresSuperwomanRuntime({
     findTransferByProviderReference: providerReference => store.findTransferByProviderReference(providerReference),
     getTransfer: transferId => transfers.get(transferId),
     applyVerifiedTransferEvidence: (transferId, evidence) => transfers.applyAuthoritativeStatus(transferId, evidence),
-    createPayPalPayout: request => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.create(request); },
+    createPayPalPayout: async request => {
+      if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED');
+      if (!request?.sourceAccountId || request.sourceAccountId === paypalSettlementAccountId) throw new Error('PAYPAL_SOURCE_ACCOUNT_INVALID');
+      const clearing = await pool.query('SELECT account_id,status,currency FROM gmm_accounts WHERE account_id=$1', [paypalSettlementAccountId]);
+      if (!clearing.rows?.[0] || clearing.rows[0].status !== 'active' || clearing.rows[0].currency !== 'USD') throw new Error('PAYPAL_SETTLEMENT_ACCOUNT_INVALID');
+      return paypalTransfers.create(request);
+    },
     executePayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.move(transferId); },
     reconcilePayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.reconcileFromProvider(transferId); },
     getPayPalPayout: transferId => { if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED'); return paypalTransfers.get(transferId); }
@@ -102,6 +108,7 @@ export function createPostgresSuperwomanRuntime({
 
   const paypalWebhookHandler = paypalPayoutAdapter ? async ({ headers, event, rawBody } = {}) => {
     await paypalPayoutAdapter.verifyWebhook({ headers, event, rawBody });
+    if (!/^PAYMENT\\.PAYOUTS(?:BATCH|-ITEM)\\./.test(event.event_type)) throw new Error('PAYPAL_WEBHOOK_EVENT_TYPE_UNSUPPORTED');
     const resource = event.resource ?? {};
     const batchId = resource.payout_batch_id ?? resource.batch_header?.payout_batch_id ?? resource.batch_id ?? resource.payout_batch?.id ?? null;
     if (!batchId) throw new Error('PAYPAL_WEBHOOK_BATCH_REFERENCE_MISSING');
