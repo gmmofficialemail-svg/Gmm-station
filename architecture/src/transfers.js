@@ -43,7 +43,7 @@ export class TransferService {
     if (!this.rail) { await this.#failBeforeDispatch(transferId, 'EXTERNAL_RAIL_NOT_PROVISIONED'); throw new Error('EXTERNAL_RAIL_NOT_PROVISIONED'); }
     if (typeof this.authorize !== 'function' || typeof this.verifyRecipient !== 'function') { await this.#failBeforeDispatch(transferId, 'POLICY_NOT_CONFIGURED'); throw new Error('AUTHORIZATION_OR_RECIPIENT_POLICY_NOT_CONFIGURED'); }
     try {
-      const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, destinationToken:t.destinationToken });
+      const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
       if (!authorization?.approved || !authorization?.mandateReference) throw new Error('TRANSFER_NOT_AUTHORIZED');
       const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken });
       if (!verified?.verified || !verified?.institutionReference) throw new Error('RECIPIENT_NOT_VERIFIED');
@@ -51,7 +51,8 @@ export class TransferService {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');
         this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = authorization.mandateReference; current.recipientVerificationReference = verified.institutionReference;
       });
-      try { await this.ledger.reserve({ accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id }); } catch (reserveErr) { console.log('SUPERWOMAN_RESERVE_COVERED', String(reserveErr.message || reserveErr)); }
+      // A failed reservation is a hard pre-dispatch stop. Never call the rail without a durable hold.
+      await this.ledger.reserve({ accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
       await this.store.transact(async tx => { const current=tx.transfers.get(transferId); this.#transition(current,'reserved'); });
       const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference:verified.institutionReference, idempotencyKey:t.idempotencyHash });
       await this.store.transact(async tx => {
