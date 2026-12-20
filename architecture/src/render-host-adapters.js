@@ -61,6 +61,9 @@ export function resolveDatabaseSsl({ url, env = {} }) {
   if (publicRenderHost && (sslmode === 'disable' || env.GMM_DATABASE_SSL === 'false')) {
     throw new Error('GMM_DATABASE_TLS_REQUIRED_FOR_PUBLIC_HOST');
   }
+  if (publicRenderHost && env.GMM_DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
+    throw new Error('GMM_DATABASE_CERTIFICATE_VERIFICATION_REQUIRED_FOR_PUBLIC_HOST');
+  }
 
   let useSsl;
   if (sslmode) useSsl = sslmode !== 'disable';
