@@ -20,7 +20,7 @@ Optional:
 
 Do not put the client secret in source control, browser code, logs, or chat. Set it as a protected Render environment secret.
 
-The configured settlement account must exist in `gmm_accounts`, be active, use USD, and be different from the source account. The account is checked before a payout intent is created and again by the ledger when settlement is posted.
+Set `PAYPAL_SETTLEMENT_ACCOUNT_ID` to a dedicated account ID (for example, `gmm-paypal-payout-clearing`). The existing startup provisioning step creates it as a zero-balance, system-owned `paypal_payout_clearing` USD account if it does not exist; if an existing account with that ID has different ownership/type/currency/status, startup fails closed. It is checked before a payout intent is created and again by the ledger when settlement is posted. Provisioning does not add funds.
 
 ## Funding boundary
 
