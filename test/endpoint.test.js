@@ -1953,6 +1953,17 @@ test('blocker removal: her connections, money blockers empty, no invented',
       'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER',
       'GMM_EXACT_BLOCKER_IDENTIFICATION',
       'GMM_FUNCTION_OPERATION_MAPPING']);
+    const integrated = m.blockerRemovalScan({});
+    assert.equal(integrated.architectures_total, 31);
+    assert.equal(integrated.counted_as_architecture, false);
+    assert.deepEqual(integrated.blocker_sources_scanned, [
+      'funding', 'verification', 'credit', 'wallet',
+      'external_activation', 'outbound', 'execution',
+      'function_operation']);
+    assert.ok(integrated.genuine_missing_dependencies.length > 0);
+    assert.ok(integrated.genuine_missing_dependencies.some((x) =>
+      x.startsWith('outbound/')));
+    assert.equal(integrated.external_execution_verified, false);
     const registry = m.verificationRegistry(hers);
     assert.deepEqual(registry.money_blockers, []);
     assert.equal(registry.outgoing_money_ready, true);
