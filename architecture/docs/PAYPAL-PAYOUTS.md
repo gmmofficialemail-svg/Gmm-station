@@ -48,12 +48,14 @@ JSON body:
   "source_account_id": "GMM_SOURCE_ACCOUNT_ID",
   "recipient_type": "EMAIL",
   "receiver": "recipient@example.com",
+  "purpose": "REBATES",
+  "recipient_consent_reference": "CONSENT_RECORD_OR_EVIDENCE_ID",
   "amount_minor": 1250,
   "currency": "USD"
 }
 ```
 
-`recipient_type` currently supports `EMAIL` and E.164 `PHONE`. PayPal Sandbox does not support the `PHONE` recipient type, so use an email recipient for sandbox tests. Local validation checks the identifier's shape; it does not claim that the PayPal account exists. PayPal's item status is authoritative for eligibility and completion.
+`recipient_type` currently supports `EMAIL` and E.164 `PHONE`. PayPal Sandbox does not support the `PHONE` recipient type, so use an email recipient for sandbox tests. `purpose` is required and must be one of PayPal's purpose codes: `AWARDS`, `PRIZES`, `DONATIONS`, `GOODS`, `SERVICES`, `REBATES`, `CASHBACK`, `DISCOUNTS`, or `NON_GOODS_OR_SERVICES`; choose the code that accurately describes the actual payment. `recipient_consent_reference` is retained in the GMM transfer record as the operator-supplied reference to evidence that the recipient opted in. The app checks that a reference is supplied but does not independently authenticate the underlying consent document. Local validation checks the recipient identifier's shape; it does not claim that the PayPal account exists. PayPal's item status is authoritative for eligibility and completion.
 
 ### Deliver payout
 
