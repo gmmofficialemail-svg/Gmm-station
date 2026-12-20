@@ -214,7 +214,7 @@ test('sponsor credit card: NOT_ACTIVE until sponsor evidence, no credentials sho
   assert.equal(cc.card_display.full_credentials_on_station, false);
   // Sponsor approval must be evidenced externally; funding needs her
   // source connections too. Neither can be inferred from internal wiring.
-  assert.equal(cc.approved_limit_minor, 15000000);
+  assert.equal(cc.approved_limit_minor, null);
   assert.deepEqual(cc.unmet_requirements, [
     'sponsor_credit_approved', 'funding_verified', 'issuer_program_approved',
     'issuer_api_contract_verified', 'real_card_issued',
@@ -223,6 +223,7 @@ test('sponsor credit card: NOT_ACTIVE until sponsor evidence, no credentials sho
     'google_wallet_provisioned', 'external_bank_linked_verified',
     'authorization_settlement_verified']);
   assert.equal(cc.next_required_gate, 'sponsor_credit_approved');
+  assert.equal(cc.lifecycle_stage, 'pending_sponsor_credit_approval');
   const check = await fetch(base + '/v1/credit-card/activation-check',
     { method: 'POST', headers: auth, body: '{}' });
   assert.equal(check.status, 409);
@@ -336,9 +337,9 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
     GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
     GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'workload-1' });
   assert.equal(herConnections.status, 'NOT_ACTIVE');
-  assert.equal(herConnections.sponsor_gates_met, 2);
-  assert.equal(herConnections.next_required_gate, 'issuer_program_approved');
-  assert.equal(herConnections.approved_limit_minor, 15000000);
+  assert.equal(herConnections.sponsor_gates_met, 0);
+  assert.equal(herConnections.next_required_gate, 'sponsor_credit_approved');
+  assert.equal(herConnections.approved_limit_minor, null);
   assert.equal(herConnections.cvv_status, 'cvv_not_issued');
   assert.equal(cc.lifecycle_stage, 'available_credit_credited');
   assert.equal(cc.issuance_status, 'issued_issuer_evidence');
@@ -2170,7 +2171,7 @@ test('bound settlement capture: reconcile then receipt last; no receipt blocker'
   assert.ok(!pending.blockers.some((b) => b.includes('receipt')));
 });
 
-test('whole-machine architecture activation: 31 + layers exercised, credit next issuer', () => {
+test('whole-machine architecture activation: 31 + layers exercised, credit next sponsor approval', () => {
   const { architectureActivationReport } = require('../server.js');
   const r = architectureActivationReport({
     GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
@@ -2185,7 +2186,7 @@ test('whole-machine architecture activation: 31 + layers exercised, credit next 
   assert.equal(r.funding_verified, true);
   assert.deepEqual(r.money_blockers, []);
   assert.equal(r.credit_status, 'NOT_ACTIVE');
-  assert.equal(r.credit_next_required_gate, 'issuer_program_approved');
+  assert.equal(r.credit_next_required_gate, 'sponsor_credit_approved');
   assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
   assert.ok(r.layers.every((l) => l.implemented && l.activated_internal && l.exercised));
 });
