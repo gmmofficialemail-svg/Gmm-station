@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { PayPalPayoutAdapter } from '../src/paypal-payouts.js';
 import { Ledger, MemoryLedgerStore } from '../src/ledger.js';
 import { TransferService } from '../src/transfers.js';
@@ -243,4 +243,36 @@ test('Render host keeps PayPal disabled until all server-side credentials and a 
   assert.equal(enabled.paypalSettlementAccountId,'paypal-clearing');
   assert.equal(typeof enabled.paypalRecipientVerifier,'function');
   assert.equal(typeof enabled.verifyPayPalStatusEvidence,'function');
+});
+
+
+test('PayPal webhook verifies the signature over the exact raw request body', async () => {
+  const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+  const publicPem=publicKey.export({type:'spki',format:'pem'});
+  const webhookId='WEBHOOK-SIGNATURE-TEST';
+  const transmissionId='TRANSMISSION-1';
+  const transmissionTime='2026-12-20T12:00:00Z';
+  const event={id:'EVENT-SIGNATURE-1',event_type:'PAYMENT.PAYOUTSBATCH.SUCCESS',resource:{payout_batch_id:'BATCH-1'}};
+  const rawBody=JSON.stringify(event);
+  let crc=0xffffffff;
+  for(const byte of Buffer.from(rawBody,'utf8')) {
+    crc^=byte;
+    for(let bit=0;bit<8;bit++) crc=(crc>>>1)^(0xedb88320&-(crc&1));
+  }
+  crc=(crc^0xffffffff)>>>0;
+  const signedMessage=`${transmissionId}|${transmissionTime}|${webhookId}|${crc}`;
+  const signature=sign('RSA-SHA256',Buffer.from(signedMessage),privateKey).toString('base64');
+  const certUrl='https://api-m.sandbox.paypal.com/test-cert-paypal-webhook.pem';
+  const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',webhookId,fetchImpl:async url=>{
+    assert.equal(url,certUrl);
+    return response(publicPem);
+  }});
+  assert.equal(await adapter.verifyWebhook({headers:{
+    'paypal-transmission-id':transmissionId,'paypal-transmission-time':transmissionTime,
+    'paypal-cert-url':certUrl,'paypal-auth-algo':'SHA256withRSA','paypal-transmission-sig':signature
+  },event,rawBody}),true);
+  await assert.rejects(()=>adapter.verifyWebhook({headers:{
+    'paypal-transmission-id':transmissionId,'paypal-transmission-time':transmissionTime,
+    'paypal-cert-url':certUrl,'paypal-auth-algo':'SHA256withRSA','paypal-transmission-sig':signature
+  },event,rawBody:rawBody+' '}),/PAYPAL_WEBHOOK_SIGNATURE_INVALID/);
 });
