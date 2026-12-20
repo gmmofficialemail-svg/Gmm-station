@@ -43,6 +43,10 @@ export class SuperwomanMasterControl {
   listLedgerEntries(query) { return this.ledger.journalEntries(query); }
   listStations() { return listGmmStations(); }
   applyVerifiedTransferEvidence(transferId, evidence) { return this.gmm.applyVerifiedTransferEvidence(transferId, evidence); }
+  createPayPalPayout(request) { return this.gmm.createPayPalPayout(request); }
+  executePayPalPayout(transferId) { return this.gmm.executePayPalPayout(transferId); }
+  reconcilePayPalPayout(transferId) { return this.gmm.reconcilePayPalPayout(transferId); }
+  getPayPalPayout(transferId) { return this.gmm.getPayPalPayout(transferId); }
 
   // Statement reconciliation and webhook recovery are explicit control-plane
   // operations, separate from payment submission and never dispatch a payment.
