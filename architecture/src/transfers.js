@@ -162,7 +162,8 @@ export class TransferService {
         if (current.state !== 'failed') this.#transition(current,'failed');
         this.ledger.releaseInTransaction(tx, { transferId });
       } else throw new Error('UNSUPPORTED_PROVIDER_STATE');
-      current.statusEvidence={ source:status.source, evidenceId:status.evidenceId, observedAt:new Date().toISOString() };
+      current.statusEvidence={ source:status.source, evidenceId:status.evidenceId, observedAt:new Date().toISOString(),
+        ...(Number.isSafeInteger(status.feeMinor) ? { feeMinor:status.feeMinor, feeCurrency:status.feeCurrency ?? null } : {}) };
       return structuredClone(current);
     });
   }
