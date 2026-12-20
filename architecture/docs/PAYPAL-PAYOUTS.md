@@ -65,7 +65,7 @@ JSON body:
 { "transfer_id": "GMM_TRANSFER_ID" }
 ```
 
-This executes the existing GMM authorization and reservation flow, then submits one PayPal payout item. Repeating the call does not blindly resubmit a transfer. If the submission outcome is ambiguous, the adapter recovers the original PayPal batch using the stable sender batch ID and PayPal idempotency key.
+This executes the existing GMM authorization and reservation flow, then submits one PayPal payout item. Repeating the call does not blindly resubmit a transfer. If the submission outcome is ambiguous, the adapter recovers the original PayPal batch using the stable sender batch ID and PayPal idempotency key. That recovery is limited to 29 days, inside PayPal's 30-day duplicate-protection window; older ambiguous transfers remain held for manual review and are never blindly resubmitted.
 
 ### Read payout
 
