@@ -131,7 +131,7 @@ export class TransferService {
       recipientReference: transfer.providerRecipientReference,
       amountMinor: transfer.amountMinor,
       currency: transfer.currency,
-      destination: transfer.destination
+      ...(transfer.destination ? { destination:transfer.destination } : {})
     };
     const status = await this.rail.status(transfer.providerReference, expected);
     this.#assertEvidenceBinding(status, transfer);
