@@ -26,6 +26,25 @@ test('no rail provisioning fails closed; no local success is fabricated', async 
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
   await assert.rejects(() => transfers.move(t.id), /EXTERNAL_RAIL_NOT_PROVISIONED/);
 });
+test('insufficient funds fail the transfer before the institution rail is called', async () => {
+  const store = new MemoryLedgerStore(); await store.seedAccount('source', 0);
+  const ledger = new Ledger(store); let submitCount = 0;
+  const railAdapter = { railType:'institution', providerId:'test-bank-rail', submit:async()=>{submitCount++;return {accepted:true,providerReference:'must-not-submit'};} };
+  const transfers = new TransferService({
+    ledger, store, railAdapter,
+    recipientVerifier:async()=>({verified:true,institutionReference:'recipient-ref'}),
+    authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'})
+  });
+  const created=await transfers.create({ownerId:'owner',sourceAccountId:'source',destinationToken:'recipient',amountMinor:100,idempotencyKey:'insufficient-funds-0001'});
+  const result=await transfers.move(created.id);
+  assert.equal(result.state,'failed');
+  assert.equal(result.lastErrorCode,'INSUFFICIENT_AVAILABLE_FUNDS');
+  assert.equal(submitCount,0);
+  const balance=await ledger.balance('source');
+  assert.equal(balance.postedMinor,0);
+  assert.equal(balance.reservedMinor,0);
+});
+
 test('settlement needs authoritative matching provider evidence', async () => {
   const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
