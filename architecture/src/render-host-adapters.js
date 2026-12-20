@@ -20,6 +20,8 @@
  * require node_modules to be installed.
  */
 
+import { createHash } from 'node:crypto';
+
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 
 function notProvisioned(what) {
@@ -161,12 +163,22 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     }),
 
     recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
-      if (!sponsor || ownerId !== sponsor.owner_id || typeof destinationToken !== 'string' || !destinationToken.trim()) {
+      if (!ownerId || typeof destinationToken !== 'string' || !destinationToken.trim()) {
         return Object.freeze({ verified: false, institutionReference: null });
       }
-      // This is only an owner-scoped GMM recipient token lookup. It is not
-      // external bank/card-network confirmation.
-      return Object.freeze({ verified: true, institutionReference: destinationToken });
+      // A recipient is verified only when its token hash resolves to an
+      // institution-verified account record for this owner. Never echo or
+      // persist the raw provider token.
+      const tokenHash = createHash('sha256').update(destinationToken.trim()).digest('hex');
+      const { rows } = await pool.query(
+        `SELECT external_account_id, status FROM gmm_external_accounts WHERE owner_id=$1 AND token_hash=$2`,
+        [ownerId, tokenHash]
+      );
+      const account = rows[0];
+      if (!account || account.status !== 'verified' || !account.external_account_id) {
+        return Object.freeze({ verified: false, institutionReference: null });
+      }
+      return Object.freeze({ verified: true, institutionReference: account.external_account_id });
     },
     // Slot 20 Superwoman status registry: owner-configured internal registry
     // GMM_STATUS_EVIDENCE_JSON {evidenceId:{transfer_id,amount_minor,currency,state}}.
@@ -190,10 +202,10 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       approval?.reference === sponsor.approval_reference &&
       approval?.sponsorId === sponsor.sponsor_id &&
       approval?.programId === sponsor.program_id && approval?.status === 'active',
-    // Institution-link slot = GMM sponsorship link (GMM is its own institution).
-    verifyInstitutionLink: async ({ ownerId, institutionId, verificationEvidence } = {}) => !!sponsor &&
-      ownerId === sponsor.owner_id && institutionId === sponsor.sponsor_id &&
-      verificationEvidence?.id === sponsor.approval_reference,
+    // GMM's internal sponsorship record is not an external institution
+    // link. Do not mark an external account verified without a real
+    // institution verifier supplied by a production adapter.
+    verifyInstitutionLink: async () => false,
     // Statement slot: GMM ledger statement, verified by account + source tag.
     verifyStatement: async (statement, ctx = {}) => !!sponsor &&
       statement?.source === 'gmm-ledger' && statement?.accountId === ctx.accountId &&

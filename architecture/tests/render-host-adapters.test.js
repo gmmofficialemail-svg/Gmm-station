@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import {
   createGmmHostAdapters,
@@ -128,6 +129,33 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.match(readiness.detail, /GMM sponsorship/);
 });
 
+test('recipient verification requires a matching owner-scoped institution-verified token hash', async () => {
+  const token = 'provider-issued-recipient-token';
+  let queryValues;
+  const pool = {
+    connect: async () => ({ query: async () => ({ rows: [] }), release() {} }),
+    query: async (sql, values) => {
+      assert.match(sql, /FROM gmm_external_accounts/);
+      queryValues = values;
+      return { rows: [{ external_account_id:'external-account-1', status:'verified' }] };
+    }
+  };
+  const adapters = buildFailClosedHostAdapters({ pool, env:{} });
+  const result = await adapters.recipientVerifier({ ownerId:'owner-1', destinationToken:token });
+  assert.deepEqual(result, { verified:true, institutionReference:'external-account-1' });
+  assert.equal(queryValues[0], 'owner-1');
+  assert.equal(queryValues[1], createHash('sha256').update(token).digest('hex'));
+});
+
+test('GMM self-sponsorship cannot certify an external institution account link', async () => {
+  const cfg = { owner_id:'owner', entity_id:'entity', sponsor_id:'gmm', program_id:'program',
+    account_id:'account', account_number:'1234567890', internal_routing_code:'GMM00000001',
+    mandate_reference:'mandate', approval_reference:'approval' };
+  const adapters = buildFailClosedHostAdapters({ pool:fakePool(), env:{GMM_SPONSORSHIP_JSON:JSON.stringify(cfg)} });
+  assert.equal(await adapters.verifyInstitutionLink({ ownerId:'owner', institutionId:'gmm', verificationEvidence:{id:'approval'} }), false);
+  assert.equal((await adapters.recipientVerifier({ ownerId:'owner', destinationToken:'arbitrary-token' })).verified, false);
+});
+
 test('owner-attested inbound registry cannot activate external ledger crediting', () => {
   const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env: {
     GMM_INBOUND_CLEARING_ACCOUNT_ID: 'clearing-account',
@@ -200,12 +228,12 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:520000 })).approved, true);
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, true); // no GMM-internal cap
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
-  assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, true); // no registry block
+  assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, false); // arbitrary tokens are not verified accounts
   const railResult = await a.railAdapter.submit({ transferId:'t1' });
   assert.equal(railResult.state, 'incomplete'); // no institution door: never fabricated processing/delivered
   assert.equal(railResult.accepted, false);
   await assert.rejects(() => a.railAdapter.status('x'), /EXTERNAL_RAIL_NOT_PROVISIONED/);
-  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
+  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), false);
   assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
   assert.equal(await a.verifyStatusEvidence({}, {}), false);
   const r = await a.getReadiness();
