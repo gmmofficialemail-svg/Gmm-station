@@ -281,7 +281,7 @@ test('PayPal webhook verifies the signature over the exact raw request body', as
 
 test('PayPal ambiguous recovery stops before PayPal duplicate protection expires', async () => {
   const adapter=new PayPalPayoutAdapter({clientId:'client',clientSecret:'secret',fetchImpl:async()=>{throw new Error('should not make a network request');}});
-  await assert.rejects(()=>adapter.recoverAmbiguous({id:'old-transfer',createdAt:'2026-01-01T00:00:00.000Z',
+  assert.throws(()=>adapter.recoverAmbiguous({id:'old-transfer',createdAt:'2026-01-01T00:00:00.000Z',
     amountMinor:100,currency:'USD',recipientVerificationReference:'recipient@example.com',
     idempotencyHash:'old-key',destination:{recipientType:'EMAIL',receiver:'recipient@example.com',purpose:'REBATES',recipientConsentReference:'consent-1'}}),
     /PAYPAL_AMBIGUOUS_RECOVERY_WINDOW_EXPIRED/);
