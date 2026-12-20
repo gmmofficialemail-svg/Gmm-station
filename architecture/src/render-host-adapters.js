@@ -20,6 +20,8 @@
  * require node_modules to be installed.
  */
 
+import { PayPalPayoutAdapter } from './paypal-payouts.js';
+
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 
 function notProvisioned(what) {
@@ -138,6 +140,22 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   const settlementAccountId =
     (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
     null;
+  // PayPal is configured independently from the institution rail. All four
+  // values are required before the payout channel is exposed; sandbox is the
+  // default and live mode must be selected explicitly.
+  const paypalConfigured = Boolean(env.PAYPAL_CLIENT_ID && env.PAYPAL_CLIENT_SECRET && env.PAYPAL_WEBHOOK_ID && env.PAYPAL_SETTLEMENT_ACCOUNT_ID);
+  const paypalPayoutAdapter = paypalConfigured ? new PayPalPayoutAdapter({
+    clientId:env.PAYPAL_CLIENT_ID,
+    clientSecret:env.PAYPAL_CLIENT_SECRET,
+    environment:env.PAYPAL_ENVIRONMENT || 'sandbox',
+    webhookId:env.PAYPAL_WEBHOOK_ID
+  }) : null;
+  const paypalRecipientVerifier = paypalPayoutAdapter
+    ? PayPalPayoutAdapter.recipientVerifier
+    : async () => Object.freeze({ verified:false });
+  const verifyPayPalStatusEvidence = async status =>
+    status?.source === 'paypal-payouts' && status?.providerVerified === true &&
+    typeof status.evidenceId === 'string' && status.evidenceId.length > 0;
 
   return Object.freeze({
     pool,
@@ -239,6 +257,10 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     }),
 
     settlementAccountId,
+    paypalPayoutAdapter,
+    paypalRecipientVerifier,
+    paypalSettlementAccountId: paypalConfigured ? env.PAYPAL_SETTLEMENT_ACCOUNT_ID : null,
+    verifyPayPalStatusEvidence,
 
     getReadiness: async () => Object.freeze({
       bankingRailAuthorized: false,
