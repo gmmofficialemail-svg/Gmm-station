@@ -1,0 +1,28 @@
+name: GMM station verification
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gmm-station-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  station:
+    name: Station tests and syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check runtime syntax
+        run: node --check server.js
+      - name: Run station test suite
+        run: npm test
