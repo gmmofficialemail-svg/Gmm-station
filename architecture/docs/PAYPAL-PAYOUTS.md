@@ -1,0 +1,110 @@
+# PayPal Payouts integration
+
+PayPal is an optional payout destination inside the existing Superwoman delivery lifecycle. It is not classified as an institution/bank rail or as a card/payment processor, and it does not add an architecture-manifest slot.
+
+## Configuration
+
+The Render host adapter exposes PayPal only when all four required values are present:
+
+| Environment variable | Purpose |
+| --- | --- |
+| `PAYPAL_CLIENT_ID` | PayPal REST app client ID |
+| `PAYPAL_CLIENT_SECRET` | PayPal REST app secret; keep server-side |
+| `PAYPAL_WEBHOOK_ID` | Webhook ID issued when the listener URL is registered in the PayPal app |
+| `PAYPAL_SETTLEMENT_ACCOUNT_ID` | Existing active USD GMM ledger account used as the payout settlement counter-account |
+
+Optional:
+
+- `PAYPAL_ENVIRONMENT=sandbox` (default). Set to `live` only after sandbox verification and a separate go-live approval.
+- The app must have Payouts API permission. An OAuth token alone does not prove that the app has payout permission; PayPal can reject the payout request if the permission/scope is absent.
+
+Do not put the client secret in source control, browser code, logs, or chat. Set it as a protected Render environment secret.
+
+The configured settlement account must exist in `gmm_accounts`, be active, use USD, and be different from the source account. The account is checked before a payout intent is created and again by the ledger when settlement is posted.
+
+## Funding boundary
+
+The GMM ledger reservation authorizes and holds the GMM source balance. **It does not fund the PayPal Business account.** PayPal Payouts draws on the PayPal Business account's available funding. The PayPal account must have sufficient available funds before payouts are sent. Keep the GMM PayPal settlement account reconciled to the PayPal funding/settlement records; do not treat a GMM ledger balance as proof that PayPal has cash.
+
+The current GMM ledger schema is USD-only, so this first integration submits USD payouts. PayPal supports local-currency payouts in supported markets, but GMM multi-currency ledger accounting is not enabled by this change. Recipient availability and payout timing remain subject to PayPal country, account, and compliance requirements.
+
+## API
+
+All owner endpoints require the existing Superwoman bearer session.
+
+### Create payout intent
+
+`POST /v1/superwoman/paypal-payouts`
+
+Headers:
+
+- `Authorization: Bearer <owner-session>`
+- `Idempotency-Key: <unique key, at least 16 characters>`
+
+JSON body:
+
+```json
+{
+  "source_account_id": "GMM_SOURCE_ACCOUNT_ID",
+  "recipient_type": "EMAIL",
+  "receiver": "recipient@example.com",
+  "amount_minor": 1250,
+  "currency": "USD"
+}
+```
+
+`recipient_type` currently supports `EMAIL` and E.164 `PHONE`. Local validation checks the identifier's shape; it does not claim that the PayPal account exists. PayPal's item status is authoritative for eligibility and completion.
+
+### Deliver payout
+
+`POST /v1/superwoman/paypal-payouts/deliver`
+
+```json
+{ "transfer_id": "GMM_TRANSFER_ID" }
+```
+
+This executes the existing GMM authorization and reservation flow, then submits one PayPal payout item. Repeating the call does not blindly resubmit a transfer. If the submission outcome is ambiguous, the adapter recovers the original PayPal batch using the stable sender batch ID and PayPal idempotency key.
+
+### Read payout
+
+`GET /v1/superwoman/paypal-payouts?transfer_id=<GMM_TRANSFER_ID>`
+
+### PayPal webhook listener
+
+Register this HTTPS listener URL in the PayPal REST app:
+
+`https://gmm-station.onrender.com/v1/superwoman/webhooks/paypal`
+
+Subscribe to these payout events:
+
+- `PAYMENT.PAYOUTSBATCH.DENIED`
+- `PAYMENT.PAYOUTSBATCH.PROCESSING`
+- `PAYMENT.PAYOUTSBATCH.SUCCESS`
+- `PAYMENT.PAYOUTS-ITEM.BLOCKED`
+- `PAYMENT.PAYOUTS-ITEM.CANCELED`
+- `PAYMENT.PAYOUTS-ITEM.FAILED`
+- `PAYMENT.PAYOUTS-ITEM.HELD`
+- `PAYMENT.PAYOUTS-ITEM.REFUNDED`
+- `PAYMENT.PAYOUTS-ITEM.RETURNED`
+- `PAYMENT.PAYOUTS-ITEM.SUCCEEDED`
+- `PAYMENT.PAYOUTS-ITEM.UNCLAIMED`
+
+The listener verifies PayPal's transmission signature against the original raw request body, records the event ID in the durable webhook inbox, and queries PayPal for the bound batch/item status before changing the ledger. Webhook content alone never settles a payout.
+
+## Ledger and status rules
+
+- GMM authorizes the transfer and reserves funds before provider submission.
+- A provider timeout or uncertain response remains `ambiguous`; the reservation is not released.
+- `PENDING`, `PROCESSING`, `ONHOLD`, and `UNCLAIMED` remain processing; funds remain reserved.
+- A matching PayPal item `SUCCESS` is the only payout-item state that settles the GMM transfer.
+- A definitive pre-settlement `FAILED`, `BLOCKED`, `CANCELED`, `RETURNED`, or `REFUNDED` result releases the reservation.
+- A return/refund/reversal reported after GMM already marked a payout settled is recorded as a terminal-status conflict for manual ledger review. This version does not automatically reverse a previously posted settlement.
+
+The PayPal Payouts API is intended for eligible business payout use cases. The UK Payouts terms require a business account in good standing and permission to use Payouts, and restrict certain uses (including payroll, family/friends transfers, and merchant purchases). Confirm that the actual GMM payout purpose fits PayPal's current terms before going live.
+
+## Official PayPal references
+
+- [Send payouts with the Payouts API](https://developer.paypal.com/api/payouts)
+- [Payouts webhook event names](https://developer.paypal.com/payouts/webhooks/)
+- [Integrate PayPal webhooks and verify signatures](https://developer.paypal.com/api/rest/webhooks/rest/)
+- [PayPal Payouts Terms and Conditions (UK)](https://www.paypal.com/uk/legalhub/paypal/paypal-payouts-agreement)
