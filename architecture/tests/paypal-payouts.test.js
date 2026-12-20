@@ -18,7 +18,7 @@ function batchHeader(transferId, batchId = 'BATCH-1', status = 'PENDING') {
   }};
 }
 function item(transferId, status = 'SUCCESS') {
-  return { payout_item_id:'ITEM-1', sender_item_id:transferId, receiver:'recipient@example.com',
+  return { payout_item_id:'ITEM-1', sender_item_id:transferId, recipient_type:'EMAIL', receiver:'recipient@example.com',
     amount:{value:'12.34',currency:'USD'}, transaction_status:status };
 }
 
