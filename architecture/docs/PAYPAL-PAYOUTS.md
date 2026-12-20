@@ -11,7 +11,7 @@ The Render host adapter exposes PayPal only when all four required values are pr
 | `PAYPAL_CLIENT_ID` | PayPal REST app client ID |
 | `PAYPAL_CLIENT_SECRET` | PayPal REST app secret; keep server-side |
 | `PAYPAL_WEBHOOK_ID` | Webhook ID issued when the listener URL is registered in the PayPal app |
-| `PAYPAL_SETTLEMENT_ACCOUNT_ID` | Existing active USD GMM ledger account used as the payout settlement counter-account |
+| `PAYPAL_SETTLEMENT_ACCOUNT_ID` | ID of the dedicated system-owned USD payout settlement counter-account |
 
 Optional:
 
