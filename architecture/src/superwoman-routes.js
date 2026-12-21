@@ -11,6 +11,10 @@ import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js
 export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   deliveries: '/api/source/v1/superwoman/deliveries',
   payoutDeliver: '/api/source/v1/superwoman/payouts/deliver',
+  externalSubmit: '/api/source/v1/superwoman/payouts/external-submit',
+  externalConfirm: '/api/source/v1/superwoman/payouts/external-confirm',
+  externalFail: '/api/source/v1/superwoman/payouts/external-fail',
+  externalCancel: '/api/source/v1/superwoman/payouts/external-cancel',
   settlementTransfers: '/api/source/v1/superwoman/settlement-gateway/transfers',
   readiness: '/v1/superwoman/readiness',
   stations: '/v1/superwoman/stations',
@@ -50,7 +54,9 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
       const result=await authenticateOwner.login({ body, ip });
       if (result.rateLimited) return response(429,{ error:'OWNER_SIGN_IN_RATE_LIMITED' });
       if (!result.ok) return response(401,{ error:'OWNER_CREDENTIALS_INVALID' });
-      return response(200,{ token_type:'Bearer', access_token:result.token, expires_at:result.expiresAt });
+      const expiresAtMs = Date.parse(result.expiresAt);
+      return response(200,{ token_type:'Bearer', access_token:result.token, expires_at:result.expiresAt,
+        expires_in: Number.isFinite(expiresAtMs) ? Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000)) : null });
     }
 
     if (route === SUPERWOMAN_ROUTE_PATHS.institutionWebhook && verb === 'POST') {
@@ -87,6 +93,10 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         settlement_feed_available: readiness?.settlementFeedAvailable === true,
         settlement_account_configured: readiness?.settlementAccountConfigured === true,
         webhook_secret_configured: readiness?.webhookSecretConfigured === true,
+        outgoing_mode: readiness?.outgoingMode ?? 'manual_external_submit',
+        external_provider_in_code: false,
+        architectures_total: 31,
+        manual_external_submit_ready: readiness?.manualExternalSubmitReady === true,
         detail: String(readiness?.detail ?? 'Backend readiness checks are incomplete.')
       });
     }
@@ -283,7 +293,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           currency: body.currency ?? 'USD',
           idempotencyKey
         });
-        return response(202, { transfer_id: transfer.id, status: transfer.state, amount_minor: transfer.amountMinor, currency: transfer.currency });
+        return response(202, { transfer_id: transfer.id, status: transfer.state, amount_minor: transfer.amountMinor, currency: transfer.currency, destination_kind: transfer.destination?.kind ?? null, destination_last4: transfer.destination?.card_last4 ?? transfer.destination?.bank_last4 ?? transfer.destination?.handle_last4 ?? null, outgoing_mode:'manual_external_submit', external_provider_in_code:false, architectures_total:31 });
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.payoutDeliver && verb === 'POST') {
@@ -291,11 +301,46 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const existing = await gmm.getTransfer(body.transfer_id);
         if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
         const transfer = await gmm.executeTransfer(body.transfer_id);
+        if (transfer.state === 'prepared_for_external_submit' || transfer.state === 'submitted_externally') {
+          return response(202, { transfer_id: transfer.id, status: transfer.state, provider_reference: transfer.providerReference ?? null,
+            destination_kind: transfer.destinationKind ?? transfer.destination?.kind ?? null,
+            destination_last4: transfer.destinationLast4 ?? transfer.destination?.card_last4 ?? transfer.destination?.bank_last4 ?? transfer.destination?.handle_last4 ?? null,
+            outgoing_mode:'manual_external_submit', external_provider_in_code:false, architectures_total:31,
+            next_action: transfer.state === 'prepared_for_external_submit' ? 'submit_outside_gmm_then_record_external_reference' : 'record_external_confirmation_proof' });
+        }
         if (transfer.state === 'submitted' || transfer.state === 'processing' || transfer.state === 'ambiguous') {
           const settled = await gmm.reconcileTransfer(body.transfer_id);
           return response(settled.state === 'settled' ? 200 : 202, { transfer_id: settled.id, status: settled.state, provider_reference: settled.providerReference ?? null });
         }
         return response(202, { transfer_id: transfer.id, status: transfer.state, provider_reference: transfer.providerReference ?? null });
+      }
+
+
+      if ([SUPERWOMAN_ROUTE_PATHS.externalSubmit, SUPERWOMAN_ROUTE_PATHS.externalConfirm,
+           SUPERWOMAN_ROUTE_PATHS.externalFail, SUPERWOMAN_ROUTE_PATHS.externalCancel].includes(route) && verb === 'POST') {
+        if (!body.transfer_id) return response(400, { error: 'TRANSFER_ID_REQUIRED' });
+        const existing = await gmm.getTransfer(body.transfer_id);
+        if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
+        let transfer;
+        if (route === SUPERWOMAN_ROUTE_PATHS.externalSubmit) {
+          if (typeof gmm.markExternalSubmitted !== 'function') return response(503,{error:'MANUAL_EXTERNAL_SUBMIT_NOT_CONFIGURED'});
+          transfer = await gmm.markExternalSubmitted(body.transfer_id, {
+            externalReference: body.external_reference, channel: body.channel, submittedAt: body.submitted_at });
+        } else if (route === SUPERWOMAN_ROUTE_PATHS.externalConfirm) {
+          if (typeof gmm.confirmExternal !== 'function') return response(503,{error:'MANUAL_EXTERNAL_CONFIRM_NOT_CONFIGURED'});
+          transfer = await gmm.confirmExternal(body.transfer_id, {
+            externalReference: body.external_reference, amountMinor: body.amount_minor,
+            currency: body.currency, destinationKind: body.destination_kind,
+            destinationLast4: body.destination_last4 });
+        } else if (route === SUPERWOMAN_ROUTE_PATHS.externalFail) {
+          if (typeof gmm.failExternal !== 'function') return response(503,{error:'MANUAL_EXTERNAL_FAIL_NOT_CONFIGURED'});
+          transfer = await gmm.failExternal(body.transfer_id, {
+            externalReference: body.external_reference, status: body.status, reason: body.reason });
+        } else {
+          if (typeof gmm.cancelPreparedTransfer !== 'function') return response(503,{error:'MANUAL_EXTERNAL_CANCEL_NOT_CONFIGURED'});
+          transfer = await gmm.cancelPreparedTransfer(body.transfer_id);
+        }
+        return response(transfer.state === 'settled' ? 200 : 202, publicTransfer(transfer));
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.settlementTransfers && verb === 'GET') {
@@ -330,6 +375,15 @@ function publicTransfer(t) {
   return {
     transfer_id: t.id, status: t.state, amount_minor: t.amountMinor,
     currency: t.currency, provider_reference: t.providerReference ?? null,
+    external_reference: t.externalReference ?? t.providerReference ?? null,
+    external_channel: t.externalChannel ?? null,
+    external_submitted_at: t.externalSubmittedAt ?? null,
+    external_confirmed_at: t.externalConfirmedAt ?? null,
+    destination_kind: t.destinationKind ?? t.destination?.kind ?? null,
+    destination_last4: t.destinationLast4 ?? t.destination?.card_last4 ?? t.destination?.bank_last4 ?? t.destination?.handle_last4 ?? null,
+    destination: t.destination ?? null,
+    outgoing_mode: 'manual_external_submit', external_provider_in_code: false,
+    architectures_total: 31,
     destination_token: t.destinationToken ?? null, destination: t.destination ?? null,
     status_evidence: t.statusEvidence ?? null
   };

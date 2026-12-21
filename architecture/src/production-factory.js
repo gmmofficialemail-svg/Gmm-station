@@ -83,6 +83,10 @@ export function createPostgresSuperwomanRuntime({
     reconcileTransfer: transferId => transfers.reconcileFromProvider(transferId),
     findTransferByProviderReference: providerReference => store.findTransferByProviderReference(providerReference),
     getTransfer: transferId => transfers.get(transferId),
+    markExternalSubmitted: (transferId, proof) => transfers.markExternalSubmitted(transferId, proof),
+    confirmExternal: (transferId, proof) => transfers.confirmExternal(transferId, proof),
+    failExternal: (transferId, proof) => transfers.failExternal(transferId, proof),
+    cancelPreparedTransfer: transferId => transfers.cancelPrepared(transferId),
     applyVerifiedTransferEvidence: (transferId, evidence) => transfers.applyAuthoritativeStatus(transferId, evidence),
     createPayPalPayout: async request => {
       if (!paypalTransfers) throw new Error('PAYPAL_PAYOUTS_NOT_CONFIGURED');
@@ -140,9 +144,16 @@ export function createPostgresSuperwomanRuntime({
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
     return {
-      ready: db.rows?.[0]?.ok === 1 && checks?.bankingRailAuthorized === true && checks?.settlementFeedAvailable === true && checks?.sponsorApprovalActive === true && checks?.settlementAccountConfigured === true && checks?.webhookSecretConfigured === true,
-      bankingRailAuthorized: checks?.bankingRailAuthorized === true,
-      settlementFeedAvailable: checks?.settlementFeedAvailable === true,
+      // Manual external submit readiness: DB + sponsorship + settlement
+      // account + webhook secret. No banking rail / settlement feed is
+      // claimed; Lilith submits outside GMM and records outside proof.
+      ready: db.rows?.[0]?.ok === 1 && checks?.manualExternalSubmitReady === true && checks?.sponsorApprovalActive === true && checks?.settlementAccountConfigured === true && checks?.webhookSecretConfigured === true,
+      outgoingMode: 'manual_external_submit',
+      externalProviderInCode: false,
+      architecturesTotal: 31,
+      manualExternalSubmitReady: checks?.manualExternalSubmitReady === true,
+      bankingRailAuthorized: false,
+      settlementFeedAvailable: false,
       settlementAccountConfigured: checks?.settlementAccountConfigured === true,
       webhookSecretConfigured: checks?.webhookSecretConfigured === true,
       detail: checks?.detail ?? 'Production authorization, sponsor approval, settlement and identity checks must all pass.'

@@ -140,3 +140,33 @@ export class Ledger {
     return structuredClone(entry);
   }
 }
+
+// Reversal is appended as a new journal; the original settlement journal
+// is never rewritten. The reservation stays 'settled' (it was consumed);
+// the reversal journal is the proof funds came back to the source.
+Ledger.prototype.reverseSettlementInTransaction = function reverseSettlementInTransaction(tx, { transferId, journalReference }) {
+  if (!journalReference) throw new Error('REVERSAL_JOURNAL_REFERENCE_REQUIRED');
+  const prior = tx.journals.get(journalReference);
+  if (prior) return structuredClone(prior);
+  const reservation = tx.idempotency.get(`reserve:${transferId}`);
+  if (!reservation || reservation.status !== 'settled' || !reservation.settlementJournalReference) {
+    throw new Error('SETTLED_RESERVATION_REQUIRED_FOR_REVERSAL');
+  }
+  const settlement = tx.journals.get(reservation.settlementJournalReference);
+  if (!settlement) throw new Error('SETTLEMENT_JOURNAL_MISSING');
+  const clearing = tx.accounts.get(settlement.creditAccountId);
+  const source = tx.accounts.get(settlement.debitAccountId);
+  if (!clearing || !source) throw new Error('REVERSAL_ACCOUNT_NOT_FOUND');
+  if (clearing.balanceMinor < reservation.amountMinor) throw new Error('REVERSAL_CLEARING_BALANCE_INSUFFICIENT');
+  clearing.balanceMinor -= reservation.amountMinor;
+  source.balanceMinor += reservation.amountMinor;
+  const entry = {
+    id: randomUUID(), reference: journalReference, kind: 'externally_returned_transfer_reversal',
+    amountMinor: reservation.amountMinor, currency: 'USD',
+    debitAccountId: clearing.id, creditAccountId: source.id,
+    transferId, createdAt: new Date().toISOString(), immutable: true
+  };
+  tx.journals.set(journalReference, entry);
+  reservation.reversalJournalReference = journalReference;
+  return structuredClone(entry);
+};

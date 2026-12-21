@@ -2412,3 +2412,143 @@ test('card usability + GMM issuer architecture: exact blockers, no simulated act
   assert.equal(cards.c1.status, 'PENDING');
   assert.equal(ledgerEntries.length, 2);
 });
+
+test('manual external submit: queue, SW- rejected, bound proof delivers, receipt last', async () => {
+  const m = require('../server.js');
+  const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'key-manual-1' },
+    body: JSON.stringify({ amount_minor: 2500, currency: 'USD', recipient }) })).json();
+  // Simulate Superwoman API authorize/reserve -> prepared queue. No API
+  // transfer id here, so manual proof is station-local in this test.
+  const rec = m._records().find((r) => r.id === created.id);
+  rec.status = 'prepared_for_external_submit';
+  rec.delivery_status = 'prepared_for_external_submit';
+  rec.provider = 'manual_external_submit';
+  rec.rail_selected = 'manual_external_submit';
+  rec.superwoman_transfer_id = null;
+  rec.stage_api_created = false; rec.stage_api_delivered = false;
+  rec.sponsorship.authorized = true;
+  rec.last_error = null;
+
+  let res = await fetch(base + '/v1/external-payouts/queue');
+  assert.equal(res.status, 401);
+  res = await fetch(base + '/v1/external-payouts/queue', { headers: auth });
+  assert.equal(res.status, 200);
+  const queue = await res.json();
+  assert.equal(queue.outgoing_mode, 'manual_external_submit');
+  assert.equal(queue.external_provider_in_code, false);
+  assert.equal(queue.architectures_total, 31);
+  const item = queue.queue.find((q) => q.id === created.id);
+  assert.ok(item);
+  assert.equal(item.external_payout.destination_last4, '6403');
+  assert.ok(!JSON.stringify(queue).includes('4111110000056403'));
+
+  // Resume of a prepared payout returns the queue instruction, no recipient
+  // re-entry and no provider polling.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/resume',
+    { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(res.status, 202);
+  assert.equal((await res.json()).status, 'prepared_for_external_submit');
+
+  // Internal SW- reference is never external proof.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-submit',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'SW-internal', channel: 'bank' }) });
+  assert.equal(res.status, 422);
+
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-submit',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'BANK-REF-MANUAL-1', channel: 'bank' }) });
+  assert.equal(res.status, 202);
+  let j = await res.json();
+  assert.equal(j.status, 'submitted_externally');
+  assert.equal(j.money_state, 'submitted');
+  assert.equal(j.receipt, null);
+
+  // Cancel after external submit is refused.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/cancel',
+    { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(res.status, 409);
+
+  // Mismatched proof does not deliver.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-confirm',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'BANK-REF-MANUAL-1',
+        amount_minor: 2499, currency: 'USD',
+        destination_kind: 'debit_card', destination_last4: '6403' }) });
+  assert.equal(res.status, 422);
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-confirm',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'BANK-REF-MANUAL-1',
+        amount_minor: 2500, currency: 'USD',
+        destination_kind: 'debit_card', destination_last4: '0000' }) });
+  assert.equal(res.status, 422);
+
+  // Exact bound proof delivers, reconciles, stamps receipt last.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-confirm',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'BANK-REF-MANUAL-1',
+        amount_minor: 2500, currency: 'USD',
+        destination_kind: 'debit_card', destination_last4: '6403' }) });
+  assert.equal(res.status, 200);
+  j = await res.json();
+  assert.equal(j.status, 'delivered');
+  assert.equal(j.external_reference, 'BANK-REF-MANUAL-1');
+  assert.ok(j.reconciled_at);
+  assert.ok(j.receipt);
+  assert.ok(!JSON.stringify(j).includes('4111110000056403'));
+
+  // Returned after delivery is recorded, never blindly resent.
+  res = await fetch(base + '/v1/settlements/' + created.id + '/external-fail',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'BANK-REF-MANUAL-1',
+        status: 'returned', reason: 'account_closed' }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'returned');
+});
+
+test('manual external submit: cancel before submit, fail releases queue item', async () => {
+  const m = require('../server.js');
+  async function prepared(key, amount) {
+    const created = await (await fetch(base + '/v1/settlements', { method: 'POST',
+      headers: { ...auth, 'Idempotency-Key': key },
+      body: JSON.stringify({ amount_minor: amount, currency: 'USD', recipient }) })).json();
+    const rec = m._records().find((r) => r.id === created.id);
+    rec.status = 'prepared_for_external_submit';
+    rec.delivery_status = 'prepared_for_external_submit';
+    rec.provider = 'manual_external_submit';
+    rec.superwoman_transfer_id = null;
+    rec.stage_api_created = false; rec.stage_api_delivered = false;
+    rec.last_error = null;
+    return created;
+  }
+  const a = await prepared('key-manual-cancel', 100);
+  let res = await fetch(base + '/v1/settlements/' + a.id + '/cancel',
+    { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'cancelled');
+
+  const b = await prepared('key-manual-fail', 200);
+  res = await fetch(base + '/v1/settlements/' + b.id + '/external-submit',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'VENMO-REF-MANUAL-2', channel: 'venmo' }) });
+  assert.equal(res.status, 202);
+  res = await fetch(base + '/v1/settlements/' + b.id + '/external-fail',
+    { method: 'POST', headers: auth,
+      body: JSON.stringify({ external_reference: 'VENMO-REF-MANUAL-2',
+        status: 'failed', reason: 'venmo_rejected' }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'failed');
+  const queue = await (await fetch(base + '/v1/external-payouts/queue',
+    { headers: auth })).json();
+  assert.ok(!queue.queue.some((q) => q.id === a.id || q.id === b.id));
+});
+
+test('manual readiness fields: mode, no provider in code, 31 architectures', async () => {
+  const res = await fetch(base + '/v1/readiness', { headers: auth });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.outgoing_mode, 'manual_external_submit');
+  assert.equal(j.external_provider_in_code, false);
+  assert.equal(j.architectures_total, 31);
+});

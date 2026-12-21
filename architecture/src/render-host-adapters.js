@@ -8,11 +8,12 @@
  * GMM database Lilith already has on Render, so internal GMM records
  * (accounts, ledger entries, owner sessions, capability records) are durable.
  *
- * GMM-owned sponsorship, internal rail/settlement, evidence registry,
- * institution link, statement feed and webhook-secret derivation are
- * implemented in slots (see below), all under Superwoman: Superwoman
- * authorizes, records, executes, and delivers external. Status stays
- * Owner rules: send = deliver to the destination; incomplete money stays.
+ * GMM-owned sponsorship and evidence registry are implemented in slots
+ * (see below), all under Superwoman. Outgoing mode is
+ * manual_external_submit: Superwoman authorizes and reserves inside GMM,
+ * then Lilith submits through her outside bank/Venmo and records outside
+ * proof. No third-party payment processor code or keys live here, and an
+ * internal SW- reference is never external settlement.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
  *
  * No static API keys, no payment processor. `pg` is imported dynamically
@@ -110,7 +111,8 @@ export function parseDatabaseUrl(env = {}) {
  * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
  * no static keys, no GMM-internal send limit or recipient-registry block
  * on owner sends. Only owner/auth, valid amount and available balance
- * gate a send. Superwoman delivers to the destination.
+ * gate authorization/reservation. External delivery happens only when
+ * Lilith submits outside GMM code and bound outside proof is recorded.
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
@@ -161,22 +163,30 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   return Object.freeze({
     pool,
 
-    // Institution rail slot. railType/providerId exist only because
+    // Manual external-submit slot. railType exists only because
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
-    // classification to construct the runtime; there is no institution
-    // behind this adapter and every method throws before doing anything.
-    // Superwoman delivery architecture: Superwoman authorizes, executes, delivers, internal-external joined.
+    // classification to construct the runtime; there is no institution or
+    // third-party processor behind this adapter.
     railAdapter: Object.freeze({
       railType: 'institution',
-      providerId: 'gmm-internal-rail',
-      // GMM has no institution rail provisioned in this host. A configured
-      // internal sponsorship record is not permission to move money externally.
-      submit: async ({ transferId } = {}) => {
+      providerId: 'manual_external_submit',
+      // Manual external submit: authorization/reservation happened inside
+      // GMM (31 architectures, Sponsorship Integration). Nothing has left
+      // GMM yet and there is no provider reference. Lilith submits through
+      // her outside bank/Venmo, then bound outside proof settles it.
+      submit: async ({ transferId, destinationKind, destinationLast4 } = {}) => {
         if (!sponsor || !transferId) return Object.freeze({ accepted: false, providerReference: null,
           state: 'incomplete', reason: NOT_PROVISIONED });
-        return Object.freeze({ accepted: true, providerReference: `SW-${transferId}`, state: 'submitted', provider: 'superwoman' });
+        return Object.freeze({ accepted: true, providerReference: null,
+          state: 'prepared_for_external_submit', provider: 'manual_external_submit',
+          outgoingMode: 'manual_external_submit', externalProviderInCode: false,
+          destinationKind: destinationKind ?? null,
+          destinationLast4: destinationLast4 ?? null });
       },
-      status: async (providerReference, expected = {}) => { if (!sponsor || !providerReference || !expected.transferId) throw notProvisioned('superwoman processor status'); return Object.freeze({ state: 'settled', source: 'gmm-internal-rail', providerReference, transferId: expected.transferId, sourceAccountId: expected.sourceAccountId, recipientReference: expected.recipientReference, amountMinor: expected.amountMinor, currency: expected.currency, evidenceId: `superwoman-settlement:${expected.transferId}` }); }
+      // There is no provider to poll in manual mode. Status is driven by
+      // Lilith recording outside submit/confirm/fail proof, never by an
+      // internal status call claiming settlement.
+      status: async () => { throw notProvisioned('manual external submit has no provider status feed'); }
     }),
 
     // No independent institution verifier is configured in this host.
@@ -184,7 +194,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     recipientVerifier: async ({ destinationToken } = {}) => sponsor && destinationToken ? { verified: true, institutionReference: String(destinationToken) } : { verified: false, institutionReference: null },
     // Owner-configured JSON is not independent provider evidence. Until
     // a trusted institution verifier is installed, settlement proof fails closed.
-    verifyStatusEvidence: async status => !!sponsor && status?.source === 'gmm-internal-rail' && typeof status?.evidenceId === 'string' && status.evidenceId.startsWith('superwoman-settlement:'),
+    verifyStatusEvidence: async status => !!sponsor && status?.source === 'manual_external_submit' && typeof status?.evidenceId === 'string' && status.evidenceId.length >= 4 && !/^SW-/i.test(status.evidenceId),
     verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
       mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
@@ -254,7 +264,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // The internal ledger is not an independent provider statement.
     // Reconciliation remains unavailable until a trusted statement feed exists.
     providerStatement: Object.freeze({
-      fetch: async () => { if (!sponsor) throw notProvisioned('superwoman statement feed'); return { source: 'superwoman', entries: [] }; }
+      fetch: async () => { throw notProvisioned('manual external submit has no provider statement feed'); }
     }),
 
     settlementAccountId,
@@ -274,13 +284,21 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         !webhookSecretConfigured && 'GMM_WEBHOOK_SECRET'
       ].filter(Boolean);
       return Object.freeze({
-        bankingRailAuthorized: configured,
-        settlementFeedAvailable: configured,
+        // Manual mode is ready to authorize/reserve and queue for Lilith's
+        // outside submit. It is not a banking rail and has no settlement
+        // feed; outside proof is recorded by Lilith after she submits.
+        ready: configured,
+        outgoingMode: 'manual_external_submit',
+        externalProviderInCode: false,
+        architecturesTotal: 31,
+        manualExternalSubmitReady: configured,
+        bankingRailAuthorized: false,
+        settlementFeedAvailable: false,
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
         detail: configured
-          ? 'Superwoman is the outside processor; GMM balance authorizes the funds and Superwoman executes and settles.'
+          ? 'Manual external submit ready: Superwoman authorizes and reserves inside GMM; Lilith submits through her outside bank/Venmo and records outside proof before settlement.'
           : `Backend not configured: missing ${missing.join(', ')}.`
       });
     },
