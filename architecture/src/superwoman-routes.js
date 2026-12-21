@@ -1,4 +1,5 @@
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, STEEL_ARCHITECTURES, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
+import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js';
 
 /**
@@ -101,6 +102,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         manual_external_submit_ready: readiness?.manualExternalSubmitReady === true,
         inbound_ready: readiness?.inboundReady === true,
         inbound_missing: Array.isArray(readiness?.inboundMissing) ? readiness.inboundMissing : ['bound_inbound_evidence_verifier','funded_inbound_clearing_account'],
+        account_capabilities: gmmAccountCapabilities(),
         detail: String(readiness?.detail ?? 'Backend readiness checks are incomplete.')
       });
     }
@@ -272,6 +274,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           gmm_implementation_architecture:describe(GMM_IMPLEMENTATION_ARCHITECTURE),
           supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.map(item=>({ id:item.id, name:item.name, module:item.module, counted_as_architecture:false })),
           placement:architecturePlacement(),
+          account_capabilities:gmmAccountCapabilities(),
           counts:{ owner_architectures:GMM_ARCHITECTURES.length, video_architectures:VIDEO_ARCHITECTURES.length, steel_architectures:STEEL_ARCHITECTURES.length, gmm_implementation_architecture:1, supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.length, total_architectures:ALL_GMM_ARCHITECTURES.length }
         });
       }

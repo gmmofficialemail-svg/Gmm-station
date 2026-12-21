@@ -1,4 +1,5 @@
 import { Ledger } from './ledger.js';
+import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { TransferService } from './transfers.js';
 import { PostgresLedgerStore } from './postgres-ledger-store.js';
 import { PostgresControlPlaneRepository } from './postgres-control-plane-repository.js';
@@ -161,6 +162,7 @@ export function createPostgresSuperwomanRuntime({
         ...(verifyInboundEvidence ? [] : ['bound_inbound_evidence_verifier']),
         ...(inboundClearingAccountId ? [] : ['funded_inbound_clearing_account'])
       ],
+      accountCapabilities: gmmAccountCapabilities(),
       detail: checks?.detail ?? 'Production authorization, sponsor approval, settlement and identity checks must all pass.'
     };
   };
