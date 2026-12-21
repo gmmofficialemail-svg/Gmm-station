@@ -17,7 +17,7 @@ export async function startGmmBackend({ adapters, env = process.env, logger = (e
   const missing = required.filter(key => adapters[key] === undefined || adapters[key] === null);
   if (missing.length) throw new Error(`GMM_HOST_ADAPTERS_MISSING:${missing.join(',')}`);
 
-  const runtime = createPostgresSuperwomanRuntime({ ...adapters, ownerId:env.GMM_OWNER_ID, ownerPasswordHash:env.GMM_OWNER_PASSWORD_HASH, inboundClearingAccountId:env.GMM_INBOUND_CLEARING_ACCOUNT_ID ?? adapters.inboundClearingAccountId, verifyInboundEvidence:adapters.verifyInboundEvidence, logger });
+  const runtime = createPostgresSuperwomanRuntime({ ...adapters, ownerId:env.GMM_OWNER_ID, ownerPasswordHash:env.GMM_OWNER_PASSWORD_HASH, inboundClearingAccountId:typeof adapters.verifyInboundEvidence === 'function' ? (env.GMM_INBOUND_CLEARING_ACCOUNT_ID?.trim() || adapters.inboundClearingAccountId) : undefined, verifyInboundEvidence:adapters.verifyInboundEvidence, logger });
   const port = Number(env.PORT || 10000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     await runtime.close();
