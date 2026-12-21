@@ -9,6 +9,7 @@ const EXPECTED_KEYS = [
   'receive_money',
   'send_money_and_payouts',
   'money_balances_currencies_linked_instruments',
+  'cards_and_google_pay',
   'limits',
   'activity_statement_search',
   'receipt_transaction_detail',
@@ -86,6 +87,50 @@ test('observed structure is modeled honestly: payouts unavailable, verification 
   assert.equal(byKey.developer_api_capability_names.structure.credentials_recorded, false);
 });
 
+test('cards and Google Pay capability is explicit, mapped to existing architectures in every place, gates honest', () => {
+  const summary = gmmAccountCapabilities();
+  const cards = summary.capabilities.find(x => x.key === 'cards_and_google_pay');
+  assert.ok(cards);
+  assert.equal(cards.under, 'Superwoman');
+  assert.equal(cards.counted_as_architecture, false);
+  assert.equal(cards.third_party_in_code, false);
+  assert.deepEqual(cards.architecture_ids,
+    ['02', '03', '04', '05', '06', '07', '09', '12', '16', '17', '20', '23', '30', '31']);
+  assert.deepEqual(cards.places, ['phone app', 'gmm-station', 'Superwoman API', 'ledger DB']);
+  assert.ok(GMM_ACCOUNT_CAPABILITY_TAXONOMY.finance.includes('cards_and_google_pay'));
+  assert.equal(cards.structure.phone_surface, 'wallet_cards_and_google_pay');
+  assert.equal(cards.structure.virtual_debit.present_in_phone_code, true);
+  assert.equal(cards.structure.virtual_debit.linked_account, 'checking');
+  assert.equal(cards.structure.virtual_debit.provisioned, false);
+  assert.equal(cards.structure.sponsor_credit.status, 'NOT_ACTIVE');
+  assert.equal(cards.structure.sponsor_credit.provisioned, false);
+  assert.deepEqual(cards.structure.components,
+    ['RealCardIssuer', 'CardUsability', 'WalletCompatibility', 'Certification']);
+  assert.equal(cards.structure.google_pay.provisioning_rule, 'issuer_verified_and_tokenization_only');
+  assert.equal(cards.structure.google_pay.tokenization_evidence_required, true);
+  assert.equal(cards.structure.google_pay.provisioned, false);
+  assert.equal(cards.structure.tap_to_pay.certification_required, true);
+  assert.equal(cards.structure.tap_to_pay.certified, false);
+  assert.equal(cards.structure.tap_to_pay.enabled, false);
+  assert.equal(cards.structure.credentials.pan_recorded, false);
+  assert.equal(cards.structure.credentials.cvv_generated, false);
+  assert.equal(cards.structure.credentials.cvv_stored, false);
+  assert.equal(cards.structure.card_numbers_recorded, false);
+  assert.equal(cards.external_recognition,
+    'pending_issuer_program_google_tokenization_tap_to_pay_certification');
+  assert.match(cards.evidence_required, /issuer program approval/);
+  assert.match(cards.evidence_required, /Google Pay tokenization/);
+  assert.match(cards.evidence_required, /tap-to-pay certification/);
+  assert.match(cards.evidence_required, /no PAN or CVV is generated, recorded, or stored/);
+  assert.equal(summary.cards_and_google_pay.provisioned, false);
+  assert.equal(summary.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
+  assert.equal(summary.cards_and_google_pay.tap_to_pay_certified, false);
+  assert.equal(summary.cards_and_google_pay.tap_to_pay_enabled, false);
+  assert.equal(summary.payouts_enabled, false);
+  assert.equal(summary.banking_rail_authorized, false);
+  assert.equal(summary.architectures_total, 31);
+});
+
 test('account capabilities use GMM-owned account architecture, not the outside account or its money, no third party in code', () => {
   const summary = gmmAccountCapabilities();
   assert.equal(summary.owner, 'Growth Mastery Minds (GMM)');
@@ -137,6 +182,8 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   assert.equal(readiness.body.account_capabilities.capabilities.length, EXPECTED_KEYS.length);
   assert.equal(readiness.body.account_capabilities.bound_outside_proof_required, true);
   assert.equal(readiness.body.account_capabilities.payouts_enabled, false);
+  assert.equal(readiness.body.account_capabilities.cards_and_google_pay.provisioned, false);
+  assert.equal(readiness.body.account_capabilities.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
   assert.equal(readiness.body.account_capabilities.ipn_enabled, null);
 
   const architectures = await handler({ method: 'GET', path: SUPERWOMAN_ROUTE_PATHS.architectures, headers: { authorization: 'Bearer test' } });
