@@ -29,7 +29,7 @@ export { AccountDirectory } from './accounts.js';
 export { TransferAuthorizationPolicy } from './authorization.js';
 export { ReconciliationService } from './reconciliation.js';
 export { GMM_ARCHITECTURES, assertArchitectureCoverage, VIDEO_ARCHITECTURES, assertVideoArchitectureCoverage, GMM_SUPPLEMENTAL_ARCHITECTURES, assertSupplementalArchitectureCoverage, STEEL_ARCHITECTURES, assertSteelArchitectureCoverage, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, assertAllArchitectureCoverage, architecturePlacement } from './architecture-manifest.js';
-export { GMM_ACCOUNT_CAPABILITY_SOURCE, GMM_ACCOUNT_CAPABILITIES, assertGmmAccountCapabilityCoverage, gmmAccountCapabilities } from './gmm-account-capabilities.js';
+export { GMM_ACCOUNT_CAPABILITY_SOURCE, GMM_ACCOUNT_CAPABILITY_TAXONOMY, GMM_ACCOUNT_CAPABILITIES, assertGmmAccountCapabilityCoverage, gmmAccountCapabilities } from './gmm-account-capabilities.js';
 export { createSuperwomanHttpServer } from './node-http-adapter.js';
 export { PostgresControlPlaneRepository } from './postgres-control-plane-repository.js';
 export { PostgresLedgerStore } from './postgres-ledger-store.js';

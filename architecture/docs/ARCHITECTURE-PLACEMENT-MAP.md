@@ -103,29 +103,45 @@ Places: **P** phone app · **S** gmm-station · **A** Superwoman API ·
 - Ledger DB backup/upgrade before free expiry Dec 30, 2026.
 - Secret/identity rotation and access review (owner enters values).
 
-## GMM account capabilities (owner-corrected design, 2026-12-21)
+## GMM account capabilities (owner-corrected design, refined 2026-12-21)
 
 Use the architecture/capabilities of a business account that truly belongs
 to GMM (Growth Mastery Minds, sole proprietorship) for the funded GMM
 account. The codes fit because the account belongs to GMM. This does NOT
 use that outside account itself or its money, and adds no third-party SDK,
-keys, API calls, or provider code (architecture 02 preserved). Capabilities
-are carried by existing counted architectures; count stays 31, none added,
-all under Superwoman. Implemented in
-`architecture/src/gmm-account-capabilities.js`, surfaced as
+keys, API calls, or provider code (architecture 02 preserved). Refined
+from a read-only inspection of that account's architecture — capability
+structure only; no account IDs, full numbers, customer identity, or
+secrets recorded; linked instruments modeled by type/status only.
+Capabilities are carried by existing counted architectures; count stays
+31, none added, all under Superwoman. Implemented in
+`architecture/src/gmm-account-capabilities.js` (taxonomy:
+activity/sales/finance/operations/pay-and-get-paid/growth), surfaced as
 `account_capabilities` in readiness and `GET /v1/superwoman/architectures`,
 and as `accountCapabilities` in master-control `inspect()` /
-`inspectAccountCapabilities()`.
+`inspectAccountCapabilities()`. Each entry carries `code_status`,
+`observed_status`, `external_recognition`, `evidence_required`, and
+observed `structure`.
 
-| Account capability | Carried by architectures | Places | Code status | External recognition |
+| Account capability | Carried by | Places | Observed status | External recognition |
 |---|---|---|---|---|
-| Institution / business profile identity | 04 Sponsorship, 05 Ownership, 16 Superwoman API/auth, 31 GMM | P+S+A+L | configured_in_code | pending external authority evidence (charter/sponsor bank) |
-| Account numbering and routing | 01 Increase capability, 06 Internal accounts/numbering, 15 Station-ledger mapping | P+S+A+L | configured_in_code_internal_only | pending ABA routing assignment |
-| Send / receive rails | 02 No payment processor, 08 Intents/idempotency, 09 Authorization/reservations, 10 Outbound execution, 13 Delivery endpoint, 29 Delivery assurance | P+S+A+L | configured_in_code_manual_external_submit | pending funded external door / network access; bound outside proof required, no self-certified settlement |
-| Statement, proof and reconciliation | 07 Ledger, 11 Settlement/lifecycle, 12 Reconciliation, 14 Evidence pipeline, 21 Synchronization, 23 Continuity | S+A+L | configured_in_code_bound_proof | pending external statement feed |
-| Limits, verification and receipt | 03 No static keys, 04 Sponsorship, 09 Authorization, 20 Security, 22 Testing/verification, 29 Delivery assurance | P+S+A+L | configured_in_code | internal control; outside verification via bound proof |
-| Lifecycle, status and recovery | 11 Lifecycle, 18 Recovery, 23 Continuity, 24 Version/rollback, 30 Integrate/wire/activate, 31 GMM | P+S+A+L | configured_in_code | pending external activation evidence |
+| Institution / business profile identity | 04, 05, 16, 31 | P+S+A+L | profile present; verification label NOT visible; linked banks confirmed; public name/website/volume not provided | pending charter/sponsor-bank evidence |
+| Account numbering and routing | 01, 06, 15 | P+S+A+L | internal only | pending ABA routing assignment |
+| Receive money (links, checkout, request, QR, virtual terminal, invoicing) | 02, 08, 11, 13, 17, 29 | P+S+A+L | entry points present; GMM inbound evidence-gated | pending funded door/network |
+| Send money and payouts | 02, 08, 09, 10, 13, 29 | P+S+A+L | send present; **payouts unavailable, pending approval**, distinct from own-balance withdrawal; manual external submit | pending funded door/network; bound proof required, no self-certified settlement |
+| Money, currencies, linked instruments | 05, 06, 07, 12, 15 | P+S+A+L | USD primary, add/convert currency, no automatic transfers; checking/savings confirmed, debit preferred online; instant-withdraw route present | pending funded door/network |
+| Limits | 04, 09, 20, 22 | P+S+A+L | sending/receiving/balance daily no limit observed; withdrawal tiers per channel, unmapped to instruments | internal control |
+| Activity, statement, search | 07, 11, 12, 14, 21, 23 | S+A+L | search/sync/download/filters, status tabs, beginning/ending balance, gross/fee/net, 17-char reference shapes | pending external statement feed |
+| Receipt / transaction detail | 07, 11, 14, 23, 29 | P+S+A+L | completed detail shape, protection/tracking fields; receipt stamped last in GMM | pending external statement feed |
+| Reports, reconciliation, tax | 07, 12, 14, 21, 24 | S+A+L | report/statement shapes present; GMM reconciliation fail-closed without feed | pending external statement feed |
+| Fees and pricing | 07, 09, 12 | S+A+L | percentage-plus-fixed shape (example $1.79 on $60); instant withdrawal % with min/max; standard bank withdrawal free shape; no provider hardcoded | internal control; owner-approved schedule required |
+| Notifications, IPN, webhooks | 11, 14, 16, 20 | S+A+L | email/mobile toggles present; IPN present, **enabled unknown**, history/resend/pause | pending external activation evidence |
+| Users, roles, approvals, security | 03, 05, 16, 20, 26 | P+S+A+L | 0 users, add user/manage approvals; security controls by name/status only | internal control |
+| Developer / API capability names | 13, 16, 19, 22, 27, 30 | S+A+L | live/sandbox, apps/credentials, testing, event logs, webhook simulator/events, API access, secure FTP — names only, credentials not opened | pending external activation evidence |
+| Lifecycle, status, recovery | 11, 18, 23, 24, 30, 31 | P+S+A+L | operations/growth/finance taxonomy present, not wired as gates; recovery never dispatches | pending external activation evidence |
 
-`banking_rail_authorized` stays false. Code configures account capabilities
-into GMM architectures; it cannot fabricate external bank/network
-recognition, charter, ABA routing assignment, or sponsor-bank agreement.
+`banking_rail_authorized` stays false, `payouts_enabled` false,
+`verification_label_visible` false, `ipn_enabled` null (unknown). Code
+configures account capabilities into GMM architectures; it cannot
+fabricate external bank/network recognition, charter, ABA routing
+assignment, or sponsor-bank agreement.

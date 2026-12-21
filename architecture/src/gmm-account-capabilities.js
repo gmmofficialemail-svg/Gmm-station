@@ -10,26 +10,43 @@ import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
  * money, and no third-party SDK, key, API call, or provider code is added
  * (no-payment-processor architecture 02 is preserved).
  *
- * Each capability below is carried by existing counted architectures —
- * the count stays 31, none is added — spread dimensionally across the
- * places that need it, all under Superwoman (master control, the API
- * inside GMM).
+ * Refined 2026-12-21 from a read-only inspection of that GMM-owned
+ * account's architecture: capability structure only. No account IDs, full
+ * numbers, customer identity, credentials, or secrets are recorded here;
+ * linked instruments are modeled by type/status, never by number.
  *
- * Honest boundary: `code_status` says what is configured in GMM code.
- * `external_recognition` says what outside networks have granted. Code
- * cannot fabricate external bank/network recognition, a charter, an ABA
- * routing assignment, or a sponsor-bank agreement, so
- * `banking_rail_authorized` stays false and outside delivery still
- * requires bound outside proof. No self-certified settlement.
+ * Each capability is carried by existing counted architectures — the count
+ * stays 31, none is added — spread across the places that need it, all
+ * under Superwoman (master control, the API inside GMM).
+ *
+ * Honest boundary: `code_status` says what is configured/modeled in GMM
+ * code, `observed_status` says what the inspection actually showed
+ * (including unavailable/unknown), and `external_recognition` says what
+ * outside networks have granted. Code cannot fabricate external
+ * bank/network recognition, a charter, an ABA routing assignment, or a
+ * sponsor-bank agreement, so `banking_rail_authorized` stays false and
+ * outside delivery still requires bound outside proof. No self-certified
+ * settlement.
  */
 export const GMM_ACCOUNT_CAPABILITY_SOURCE = Object.freeze({
   owner: 'Growth Mastery Minds (GMM)',
   legal_form: 'sole proprietorship',
   source: 'gmm_owned_business_account_architecture',
+  observed_structure_on: '2026-12-21',
   uses_outside_account_itself: false,
   uses_outside_account_money: false,
   third_party_in_code: false,
   controller: 'Superwoman'
+});
+
+/** Observed capability taxonomy (group -> capability names), structure only. */
+export const GMM_ACCOUNT_CAPABILITY_TAXONOMY = Object.freeze({
+  activity: Object.freeze(['activity', 'reports', 'tax']),
+  sales: Object.freeze(['invoices', 'checkout', 'pay_later', 'point_of_sale', 'subscriptions', 'donations', 'payment_links', 'shipping']),
+  finance: Object.freeze(['money', 'banks_and_cards', 'crypto', 'business_debit', 'working_capital', 'loan']),
+  operations: Object.freeze(['disputes', 'customers', 'cross_border']),
+  pay_and_get_paid: Object.freeze(['invoice', 'request_money', 'qr_code', 'virtual_terminal', 'payment_links', 'send_money', 'payouts']),
+  growth: Object.freeze(['offers', 'ads', 'rewards'])
 });
 
 const PLACES = Object.freeze({
@@ -38,72 +55,292 @@ const PLACES = Object.freeze({
   api: 'Superwoman API',
   ledger: 'ledger DB'
 });
+const ALL_PLACES = Object.freeze([PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger]);
+const BACKEND_PLACES = Object.freeze([PLACES.station, PLACES.api, PLACES.ledger]);
 
-export const GMM_ACCOUNT_CAPABILITIES = Object.freeze([
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const item of Object.values(value)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
   {
     key: 'institution_business_profile_identity',
     name: 'Institution / business profile identity',
-    capability: 'GMM business profile, legal form, owner/entity/account ownership and mandate identity for the funded GMM account',
+    capability: 'GMM business profile, legal form, industry, statement name, owner/entity/account ownership and mandate identity for the funded GMM account',
     architecture_ids: ['04', '05', '16', '31'],
-    places: [PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger],
+    places: ALL_PLACES,
     code_status: 'configured_in_code',
+    observed_status: 'profile_present_verification_label_not_visible',
     external_recognition: 'pending_external_authority_evidence',
-    evidence_required: 'charter or sponsor-bank agreement for external institution recognition; GMM-owned business profile shown by owner is not, by itself, bank recognition'
+    evidence_required: 'charter or sponsor-bank agreement for external institution recognition; a GMM-owned business profile is not, by itself, bank recognition',
+    structure: {
+      legal_form: 'sole proprietorship',
+      fields_present: ['industry', 'statement_name', 'contact', 'owner'],
+      contact_owner_fields: 'present_masked',
+      fields_not_provided: ['public_name', 'website', 'volume'],
+      logo: 'not_added',
+      explicit_verified_label_visible: false,
+      identity_submission_outcome_visible: false,
+      linked_banks_status: 'confirmed'
+    }
   },
   {
     key: 'account_numbering_routing',
     name: 'Account numbering and routing capability',
     capability: 'GMM internal account numbers and internal routing codes resolving to ledger accounts under Superwoman',
     architecture_ids: ['01', '06', '15'],
-    places: [PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger],
+    places: ALL_PLACES,
     code_status: 'configured_in_code_internal_only',
+    observed_status: 'internal_only_no_external_routing_evidence',
     external_recognition: 'pending_aba_routing_assignment',
-    evidence_required: 'assigned external ABA routing number via charter or sponsor bank; internal routing codes are labeled internal and are not ABA'
+    evidence_required: 'assigned external ABA routing number via charter or sponsor bank; internal routing codes are labeled internal and are not ABA',
+    structure: {
+      internal_account_numbering: true,
+      internal_routing_code: true,
+      external_aba_routing_assigned: false
+    }
   },
   {
-    key: 'send_receive_rails',
-    name: 'Send / receive rails capability',
-    capability: 'Idempotent payment intents, authorization and reservation before dispatch, GMM-controlled outbound execution, manual external submit, evidence-gated inbound',
-    architecture_ids: ['02', '08', '09', '10', '13', '29'],
-    places: [PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger],
-    code_status: 'configured_in_code_manual_external_submit',
+    key: 'receive_money',
+    name: 'Receive money capability',
+    capability: 'Payment links, checkout, request money, QR, virtual terminal and invoicing intake shapes, evidence-gated before any GMM credit',
+    architecture_ids: ['02', '08', '11', '13', '17', '29'],
+    places: ALL_PLACES,
+    code_status: 'modeled_in_code_evidence_gated_inbound',
+    observed_status: 'receive_entry_points_present',
     external_recognition: 'pending_funded_external_door_or_network_access',
-    evidence_required: 'funded external door in GMM name or network access for automatic outside movement; until then outside delivery requires owner manual submit plus bound outside proof, never self-certified settlement'
+    evidence_required: 'bound inbound evidence verifier plus funded clearing account before inbound crediting is wired; owner attestation alone never credits',
+    structure: {
+      entry_points: ['payment_links', 'checkout', 'request_money', 'qr_code', 'virtual_terminal', 'invoicing'],
+      checkout_accepts: ['wallet_balance', 'pay_later', 'linked_wallet_app', 'card'],
+      sales_shapes: ['subscriptions', 'donations', 'point_of_sale', 'shipping'],
+      inbound_credit_rule: 'evidence_gated_never_owner_attested'
+    }
   },
   {
-    key: 'statement_proof_reconciliation',
-    name: 'Statement, proof and reconciliation capability',
-    capability: 'Immutable double-entry ledger, bound outside proof intake, lifecycle state machine, reconciliation and balance verification against outside evidence',
-    architecture_ids: ['07', '11', '12', '14', '21', '23'],
-    places: [PLACES.station, PLACES.api, PLACES.ledger],
-    code_status: 'configured_in_code_bound_proof',
-    external_recognition: 'pending_external_statement_feed',
-    evidence_required: 'external statement/settlement feed from a GMM-named account or sponsor bank; manual bound proof is the statement evidence until then'
+    key: 'send_money_and_payouts',
+    name: 'Send money and payouts capability',
+    capability: 'Idempotent payment intents, authorization and reservation before dispatch, GMM-controlled outbound execution, manual external submit with bound outside proof',
+    architecture_ids: ['02', '08', '09', '10', '13', '29'],
+    places: ALL_PLACES,
+    code_status: 'configured_in_code_manual_external_submit',
+    observed_status: 'send_money_present_payouts_unavailable_pending_approval',
+    external_recognition: 'pending_funded_external_door_or_network_access',
+    evidence_required: 'funded external door in GMM name or network access for automatic outside movement; until then outside delivery requires owner manual submit plus bound outside proof, never self-certified settlement',
+    structure: {
+      send_money_entry_point: 'present',
+      payouts: {
+        enabled: false,
+        status: 'unavailable_pending_approval',
+        distinct_from_own_balance_withdrawal: true
+      },
+      outgoing_mode: 'manual_external_submit',
+      bound_outside_proof_required: true,
+      self_certified_settlement: false
+    }
   },
   {
-    key: 'limits_verification_receipt',
-    name: 'Limits, verification and receipt capability',
-    capability: 'Sponsorship approval, mandate/limit/consent checks, recipient and destination verification (masked kind/last4 only), security defense, receipt stamped last after reconciliation',
-    architecture_ids: ['03', '04', '09', '20', '22', '29'],
-    places: [PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger],
+    key: 'money_balances_currencies_linked_instruments',
+    name: 'Money, balances, currencies and linked instruments capability',
+    capability: 'Primary-currency balance, added currencies and conversion shapes, linked bank/card instrument registry by type and status, withdrawal destination routing',
+    architecture_ids: ['05', '06', '07', '12', '15'],
+    places: ALL_PLACES,
+    code_status: 'modeled_in_code_masked_instruments_only',
+    observed_status: 'usd_primary_linked_instruments_confirmed',
+    external_recognition: 'pending_funded_external_door_or_network_access',
+    evidence_required: 'funded GMM-named external account evidence before any outside balance is treated as GMM settlement funds',
+    structure: {
+      primary_currency: 'USD',
+      add_currency: true,
+      convert_currency: true,
+      automatic_transfers_enabled: false,
+      add_bank_or_card: true,
+      linked_instruments: [
+        { type: 'checking', status: 'confirmed' },
+        { type: 'savings', status: 'confirmed' },
+        { type: 'debit_card', status: 'preferred_online' }
+      ],
+      instant_withdraw_to_debit_route: 'present',
+      instrument_numbers_recorded: false
+    }
+  },
+  {
+    key: 'limits',
+    name: 'Limits capability',
+    capability: 'Sponsorship approval, mandate/limit/consent checks, per-channel withdrawal limit tiers enforced before dispatch',
+    architecture_ids: ['04', '09', '20', '22'],
+    places: ALL_PLACES,
     code_status: 'configured_in_code',
+    observed_status: 'daily_limits_unlimited_withdrawal_tiers_present_unmapped',
     external_recognition: 'not_applicable_internal_control',
-    evidence_required: 'none for internal control; outside destination verification still depends on bound outside proof'
+    evidence_required: 'channel-to-tier mapping evidence before any observed withdrawal tier is enforced as an external limit; tiers are not mapped to instruments here',
+    structure: {
+      sending_daily_limit: 'no_limit_observed',
+      receiving_daily_limit: 'no_limit_observed',
+      balance_daily_limit: 'no_limit_observed',
+      withdrawal_limit_tiers: 'present_per_channel_unmapped'
+    }
+  },
+  {
+    key: 'activity_statement_search',
+    name: 'Activity, statement and search capability',
+    capability: 'Immutable double-entry activity, search/filter/download, beginning/ending balance and received/paid totals, gross/fee/net presentation kept separate',
+    architecture_ids: ['07', '11', '12', '14', '21', '23'],
+    places: BACKEND_PLACES,
+    code_status: 'configured_in_code_bound_proof',
+    observed_status: 'activity_search_and_statement_shapes_present',
+    external_recognition: 'pending_external_statement_feed',
+    evidence_required: 'external statement/settlement feed from a GMM-named account or sponsor bank; manual bound proof is the statement evidence until then',
+    structure: {
+      tools: ['search', 'accounting_sync', 'download', 'filters', 'date_range', 'type_filter'],
+      status_tabs: ['in_progress', 'paid', 'unpaid', 'archived'],
+      currencies_filter: true,
+      summary_fields: ['beginning_balance', 'ending_balance', 'total_received', 'total_paid'],
+      row_fields: ['date', 'time', 'type', 'counterparty', 'transaction_reference', 'signed_amount'],
+      amount_presentation: ['gross', 'fee', 'net'],
+      reference_shapes: {
+        transaction_reference: '17_character_alphanumeric',
+        invoice_reference: 'U_prefix_plus_17_character_alphanumeric'
+      },
+      advanced_search: 'keyed_search_present'
+    }
+  },
+  {
+    key: 'receipt_transaction_detail',
+    name: 'Receipt and transaction detail capability',
+    capability: 'Payment detail and receipt stamped last after reconciliation: type, reference, gross/fee/net, status, protection and tracking shapes',
+    architecture_ids: ['07', '11', '14', '23', '29'],
+    places: ALL_PLACES,
+    code_status: 'configured_in_code_receipt_last',
+    observed_status: 'completed_payment_detail_shape_present',
+    external_recognition: 'pending_external_statement_feed',
+    evidence_required: 'bound outside proof matching amount, currency, destination kind and masked suffix and external reference before a receipt may say delivered',
+    structure: {
+      detail_fields: ['payment_received', 'date', 'time', 'timezone', 'type_goods_and_services', 'transaction_reference', 'gross', 'fee', 'net', 'status_completed'],
+      shipping_confirmed_field: true,
+      seller_protection_eligible_field: true,
+      tracking_entry: true,
+      paid_by_field: true,
+      sender_verified_field: true,
+      actions: ['refund', 'more', 'print', 'buy_shipping_label'],
+      receipt_rule: 'stamped_last_after_reconciliation'
+    }
+  },
+  {
+    key: 'reports_reconciliation_tax',
+    name: 'Reports, reconciliation and tax capability',
+    capability: 'Activity/tax/statement/dispute/checkout/subscription/payout/balance reports, reconciliation and balance verification against outside evidence',
+    architecture_ids: ['07', '12', '14', '21', '24'],
+    places: BACKEND_PLACES,
+    code_status: 'modeled_in_code_fail_closed_without_feed',
+    observed_status: 'report_and_statement_shapes_present',
+    external_recognition: 'pending_external_statement_feed',
+    evidence_required: 'external statement/settlement feed; reconciliation stays fail-closed (STATEMENT_FEED_NOT_CONFIGURED) until then',
+    structure: {
+      report_types: ['activity', 'tax', 'statements', 'disputes', 'checkout', 'subscriptions', 'payouts', 'balance'],
+      reconciliation_reports: ['reconciliation', 'settlement', 'balance_reconciliation', 'monthly_summary', 'annual_summary', 'fees', 'disputes'],
+      statements: { formats: ['pdf'], cadences: ['monthly', 'custom'], scheduled: true }
+    }
+  },
+  {
+    key: 'fees_pricing',
+    name: 'Fees and pricing capability',
+    capability: 'Generic percentage-plus-fixed fee model with gross/fee/net ledger presentation; instant-withdrawal percentage with minimum/maximum; standard bank withdrawal free shape',
+    architecture_ids: ['07', '09', '12'],
+    places: BACKEND_PLACES,
+    code_status: 'modeled_in_code_generic_fee_shape',
+    observed_status: 'percentage_plus_fixed_fee_shape_present',
+    external_recognition: 'not_applicable_internal_control',
+    evidence_required: 'owner-approved GMM fee schedule before any fee is charged; observed example is structure evidence, not a GMM price',
+    structure: {
+      model: 'percentage_plus_fixed_fee',
+      observed_example: { gross_minor: 6000, fee_minor: 179, net_minor: 5821, currency: 'USD', context: 'goods_and_services' },
+      instant_withdrawal: 'percentage_with_minimum_and_maximum',
+      standard_bank_withdrawal: 'free_shape',
+      provider_hardcoded_in_code_path: false
+    }
+  },
+  {
+    key: 'notifications_ipn_webhooks',
+    name: 'Notifications, IPN and webhooks capability',
+    capability: 'Email/mobile notification toggles and instant-payment-notification shape with message history, resend and pause, under Superwoman callback control',
+    architecture_ids: ['11', '14', '16', '20'],
+    places: BACKEND_PLACES,
+    code_status: 'modeled_in_code_callback_shape',
+    observed_status: 'notification_toggles_present_ipn_present_enabled_unknown',
+    external_recognition: 'pending_external_activation_evidence',
+    evidence_required: 'verified callback endpoint evidence before any external notification is trusted as proof; notifications never substitute for bound outside proof',
+    structure: {
+      channels: ['email', 'mobile'],
+      toggles: ['money_received', 'refunds', 'invoice_updates', 'policy', 'news', 'feedback'],
+      ipn: {
+        present: true,
+        enabled: null,
+        enabled_status: 'unknown_not_visible',
+        url_recorded: false,
+        tools: ['message_history', 'resend', 'pause']
+      }
+    }
+  },
+  {
+    key: 'users_roles_approvals_security',
+    name: 'Users, roles, approvals and security capability',
+    capability: 'Owner authentication and sessions, user/role registry with approval management, security controls by name and status, no static keys',
+    architecture_ids: ['03', '05', '16', '20', '26'],
+    places: ALL_PLACES,
+    code_status: 'configured_in_code_owner_auth_sessions',
+    observed_status: 'zero_users_security_controls_present_by_name',
+    external_recognition: 'not_applicable_internal_control',
+    evidence_required: 'owner approval before any additional user, role, or approval authority is activated in GMM',
+    structure: {
+      users_count_observed: 0,
+      add_user: true,
+      manage_approvals: true,
+      user_table: 'fields_present',
+      security_controls: ['email', 'phone', 'password', 'login_pin', 'security_questions_not_set', 'two_step_verification', 'passkeys', 'stay_logged_in'],
+      secret_values_recorded: false
+    }
+  },
+  {
+    key: 'developer_api_capability_names',
+    name: 'Developer and API capability names',
+    capability: 'Live/sandbox environments, apps and credentials registry shape, testing tools, event logs, webhook simulator/events, API access and secure file transfer — capability names only, no credentials, no third party in code',
+    architecture_ids: ['13', '16', '19', '22', '27', '30'],
+    places: BACKEND_PLACES,
+    code_status: 'modeled_in_code_names_only_no_credentials',
+    observed_status: 'developer_capability_names_present_credentials_not_opened',
+    external_recognition: 'pending_external_activation_evidence',
+    evidence_required: 'owner decision plus verified external activation evidence before any developer credential or external API access is created or used',
+    structure: {
+      environments: ['live', 'sandbox'],
+      capability_names: ['apps_and_credentials', 'testing_tools', 'event_logs', 'webhook_simulator', 'webhook_events', 'api_access', 'secure_ftp'],
+      credentials_opened: false,
+      credentials_recorded: false
+    }
   },
   {
     key: 'lifecycle_status_recovery',
     name: 'Lifecycle, status and recovery capability',
-    capability: 'Account/transfer lifecycle and status registry, transaction continuity, self-healing/recovery that never dispatches a payment, version/rollback, integrate-wire-activate only after verification',
+    capability: 'Account/transfer lifecycle and status registry, transaction continuity, operations shapes (disputes, customers, cross-border), self-healing/recovery that never dispatches a payment, integrate-wire-activate only after verification',
     architecture_ids: ['11', '18', '23', '24', '30', '31'],
-    places: [PLACES.phone, PLACES.station, PLACES.api, PLACES.ledger],
+    places: ALL_PLACES,
     code_status: 'configured_in_code',
+    observed_status: 'operations_and_growth_taxonomy_present_not_wired_as_gates',
     external_recognition: 'pending_external_activation_evidence',
-    evidence_required: 'verified external activation evidence before any automatic outside dispatch is enabled'
+    evidence_required: 'verified external activation evidence before any automatic outside dispatch is enabled',
+    structure: {
+      operations_shapes: ['disputes', 'customers', 'cross_border'],
+      growth_shapes: ['offers', 'ads', 'rewards'],
+      finance_shapes: ['crypto', 'business_debit', 'working_capital', 'loan'],
+      recovery_dispatches_payment: false
+    }
   }
-].map(x => Object.freeze({
+].map(x => ({
   ...x,
-  architecture_ids: Object.freeze([...x.architecture_ids]),
-  places: Object.freeze([...x.places]),
   under: 'Superwoman',
   third_party_in_code: false,
   counted_as_architecture: false
@@ -120,6 +357,7 @@ export function assertGmmAccountCapabilityCoverage() {
     if (capability.third_party_in_code !== false) throw new Error('ACCOUNT_CAPABILITY_THIRD_PARTY_FORBIDDEN');
     if (capability.counted_as_architecture !== false) throw new Error('ACCOUNT_CAPABILITY_MUST_NOT_ADD_ARCHITECTURE');
     if (!capability.architecture_ids.length || !capability.places.length) throw new Error('ACCOUNT_CAPABILITY_PLACEMENT_REQUIRED');
+    if (!capability.observed_status || !capability.structure) throw new Error('ACCOUNT_CAPABILITY_OBSERVED_STRUCTURE_REQUIRED');
     for (const id of capability.architecture_ids) {
       if (!known.has(id)) throw new Error(`ACCOUNT_CAPABILITY_UNKNOWN_ARCHITECTURE_${id}`);
     }
@@ -130,7 +368,7 @@ export function assertGmmAccountCapabilityCoverage() {
 /** Summary Superwoman surfaces in readiness / architectures / inspect(). */
 export function gmmAccountCapabilities() {
   assertGmmAccountCapabilityCoverage();
-  return Object.freeze({
+  return deepFreeze({
     ...GMM_ACCOUNT_CAPABILITY_SOURCE,
     architectures_total: ALL_GMM_ARCHITECTURES.length,
     banking_rail_authorized: false,
@@ -138,6 +376,12 @@ export function gmmAccountCapabilities() {
     outgoing_mode: 'manual_external_submit',
     bound_outside_proof_required: true,
     self_certified_settlement: false,
+    verification_label_visible: false,
+    payouts_enabled: false,
+    payouts_status: 'unavailable_pending_approval',
+    ipn_enabled: null,
+    ipn_enabled_status: 'unknown_not_visible',
+    taxonomy: GMM_ACCOUNT_CAPABILITY_TAXONOMY,
     capabilities: GMM_ACCOUNT_CAPABILITIES
   });
 }
