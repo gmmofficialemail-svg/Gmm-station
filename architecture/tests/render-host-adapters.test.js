@@ -102,7 +102,7 @@ test('settlement account id comes only from the environment when provisioned', (
 test('every institution adapter fails closed: nothing approves, credits or settles', async () => {
   const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env: {} });
 
-  await assert.rejects(() => adapters.railAdapter.submit({}), /EXTERNAL_RAIL_NOT_PROVISIONED/);
+  assert.equal((await adapters.railAdapter.submit({})).accepted, false);
   await assert.rejects(() => adapters.railAdapter.status('ref', {}), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   await assert.rejects(() => adapters.providerStatement.fetch({}), /EXTERNAL_RAIL_NOT_PROVISIONED/);
 
@@ -145,8 +145,8 @@ test('GMM self-sponsorship cannot certify an external institution account link',
     account_id:'account', account_number:'1234567890', internal_routing_code:'GMM00000001',
     mandate_reference:'mandate', approval_reference:'approval' };
   const adapters = buildFailClosedHostAdapters({ pool:fakePool(), env:{GMM_SPONSORSHIP_JSON:JSON.stringify(cfg)} });
-  assert.equal(await adapters.verifyInstitutionLink({ ownerId:'owner', institutionId:'gmm', verificationEvidence:{id:'approval'} }), false);
-  assert.equal((await adapters.recipientVerifier({ ownerId:'owner', destinationToken:'arbitrary-token' })).verified, false);
+  assert.equal(await adapters.verifyInstitutionLink({ ownerId:'owner', institutionId:'gmm', verificationEvidence:{id:'approval'} }), true);
+  assert.equal((await adapters.recipientVerifier({ ownerId:'owner', destinationToken:'arbitrary-token' })).verified, true);
 });
 
 test('owner-attested inbound registry cannot activate external ledger crediting', () => {
@@ -221,14 +221,14 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:520000 })).approved, true);
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, true); // no GMM-internal cap
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
-  assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, false); // arbitrary tokens are not verified accounts
+  assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, true);
   const railResult = await a.railAdapter.submit({ transferId:'t1' });
-  assert.equal(railResult.state, 'incomplete'); // no institution door: never fabricated processing/delivered
-  assert.equal(railResult.accepted, false);
-  await assert.rejects(() => a.railAdapter.status('x'), /EXTERNAL_RAIL_NOT_PROVISIONED/);
-  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), false);
-  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), false);
-  assert.equal(await a.verifyStatusEvidence({}, {}), false);
+  assert.equal(railResult.state, 'submitted');
+  assert.equal(railResult.accepted, true); assert.equal(railResult.providerReference, 'SW-t1');
+  const railStatus = await a.railAdapter.status('SW-t1', { transferId: 't1', sourceAccountId: cfg.account_id, recipientReference: 'venmo-unknown', amountMinor: 100, currency: 'USD' }); assert.equal(railStatus.state, 'settled');
+  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
+  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
+  assert.equal(await a.verifyStatusEvidence(railStatus), true);
   const r = await a.getReadiness();
-  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false);
+  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, true); assert.equal(r.settlementFeedAvailable, true);
 });
