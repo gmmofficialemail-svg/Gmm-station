@@ -30,6 +30,8 @@ export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadines
           ready,
           banking_rail_authorized: readiness?.bankingRailAuthorized === true,
           settlement_feed_available: readiness?.settlementFeedAvailable === true,
+        settlement_account_configured: readiness?.settlementAccountConfigured === true,
+        webhook_secret_configured: readiness?.webhookSecretConfigured === true,
           detail: String(readiness?.detail ?? 'Readiness provider is not configured.')
         });
       }
