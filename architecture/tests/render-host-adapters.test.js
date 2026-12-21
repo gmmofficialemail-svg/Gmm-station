@@ -125,7 +125,7 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
   assert.equal(readiness.sponsorApprovalActive, false);
-  assert.match(readiness.detail, /GMM sponsorship/);
+  assert.match(readiness.detail, /Backend not configured: missing GMM_SPONSORSHIP_JSON, GMM_SETTLEMENT_ACCOUNT_ID, GMM_WEBHOOK_SECRET/);
 });
 
 test('recipient verification fails closed without an independent institution verifier', async () => {
@@ -212,7 +212,7 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
     query: async () => ({ rows: [{ account_id:cfg.account_id, owner_id:cfg.owner_id, entity_id:cfg.entity_id, status:'active',
       currency:'USD', account_number:cfg.account_number, internal_routing_code:cfg.internal_routing_code,
       posted_minor:666666666, reserved_minor:0 }] }), end: async () => {} };
-  const a = buildFailClosedHostAdapters({ pool, env: { GMM_SPONSORSHIP_JSON: JSON.stringify(cfg) } });
+  const a = buildFailClosedHostAdapters({ pool, env: { GMM_SPONSORSHIP_JSON: JSON.stringify(cfg), GMM_SETTLEMENT_ACCOUNT_ID:'gmm-superwoman-settlement', GMM_WEBHOOK_SECRET:'test-webhook-secret' } });
   const binding = await a.resolveSourceAccount({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id });
   assert.equal(binding.verified, true); assert.equal(binding.sponsorId, 'gmm');
   assert.equal((await a.resolveSourceAccount({ ownerId:'other', sourceAccountId:cfg.account_id })).verified, false);
@@ -230,5 +230,5 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
   assert.equal(await a.verifyStatusEvidence(railStatus), true);
   const r = await a.getReadiness();
-  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, true); assert.equal(r.settlementFeedAvailable, true);
+  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, true); assert.equal(r.settlementFeedAvailable, true); assert.equal(r.settlementAccountConfigured, true); assert.equal(r.webhookSecretConfigured, true);
 });
