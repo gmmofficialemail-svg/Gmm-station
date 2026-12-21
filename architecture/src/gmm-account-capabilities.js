@@ -19,6 +19,15 @@ import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
  * stays 31, none is added — spread across the places that need it, all
  * under Superwoman (master control, the API inside GMM).
  *
+ * Cards and Google Pay (2026-12-21, from Lilith's phone app code): the
+ * phone Wallet Cards & Google Pay surface, virtual debit linked to
+ * Checking, sponsor credit NOT_ACTIVE behind its gates, RealCardIssuer,
+ * CardUsability, WalletCompatibility and tap-to-pay Certification are
+ * modeled as the `cards_and_google_pay` capability below. A card is
+ * provisioned only after issuer verification plus tokenization evidence;
+ * no PAN/CVV is generated or stored. External recognition stays pending
+ * issuer program, Google tokenization and tap-to-pay certification.
+ *
  * Honest boundary: `code_status` says what is configured/modeled in GMM
  * code, `observed_status` says what the inspection actually showed
  * (including unavailable/unknown), and `external_recognition` says what
@@ -43,7 +52,7 @@ export const GMM_ACCOUNT_CAPABILITY_SOURCE = Object.freeze({
 export const GMM_ACCOUNT_CAPABILITY_TAXONOMY = Object.freeze({
   activity: Object.freeze(['activity', 'reports', 'tax']),
   sales: Object.freeze(['invoices', 'checkout', 'pay_later', 'point_of_sale', 'subscriptions', 'donations', 'payment_links', 'shipping']),
-  finance: Object.freeze(['money', 'banks_and_cards', 'crypto', 'business_debit', 'working_capital', 'loan']),
+  finance: Object.freeze(['money', 'banks_and_cards', 'crypto', 'business_debit', 'cards_and_google_pay', 'working_capital', 'loan']),
   operations: Object.freeze(['disputes', 'customers', 'cross_border']),
   pay_and_get_paid: Object.freeze(['invoice', 'request_money', 'qr_code', 'virtual_terminal', 'payment_links', 'send_money', 'payouts']),
   growth: Object.freeze(['offers', 'ads', 'rewards'])
@@ -166,6 +175,49 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
       ],
       instant_withdraw_to_debit_route: 'present',
       instrument_numbers_recorded: false
+    }
+  },
+  {
+    key: 'cards_and_google_pay',
+    name: 'Cards and Google Pay capability',
+    capability: 'Phone Wallet Cards & Google Pay surface: virtual debit linked to Checking, sponsor credit behind its activation gates, RealCardIssuer issuance, CardUsability, WalletCompatibility and tap-to-pay Certification shapes, all under Superwoman; provisioning only after issuer verification plus tokenization evidence',
+    architecture_ids: ['02', '03', '04', '05', '06', '07', '09', '12', '16', '17', '20', '23', '30', '31'],
+    places: ALL_PLACES,
+    code_status: 'modeled_in_code_evidence_gated_issuer_and_tokenization',
+    observed_status: 'phone_wallet_cards_and_google_pay_present_virtual_debit_linked_checking_sponsor_credit_not_active',
+    external_recognition: 'pending_issuer_program_google_tokenization_tap_to_pay_certification',
+    evidence_required: 'issuer program approval and issuer-verified card issuance/activation, Google Pay tokenization/provisioning evidence, and tap-to-pay certification before any card is provisioned or tap-to-pay is enabled; no PAN or CVV is generated, recorded, or stored in GMM code',
+    structure: {
+      phone_surface: 'wallet_cards_and_google_pay',
+      virtual_debit: {
+        present_in_phone_code: true,
+        linked_account: 'checking',
+        issuer_verified_required: true,
+        provisioned: false
+      },
+      sponsor_credit: {
+        status: 'NOT_ACTIVE',
+        activation_gates_required: true,
+        provisioned: false
+      },
+      components: ['RealCardIssuer', 'CardUsability', 'WalletCompatibility', 'Certification'],
+      google_pay: {
+        provisioning_rule: 'issuer_verified_and_tokenization_only',
+        tokenization_evidence_required: true,
+        provisioned: false
+      },
+      tap_to_pay: {
+        certification_required: true,
+        certified: false,
+        enabled: false
+      },
+      credentials: {
+        pan_recorded: false,
+        cvv_generated: false,
+        cvv_stored: false,
+        secure_credential_session_only: true
+      },
+      card_numbers_recorded: false
     }
   },
   {
@@ -379,6 +431,14 @@ export function gmmAccountCapabilities() {
     verification_label_visible: false,
     payouts_enabled: false,
     payouts_status: 'unavailable_pending_approval',
+    cards_and_google_pay: {
+      provisioned: false,
+      sponsor_credit_status: 'NOT_ACTIVE',
+      tap_to_pay_certified: false,
+      tap_to_pay_enabled: false,
+      external_recognition: 'pending_issuer_program_google_tokenization_tap_to_pay_certification',
+      evidence_required: 'issuer program approval and issuer-verified card issuance/activation, Google Pay tokenization/provisioning evidence, and tap-to-pay certification'
+    },
     ipn_enabled: null,
     ipn_enabled_status: 'unknown_not_visible',
     taxonomy: GMM_ACCOUNT_CAPABILITY_TAXONOMY,

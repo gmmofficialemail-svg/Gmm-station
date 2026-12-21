@@ -476,3 +476,25 @@ Superwoman API, then run one small manually submitted test payout and
 verify receipt at the destination before calling the path fixed. Funds
 do not move automatically from the app; Lilith is the final submit step
 through her outside bank/Venmo, whose timing, limits, and approval apply.
+
+## Cards and Google Pay capability (2026-12-21, draft branch review)
+
+Lilith's phone app already carries a Wallet Cards & Google Pay surface:
+virtual debit linked to Checking, sponsor credit `NOT_ACTIVE` behind its
+activation gates, `RealCardIssuer`, `CardUsability`,
+`WalletCompatibility`, and tap-to-pay `Certification`. That capability is
+now explicit in the Superwoman account-capability registry as
+`cards_and_google_pay` (15 capabilities; the architecture count stays
+**31**, none added, no third party in code), carried by existing
+architectures 02, 03, 04, 05, 06, 07, 09, 12, 16, 17, 20, 23, 30 and 31
+across the phone app, `gmm-station`, the Superwoman API and the ledger DB,
+all under Superwoman.
+
+Honest gates: a card is provisioned only after issuer verification plus
+Google Pay tokenization evidence; tap-to-pay stays disabled until
+certification. `external_recognition` is
+`pending_issuer_program_google_tokenization_tap_to_pay_certification`,
+`payouts_enabled: false`, `banking_rail_authorized: false`. No PAN or CVV
+is generated, recorded, or stored in GMM code; credentials are
+secure-session only. Code modeling does not fabricate issuer-program
+approval, Google tokenization, or tap-to-pay certification.
