@@ -140,9 +140,11 @@ export function createPostgresSuperwomanRuntime({
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
     return {
-      ready: db.rows?.[0]?.ok === 1 && checks?.bankingRailAuthorized === true && checks?.settlementFeedAvailable === true && checks?.sponsorApprovalActive === true,
+      ready: db.rows?.[0]?.ok === 1 && checks?.bankingRailAuthorized === true && checks?.settlementFeedAvailable === true && checks?.sponsorApprovalActive === true && checks?.settlementAccountConfigured === true && checks?.webhookSecretConfigured === true,
       bankingRailAuthorized: checks?.bankingRailAuthorized === true,
       settlementFeedAvailable: checks?.settlementFeedAvailable === true,
+      settlementAccountConfigured: checks?.settlementAccountConfigured === true,
+      webhookSecretConfigured: checks?.webhookSecretConfigured === true,
       detail: checks?.detail ?? 'Production authorization, sponsor approval, settlement and identity checks must all pass.'
     };
   };
