@@ -263,14 +263,27 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     paypalSettlementAccountId: paypalConfigured ? env.PAYPAL_SETTLEMENT_ACCOUNT_ID : null,
     verifyPayPalStatusEvidence,
 
-    getReadiness: async () => Object.freeze({
-      bankingRailAuthorized: !!sponsor,
-      settlementFeedAvailable: !!sponsor,
-      sponsorApprovalActive: !!sponsor,
-      detail: sponsor
-        ? 'Superwoman is the outside processor; GMM balance authorizes the funds and Superwoman executes and settles.'
-        : 'GMM sponsorship configuration, institution rail authorization, and external settlement feed are not provisioned.'
-    }),
+    getReadiness: async () => {
+      const webhookSecretConfigured = !!(env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) &&
+        (env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) !== env.GMM_WORKLOAD_IDENTITY;
+      const settlementAccountConfigured = !!settlementAccountId;
+      const configured = !!sponsor && settlementAccountConfigured && webhookSecretConfigured;
+      const missing = [
+        !sponsor && 'GMM_SPONSORSHIP_JSON',
+        !settlementAccountConfigured && 'GMM_SETTLEMENT_ACCOUNT_ID',
+        !webhookSecretConfigured && 'GMM_WEBHOOK_SECRET'
+      ].filter(Boolean);
+      return Object.freeze({
+        bankingRailAuthorized: configured,
+        settlementFeedAvailable: configured,
+        sponsorApprovalActive: !!sponsor,
+        settlementAccountConfigured,
+        webhookSecretConfigured,
+        detail: configured
+          ? 'Superwoman is the outside processor; GMM balance authorizes the funds and Superwoman executes and settles.'
+          : `Backend not configured: missing ${missing.join(', ')}.`
+      });
+    },
 
     // Inbound ledger crediting remains disabled until an institution-signed
     // evidence verifier is injected. An owner-attested JSON registry is not
