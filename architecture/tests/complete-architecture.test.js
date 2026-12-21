@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EntityOwnershipRegistry, SponsorshipRegistry, AccountDirectory, TransferAuthorizationPolicy, ReconciliationService, GMM_ARCHITECTURES, assertArchitectureCoverage, VIDEO_ARCHITECTURES, assertVideoArchitectureCoverage } from '../src/index.js';
+import { EntityOwnershipRegistry, SponsorshipRegistry, AccountDirectory, TransferAuthorizationPolicy, ReconciliationService, GMM_ARCHITECTURES, assertArchitectureCoverage, VIDEO_ARCHITECTURES, assertVideoArchitectureCoverage, STEEL_ARCHITECTURES, assertSteelArchitectureCoverage, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, assertAllArchitectureCoverage, architecturePlacement } from '../src/index.js';
 
 test('all thirteen owner architectures and four separate video slots have distinct source ownership',()=>{ assert.equal(assertArchitectureCoverage().length,13); assert.equal(new Set(GMM_ARCHITECTURES.map(x=>x.id)).size,13); assert.equal(assertVideoArchitectureCoverage().length,4); assert.equal(new Set(VIDEO_ARCHITECTURES.map(x=>x.id)).size,4); });
+test('all 31 counted architectures sit under Superwoman with placement spaces',()=>{
+ assert.equal(assertSteelArchitectureCoverage().length,13);
+ assert.equal(GMM_IMPLEMENTATION_ARCHITECTURE.id,'31');
+ assert.equal(assertAllArchitectureCoverage().length,31);
+ assert.equal(new Set(ALL_GMM_ARCHITECTURES.map(x=>x.id)).size,31);
+ const placement=architecturePlacement();
+ assert.equal(placement.length,31);
+ assert.ok(placement.every(x=>x.under==='Superwoman' && x.counted_as_architecture && x.spaces.length>=2));
+ assert.ok(STEEL_ARCHITECTURES.every(x=>x.capability && x.wired));
+});
 test('entity/account ownership requires matching owner, entity and verified mandate',async()=>{
  const registry=new EntityOwnershipRegistry({repository:{getEntity:async()=>({ownerId:'o'}),getAccount:async()=>({ownerId:'o',entityId:'e'}),getMandate:async()=>({reference:'m'})},verifyMandate:async()=>true});
  assert.equal((await registry.assertOwner({ownerId:'o',entityId:'e',accountId:'a'})).mandateReference,'m');

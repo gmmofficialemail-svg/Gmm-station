@@ -1,4 +1,4 @@
-import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
+import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, STEEL_ARCHITECTURES, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js';
 
 /**
@@ -35,7 +35,9 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   resolveInternalRoutingCode: '/v1/superwoman/accounts/resolve-routing-code',
   internalTransfers: '/v1/superwoman/internal-transfers',
   cards: '/v1/superwoman/cards',
-  cardAction: '/v1/superwoman/cards/action'
+  cardAction: '/v1/superwoman/cards/action',
+  reconciliationRun: '/v1/superwoman/reconciliation/run',
+  recoveryRun: '/v1/superwoman/recovery/run'
 });
 
 export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, paypalWebhookHandler = null }) {
@@ -95,8 +97,10 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         webhook_secret_configured: readiness?.webhookSecretConfigured === true,
         outgoing_mode: readiness?.outgoingMode ?? 'manual_external_submit',
         external_provider_in_code: false,
-        architectures_total: 31,
+        architectures_total: ALL_GMM_ARCHITECTURES.length,
         manual_external_submit_ready: readiness?.manualExternalSubmitReady === true,
+        inbound_ready: readiness?.inboundReady === true,
+        inbound_missing: Array.isArray(readiness?.inboundMissing) ? readiness.inboundMissing : ['bound_inbound_evidence_verifier','funded_inbound_clearing_account'],
         detail: String(readiness?.detail ?? 'Backend readiness checks are incomplete.')
       });
     }
@@ -230,14 +234,46 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         return response(200,gmm.inspectCapabilities());
       }
 
+      // Reconciliation (12) and Self-Healing/Recovery (18) under Superwoman
+      // master control. Fail-closed: no statement feed is claimed, and
+      // recovery never dispatches a payment or touches manual transfers.
+      if (route === SUPERWOMAN_ROUTE_PATHS.reconciliationRun && verb === 'POST') {
+        if (typeof gmm.reconcileAccount !== 'function') return response(503,{ error:'STATEMENT_FEED_NOT_CONFIGURED' });
+        try {
+          const result = await gmm.reconcileAccount(body ?? {});
+          return response(200,{ reconciliation:result, architectures_total:ALL_GMM_ARCHITECTURES.length });
+        } catch (error) {
+          const code = String(error?.message ?? 'RECONCILIATION_FAILED');
+          return response(code.includes('STATEMENT') || code.includes('FEED') ? 503 : 400,{ error:code });
+        }
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.recoveryRun && verb === 'POST') {
+        if (typeof gmm.processRecoveryEvent !== 'function') return response(503,{ error:'RECOVERY_WORKER_NOT_CONFIGURED' });
+        const result = await gmm.processRecoveryEvent();
+        return response(200,{ recovery:result ?? null, dispatched_payment:false, architectures_total:ALL_GMM_ARCHITECTURES.length });
+      }
+
       if (route === SUPERWOMAN_ROUTE_PATHS.architectures && verb === 'GET') {
         const describe = item => ({
-          id:item.id, name:item.name, module:item.module,
+          id:item.id, key:item.key ?? null, name:item.name, module:item.module,
+          spaces:item.spaces ?? ['phone app','station endpoint','Superwoman API','architecture'],
+          wired:item.wired ?? 'see placement map', under:'Superwoman',
+          counted_as_architecture:true,
           source_status:'implemented_in_source',
           runtime_status:'not_verified',
           detail:'Source module is present; production adapter, credentials and live operation are not certified by this inventory.'
         });
-        return response(200, { architectures:GMM_ARCHITECTURES.map(describe), supplemental_architectures:[...VIDEO_ARCHITECTURES, ...GMM_SUPPLEMENTAL_ARCHITECTURES].map(describe), counts:{ owner_architectures:GMM_ARCHITECTURES.length, supplemental_architectures:VIDEO_ARCHITECTURES.length + GMM_SUPPLEMENTAL_ARCHITECTURES.length, total_architectures:ALL_GMM_ARCHITECTURES.length } });
+        return response(200, {
+          controller:'Superwoman', architectures_total:31,
+          architectures:ALL_GMM_ARCHITECTURES.map(describe),
+          owner_architectures:GMM_ARCHITECTURES.map(describe),
+          video_architectures:VIDEO_ARCHITECTURES.map(describe),
+          steel_architectures:STEEL_ARCHITECTURES.map(describe),
+          gmm_implementation_architecture:describe(GMM_IMPLEMENTATION_ARCHITECTURE),
+          supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.map(item=>({ id:item.id, name:item.name, module:item.module, counted_as_architecture:false })),
+          placement:architecturePlacement(),
+          counts:{ owner_architectures:GMM_ARCHITECTURES.length, video_architectures:VIDEO_ARCHITECTURES.length, steel_architectures:STEEL_ARCHITECTURES.length, gmm_implementation_architecture:1, supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.length, total_architectures:ALL_GMM_ARCHITECTURES.length }
+        });
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.accounts && verb === 'POST') {

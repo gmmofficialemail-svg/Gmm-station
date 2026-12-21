@@ -156,6 +156,11 @@ export function createPostgresSuperwomanRuntime({
       settlementFeedAvailable: false,
       settlementAccountConfigured: checks?.settlementAccountConfigured === true,
       webhookSecretConfigured: checks?.webhookSecretConfigured === true,
+      inboundReady: Boolean(inboundClearingAccountId && verifyInboundEvidence),
+      inboundMissing: [
+        ...(verifyInboundEvidence ? [] : ['bound_inbound_evidence_verifier']),
+        ...(inboundClearingAccountId ? [] : ['funded_inbound_clearing_account'])
+      ],
       detail: checks?.detail ?? 'Production authorization, sponsor approval, settlement and identity checks must all pass.'
     };
   };

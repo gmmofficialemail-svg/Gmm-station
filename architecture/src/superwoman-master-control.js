@@ -1,4 +1,5 @@
 import { listGmmStations } from './station-imports.js';
+import { ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 /**
  * Superwoman master-control boundary. It is the single application-facing
  * orchestrator for the five GMM systems: control, authorization, ledger,
@@ -69,7 +70,8 @@ export class SuperwomanMasterControl {
       paymentProcessor: 'none_gmm_owned',
       staticKeyPolicy: 'forbidden_workload_identity_required',
       externalMoneyMovement: readiness.manualExternalSubmitReady ? 'manual_external_submit' : 'blocked',
-      outgoingMode: 'manual_external_submit', externalProviderInCode: false, architecturesTotal: 31,
+      outgoingMode: 'manual_external_submit', externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
+      architecturePlacement: architecturePlacement(),
       settlementAndRecovery: 'manual_outside_proof_then_reconcile_receipt_last',
       ready: readiness.ready === true,
       detail: readiness.detail
