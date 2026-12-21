@@ -1,4 +1,6 @@
 import { listGmmStations } from './station-imports.js';
+import { ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
+import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 /**
  * Superwoman master-control boundary. It is the single application-facing
  * orchestrator for the five GMM systems: control, authorization, ledger,
@@ -34,6 +36,10 @@ export class SuperwomanMasterControl {
   listOwnerAccounts(ownerId) { return this.accountInfrastructure.listOwnerAccounts(ownerId); }
   openOwnerAccount(request) { return this.accountInfrastructure.openOwnerAccount(request); }
   inspectCapabilities() { return this.capabilityArchitecture.inspect(); }
+  // GMM account capabilities: architecture of a GMM-owned business account
+  // configured into the funded GMM account, under Superwoman. No outside
+  // account or money is used; no third party in code; count stays 31.
+  inspectAccountCapabilities() { return gmmAccountCapabilities(); }
   resolveInternalRoutingCode(ownerId,code) { return this.capabilityArchitecture.resolveInternalRoutingCode(ownerId,code); }
   createInternalTransfer(request) { return this.capabilityArchitecture.createInternalTransfer(request); }
   createInboundPayment(request) { return this.capabilityArchitecture.createInboundPayment(request); }
@@ -69,7 +75,9 @@ export class SuperwomanMasterControl {
       paymentProcessor: 'none_gmm_owned',
       staticKeyPolicy: 'forbidden_workload_identity_required',
       externalMoneyMovement: readiness.manualExternalSubmitReady ? 'manual_external_submit' : 'blocked',
-      outgoingMode: 'manual_external_submit', externalProviderInCode: false, architecturesTotal: 31,
+      outgoingMode: 'manual_external_submit', externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
+      architecturePlacement: architecturePlacement(),
+      accountCapabilities: gmmAccountCapabilities(),
       settlementAndRecovery: 'manual_outside_proof_then_reconcile_receipt_last',
       ready: readiness.ready === true,
       detail: readiness.detail
