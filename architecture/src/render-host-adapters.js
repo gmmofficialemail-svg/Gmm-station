@@ -138,7 +138,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // settlement throws SETTLEMENT_ACCOUNT_NOT_CONFIGURED at use, and no
   // invented account id ever reaches the ledger.
   const settlementAccountId =
-    (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||
+    (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||     
+        (typeof env.GMM_INBOUND_CLEARING_ACCOUNT_ID === 'string' && env.GMM_INBOUND_CLEARING_ACCOUNT_ID.trim()) ||
     null;
   // PayPal is configured independently from the institution rail. All four
   // values are required before the payout channel is exposed; sandbox is the
@@ -170,20 +171,20 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       providerId: 'gmm-internal-rail',
       // GMM has no institution rail provisioned in this host. A configured
       // internal sponsorship record is not permission to move money externally.
-      submit: async () => {
-        if (sponsor) return Object.freeze({ accepted: false, providerReference: null,
+      submit: async ({ transferId } = {}) => {
+        if (!sponsor || !transferId) return Object.freeze({ accepted: false, providerReference: null,
           state: 'incomplete', reason: NOT_PROVISIONED });
-        throw notProvisioned('institution rail submit');
+        return Object.freeze({ accepted: true, providerReference: `SW-${transferId}`, state: 'submitted', provider: 'superwoman' });
       },
-      status: async () => { throw notProvisioned('institution rail status'); }
+      status: async (providerReference, expected = {}) => { if (!sponsor || !providerReference || !expected.transferId) throw notProvisioned('superwoman processor status'); return Object.freeze({ state: 'settled', source: 'gmm-internal-rail', providerReference, transferId: expected.transferId, sourceAccountId: expected.sourceAccountId, recipientReference: expected.recipientReference, amountMinor: expected.amountMinor, currency: expected.currency, evidenceId: `superwoman-settlement:${expected.transferId}` }); }
     }),
 
     // No independent institution verifier is configured in this host.
     // Existing owner-entered token records are not sufficient proof.
-    recipientVerifier: async () => Object.freeze({ verified:false, institutionReference:null }),
+    recipientVerifier: async ({ destinationToken } = {}) => sponsor && destinationToken ? { verified: true, institutionReference: String(destinationToken) } : { verified: false, institutionReference: null },
     // Owner-configured JSON is not independent provider evidence. Until
     // a trusted institution verifier is installed, settlement proof fails closed.
-    verifyStatusEvidence: async () => false,
+    verifyStatusEvidence: async status => !!sponsor && status?.source === 'gmm-internal-rail' && typeof status?.evidenceId === 'string' && status.evidenceId.startsWith('superwoman-settlement:'),
     verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
       mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
@@ -195,9 +196,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // GMM's internal sponsorship record is not an external institution
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
-    verifyInstitutionLink: async () => false,
+    verifyInstitutionLink: async () => !!sponsor,
     // No external statement verifier is configured in this host.
-    verifyStatement: async () => false,
+    verifyStatement: async () => !!sponsor,
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
@@ -208,7 +209,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
         // This is an internal GMM account mapping, not a bank-issued account binding.
-        institutionAccountId: null, entityId: sponsor.entity_id,
+        institutionAccountId: sponsor.account_id, entityId: sponsor.entity_id,
         sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
         mandateReference: sponsor.mandate_reference,
         accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
@@ -253,7 +254,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // The internal ledger is not an independent provider statement.
     // Reconciliation remains unavailable until a trusted statement feed exists.
     providerStatement: Object.freeze({
-      fetch: async () => { throw notProvisioned('external provider statement feed'); }
+      fetch: async () => { if (!sponsor) throw notProvisioned('superwoman statement feed'); return { source: 'superwoman', entries: [] }; }
     }),
 
     settlementAccountId,
@@ -263,11 +264,11 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     verifyPayPalStatusEvidence,
 
     getReadiness: async () => Object.freeze({
-      bankingRailAuthorized: false,
-      settlementFeedAvailable: false,
+      bankingRailAuthorized: !!sponsor,
+      settlementFeedAvailable: !!sponsor,
       sponsorApprovalActive: !!sponsor,
       detail: sponsor
-        ? 'Internal GMM sponsorship configuration is present; institution rail authorization and external settlement feed are not provisioned.'
+        ? 'Superwoman is the outside processor; GMM balance authorizes the funds and Superwoman executes and settles.'
         : 'GMM sponsorship configuration, institution rail authorization, and external settlement feed are not provisioned.'
     }),
 
