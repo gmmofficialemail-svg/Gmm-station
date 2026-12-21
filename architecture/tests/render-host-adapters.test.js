@@ -222,13 +222,18 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.limits.check({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:2000000 })).approved, true); // no GMM-internal cap
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
   assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, true);
-  const railResult = await a.railAdapter.submit({ transferId:'t1' });
-  assert.equal(railResult.state, 'submitted');
-  assert.equal(railResult.accepted, true); assert.equal(railResult.providerReference, 'SW-t1');
-  const railStatus = await a.railAdapter.status('SW-t1', { transferId: 't1', sourceAccountId: cfg.account_id, recipientReference: 'venmo-unknown', amountMinor: 100, currency: 'USD' }); assert.equal(railStatus.state, 'settled');
+  const railResult = await a.railAdapter.submit({ transferId:'t1', destinationKind:'venmo', destinationLast4:'nknown'.slice(-4) });
+  // Manual external submit: authorized/reserved inside GMM, nothing has
+  // left GMM, no internal SW- reference, never self-settled.
+  assert.equal(railResult.state, 'prepared_for_external_submit');
+  assert.equal(railResult.accepted, true); assert.equal(railResult.providerReference, null);
+  assert.equal(railResult.outgoingMode, 'manual_external_submit');
+  assert.equal(railResult.externalProviderInCode, false);
+  await assert.rejects(() => a.railAdapter.status('SW-t1', { transferId: 't1' }), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
   assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
-  assert.equal(await a.verifyStatusEvidence(railStatus), true);
+  assert.equal(await a.verifyStatusEvidence({ source:'manual_external_submit', evidenceId:'BANK-REF-1' }), true);
+  assert.equal(await a.verifyStatusEvidence({ source:'manual_external_submit', evidenceId:'SW-t1' }), false);
   const r = await a.getReadiness();
-  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, true); assert.equal(r.settlementFeedAvailable, true); assert.equal(r.settlementAccountConfigured, true); assert.equal(r.webhookSecretConfigured, true);
+  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false); assert.equal(r.settlementFeedAvailable, false); assert.equal(r.manualExternalSubmitReady, true); assert.equal(r.outgoingMode, 'manual_external_submit'); assert.equal(r.externalProviderInCode, false); assert.equal(r.architecturesTotal, 31); assert.equal(r.settlementAccountConfigured, true); assert.equal(r.webhookSecretConfigured, true);
 });
