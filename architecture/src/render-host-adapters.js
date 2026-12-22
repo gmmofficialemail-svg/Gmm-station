@@ -32,6 +32,7 @@ import { buildDeliveryDoors } from './delivery-doors.js';
 import { architectureCapabilityReport } from './architecture-capabilities.js';
 import { createGmmGateway } from './gmm-gateway.js';
 import { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
+import { endpointRecognitionConfig } from './endpoint-recognition.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -354,6 +355,14 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         outsideDoorRegistry: doorRegistry.doorReport(),
         destinationAdapters: Object.fromEntries(Object.entries(destinationAdapterConfig(env))
           .map(([k, v]) => [k, { adapter_id: v.adapter_id, configured: v.configured, missing_env: v.missing_env }])),
+        endpointRecognition: Object.fromEntries(Object.entries(endpointRecognitionConfig(env))
+          .map(([k, v]) => [k, { adapter_id: v.adapter_id,
+            endpoint_configured: v.endpoint_configured,
+            recognition_configured: v.recognition_configured,
+            trusted_fingerprint_count: v.trusted_fingerprint_count,
+            missing_env: v.missing_env,
+            authentication: v.authentication,
+            static_credentials_required: false }])),
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,

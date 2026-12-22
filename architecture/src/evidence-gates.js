@@ -331,7 +331,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
     const adapter = adapters[kind];
     const rec = verifyRecognition(kind, recognitionEvidence[kind], adapter?.adapterId);
     recognition[kind] = rec;
-    if (adapter && typeof adapter.submit === 'function' && rec) {
+    if (adapter && typeof adapter.submit === 'function' && adapter.configured !== false && rec) {
       registered[kind] = Object.freeze({ ...adapter,
         recognitionVerified: true, recognitionReference: rec.recognitionReference });
     }
@@ -358,6 +358,8 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
           static_credentials_required: false,
           missing: activated ? [] : [
             ...(!hasAdapter ? [`${kind}_adapter_code_missing`] : []),
+            ...(hasAdapter && adapters[kind].configured === false
+              ? [`${kind}_destination_endpoint_not_configured`] : []),
             ...(!rec ? [`${kind}_outside_recognition_evidence_missing`] : []),
           ],
         });
