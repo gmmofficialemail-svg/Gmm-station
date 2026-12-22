@@ -1,10 +1,10 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { createSuperwomanApiAdapter } from '../superwoman-api-adapter.js';
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createSuperwomanApiAdapter } = require('../superwoman-api-adapter.js');
 
 function response(status, body) {
-  return { status, ok: status >= 200 && status < 300,
-    json: async () => body };
+  return { status, ok: status >= 200 && status < 300, json: async () => body };
 }
 
 test('adapter authenticates once and reuses the short-lived access token', async () => {
@@ -33,14 +33,14 @@ test('adapter authenticates once and reuses the short-lived access token', async
   });
 });
 
-test('adapter retries an expired token only for idempotent requests', async () => {
+test('adapter refreshes an expired token for an idempotent request', async () => {
   let logins = 0;
   let creates = 0;
   const adapter = createSuperwomanApiAdapter({
     baseUrl: 'https://superwoman-gmm-api.onrender.com',
     ownerId: 'owner-test', password: 'secret-test',
     validateBaseUrl: async () => {},
-    fetchImpl: async (url, options) => {
+    fetchImpl: async url => {
       if (url.endsWith('/v1/superwoman/auth/login')) {
         logins++;
         return response(200, { access_token: 'access-token-' + logins, expires_in: 600 });
@@ -61,14 +61,14 @@ test('adapter retries an expired token only for idempotent requests', async () =
   assert.equal(creates, 2);
 });
 
-test('adapter does not retry a non-idempotent POST after 401', async () => {
+test('adapter never retries a non-idempotent POST after 401', async () => {
   let logins = 0;
   let posts = 0;
   const adapter = createSuperwomanApiAdapter({
     baseUrl: 'https://superwoman-gmm-api.onrender.com',
     ownerId: 'owner-test', password: 'secret-test',
     validateBaseUrl: async () => {},
-    fetchImpl: async (url) => {
+    fetchImpl: async url => {
       if (url.endsWith('/v1/superwoman/auth/login')) {
         logins++;
         return response(200, { access_token: 'access-token-test', expires_in: 600 });
@@ -95,4 +95,17 @@ test('adapter rejects insecure API base URLs and unlisted paths', async () => {
     fetchImpl: async () => response(200, { access_token: 'access-token-test', expires_in: 600 }),
   });
   await assert.rejects(() => adapter.request('/arbitrary/path'), /SUPERWOMAN_API_PATH_NOT_ALLOWED/);
+});
+
+test('adapter can be constructed before station credentials are injected', async () => {
+  const env = {};
+  const adapter = createSuperwomanApiAdapter({
+    baseUrl: 'https://superwoman-gmm-api.onrender.com', env,
+    validateBaseUrl: async () => {}, fetchImpl: async () => response(200, {}),
+  });
+  await assert.rejects(() => adapter.getAccessToken(), /GMM_API_OWNER_CREDENTIALS_REQUIRED/);
+  env.GMM_OWNER_ID = 'owner-test';
+  env.GMM_OWNER_PASSWORD = 'secret-test';
+  const token = await adapter.getAccessToken();
+  assert.equal(token, 'access-token-test');
 });
