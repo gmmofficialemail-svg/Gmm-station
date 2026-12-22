@@ -30,9 +30,11 @@ import { parseTrustedFingerprints, createInboundEvidenceVerifier,
 import { directStraightShotReadiness, missingCapability } from './direct-straight-shot.js';
 import { buildDeliveryDoors } from './delivery-doors.js';
 import { architectureCapabilityReport } from './architecture-capabilities.js';
+import { bankCapabilityReport } from './bank-capabilities.js';
 import { createGmmGateway } from './gmm-gateway.js';
 import { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
-import { endpointRecognitionConfig } from './endpoint-recognition.js';
+import { endpointRecognitionConfig, verifyEndpointRecognition,
+  fetchEndpointRecognition } from './endpoint-recognition.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -179,22 +181,36 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // identity, no static credentials from Lilith. A door activates
   // only with outside recognition + bound evidence; until then it
   // fails closed before debit. $350 Venmo is first.
-  // Outside-door adapter registry: no destination adapter code is
-  // registered in this host, so no outside door activates. A future
-  // recognized adapter enters only through this registry with signed
-  // recognition evidence (GMM_DOOR_RECOGNITION_EVIDENCE_JSON map).
+  // Outside-door adapter registry: a destination adapter registers
+  // only with endpoint-bound signed recognition, from
+  // GMM_DOOR_RECOGNITION_EVIDENCE_JSON or the recognition handshake
+  // at the configured destination endpoint. No endpoint/recognition
+  // values configured live means no outside door activates.
   const destinationAdapters = buildDestinationAdapters(env);
   const doorRegistry = createOutsideDoorAdapterRegistry({
     trustedFingerprints, adapters: destinationAdapters,
-    recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {} });
+    recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {},
+    recognitionVerifier: (kind, evidence) =>
+      verifyEndpointRecognition(kind, evidence, { env, trustedFingerprints }),
+    recognitionFetcher: kind =>
+      fetchEndpointRecognition(kind, { env }) });
   const deliveryDoors = buildDeliveryDoors(env, {
-    adapterKinds: doorRegistry.registeredKinds });
+    adapterKinds: () => doorRegistry.registeredKinds });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
-    adapters: doorRegistry.adapters });
+    adapters: () => doorRegistry.adapters });
+  const refreshDoorRecognition = async kind => {
+    const kinds = kind ? [kind]
+      : Object.values(endpointRecognitionConfig(env))
+          .filter(c => c.endpoint_configured &&
+            c.trusted_fingerprint_count > 0)
+          .map(c => c.destination_kind);
+    for (const k of kinds) await doorRegistry.refreshRecognition(k);
+    return doorRegistry.registeredKinds;
+  };
   const venmoDoor = Object.freeze({
-    ready: deliveryDoors.directDeliveryReady('venmo'),
-    missingEnv: deliveryDoors.doorReport().venmo.missing_env,
+    get ready() { return deliveryDoors.directDeliveryReady('venmo'); },
+    get missingEnv() { return deliveryDoors.doorReport().venmo.missing_env; },
   });
 
   return Object.freeze({
@@ -210,11 +226,15 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     railAdapter: Object.freeze({
       railType: 'institution',
       providerId: 'direct_gmm_straight_shot',
-      venmoDoorReady: venmoDoor.ready,
-      venmoDoorMissingEnv: venmoDoor.missingEnv,
-      deliveryDoors: deliveryDoors.doorReport(),
+      get venmoDoorReady() { return venmoDoor.ready; },
+      get venmoDoorMissingEnv() { return venmoDoor.missingEnv; },
+      get deliveryDoors() { return deliveryDoors.doorReport(); },
       directDeliveryReady: kind => deliveryDoors.directDeliveryReady(kind),
-      submit: async args => deliveryDoors.submit(args),
+      refreshDoorRecognition,
+      submit: async args => {
+        await refreshDoorRecognition(args?.destinationKind);
+        return deliveryDoors.submit(args);
+      },
       status: (providerReference, expected) => deliveryDoors.status(providerReference, expected)
     }),
 
@@ -296,6 +316,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     settlementAccountId,
     gmmGateway,
+    refreshDoorRecognition,
     inboundClearingAccountId: inboundEvidenceReady ? inboundClearingAccountId : undefined,
     verifyInboundEvidence,
     evidenceGates: Object.freeze({
@@ -316,6 +337,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       settlementAccountId }) }),
 
     getReadiness: async () => {
+      await refreshDoorRecognition();
       const webhookSecretConfigured = !!(env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) &&
         (env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) !== env.GMM_WORKLOAD_IDENTITY;
       const settlementAccountConfigured = !!settlementAccountId;
@@ -336,6 +358,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         gatewayWired: deliveryDoors.gatewayWired,
         registeredAdapterKinds: deliveryDoors.registeredAdapterKinds,
         architectureCapabilities: architectureCapabilityReport(),
+        bankCapabilities: bankCapabilityReport({ doors: deliveryDoors.doorReport(), gatewayWired: deliveryDoors.gatewayWired, cardsVerified: cardEvidence.report().verified === true, settlementFeedAvailable: settlementFeed.report().verified === true, bankingRailAuthorized: bankingRailReport.authorized === true, deployed: true }),
         model: architectureCapabilityReport().model,
         bankLevel: architectureCapabilityReport().bank_level,
         insideBankLevel: architectureCapabilityReport().inside_bank_level,

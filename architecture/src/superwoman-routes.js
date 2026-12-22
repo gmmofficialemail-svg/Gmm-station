@@ -124,6 +124,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         gateway_wired: readiness?.gatewayWired === true,
         registered_adapter_kinds: readiness?.registeredAdapterKinds ?? [],
         architecture_capabilities: readiness?.architectureCapabilities ?? null,
+        bank_capabilities: readiness?.bankCapabilities ?? null,
         model: readiness?.model ?? readiness?.architectureCapabilities?.model ?? null,
         bank_level: readiness?.bankLevel ?? readiness?.architectureCapabilities?.bank_level ?? null,
         inside_bank_level: readiness?.insideBankLevel ?? readiness?.architectureCapabilities?.inside_bank_level ?? null,
@@ -254,6 +255,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.map(item=>({ id:item.id, name:item.name, module:item.module, counted_as_architecture:false })),
           placement:architecturePlacement(),
           account_capabilities:gmmAccountCapabilities(),
+          bank_capabilities:(await getReadiness?.())?.bankCapabilities ?? null,
           counts:{ owner_architectures:GMM_ARCHITECTURES.length, video_architectures:VIDEO_ARCHITECTURES.length, steel_architectures:STEEL_ARCHITECTURES.length, gmm_implementation_architecture:1, supplemental_components:GMM_SUPPLEMENTAL_ARCHITECTURES.length, total_architectures:ALL_GMM_ARCHITECTURES.length }
         });
       }

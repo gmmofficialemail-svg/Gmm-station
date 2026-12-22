@@ -309,7 +309,8 @@ export function createCardEvidenceVerifiers({ trustedFingerprints = [], clock } 
  * recognition) stays not activated.
  */
 export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], adapters = {},
-  recognitionEvidence = {}, clock } = {}) {
+  recognitionEvidence = {}, clock, recognitionVerifier = null,
+  recognitionFetcher = null } = {}) {
   const verifyRecognition = (kind, evidence, adapterId) => {
     const k = normalizeDestinationKind(kind);
     const p = verifyBoundEvidence(evidence, {
@@ -327,26 +328,48 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
 
   const registered = {};
   const recognition = {};
-  for (const kind of EXTERNAL_DESTINATION_KINDS) {
+  const register = (kind, rec) => {
     const adapter = adapters[kind];
-    const rec = verifyRecognition(kind, recognitionEvidence[kind], adapter?.adapterId);
-    recognition[kind] = rec;
-    if (adapter && typeof adapter.submit === 'function' && adapter.configured !== false && rec) {
+    recognition[kind] = rec ?? null;
+    if (adapter && typeof adapter.submit === 'function' &&
+        adapter.configured !== false && rec &&
+        (!rec.adapterId || !adapter.adapterId || rec.adapterId === adapter.adapterId) &&
+        str(rec.recognitionReference)) {
       registered[kind] = Object.freeze({ ...adapter,
         recognitionVerified: true, recognitionReference: rec.recognitionReference });
+      return true;
     }
+    delete registered[kind];
+    return false;
+  };
+  for (const kind of EXTERNAL_DESTINATION_KINDS) {
+    const adapter = adapters[kind];
+    const rec = recognitionVerifier
+      ? recognitionVerifier(kind, recognitionEvidence[kind], adapter)
+      : verifyRecognition(kind, recognitionEvidence[kind], adapter?.adapterId);
+    register(kind, rec);
   }
-  const registeredKinds = Object.freeze(Object.keys(registered));
+  const registeredKinds = () => Object.freeze(Object.keys(registered));
   return Object.freeze({
-    adapters: Object.freeze(registered),
-    registeredKinds,
+    get adapters() { return Object.freeze({ ...registered }); },
+    get registeredKinds() { return registeredKinds(); },
     verifyRecognition,
+    async refreshRecognition(kind) {
+      const k = normalizeDestinationKind(kind);
+      if (!EXTERNAL_DESTINATION_KINDS.includes(k) || registered[k]) {
+        return Boolean(registered[k]);
+      }
+      if (typeof recognitionFetcher !== 'function') return false;
+      let rec = null;
+      try { rec = await recognitionFetcher(k); } catch { rec = null; }
+      return register(k, rec);
+    },
     doorReport() {
       const out = {};
       for (const kind of EXTERNAL_DESTINATION_KINDS) {
         const hasAdapter = typeof adapters[kind]?.submit === 'function';
         const rec = recognition[kind];
-        const activated = registeredKinds.includes(kind);
+        const activated = registeredKinds().includes(kind);
         out[kind] = Object.freeze({
           destination_kind: kind, code_open: true,
           adapter_registered: activated,
