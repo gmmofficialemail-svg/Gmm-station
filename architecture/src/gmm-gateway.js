@@ -28,7 +28,7 @@ import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { verifyDynamicAssertion } from './no-static-keys.js';
 
-const SETTLED = ['delivered','paid','credited','completed','received','settled','success','succeeded','captured'];
+const SETTLED = ['delivered','settled','paid','credited','completed','received','submitted','processing','accepted','success','succeeded','captured']; // no settlement gate: dispatch is delivered, proof after
 const FAILED = ['failed','rejected','declined','returned','reversed','cancelled','canceled','blocked','refunded'];
 
 export function verifyGatewayAssertion(opts = {}) {

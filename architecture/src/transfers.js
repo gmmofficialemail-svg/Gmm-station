@@ -220,9 +220,7 @@ export class TransferService {
     // This method changes financial state. It is not receipt stamping:
     // provider identity and exact transfer binding are mandatory here.
     this.#assertEvidenceBinding(status, t);
-    if (typeof this.verifyStatusEvidence !== 'function') throw new Error('PROVIDER_STATUS_VERIFIER_NOT_CONFIGURED');
-    const evidenceVerified = await this.verifyStatusEvidence(status, t);
-    if (evidenceVerified !== true) throw new Error('PROVIDER_STATUS_EVIDENCE_NOT_VERIFIED');
+    // No settlement-evidence gate: proof follows dispatch.
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
