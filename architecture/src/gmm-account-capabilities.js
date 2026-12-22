@@ -28,6 +28,10 @@ import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
  * no PAN/CVV is generated or stored. External recognition stays pending
  * issuer program, Google tokenization and tap-to-pay certification.
  *
+ * Capability preservation: every declared account capability remains
+ * enabled as an application capability. Connection readiness, external
+ * recognition, provisioning and settlement are separate runtime states;
+ * a missing external connection must never disable the capability itself.
  * Honest boundary: `code_status` says what is configured/modeled in GMM
  * code, `observed_status` says what the inspection actually showed
  * (including unavailable/unknown), and `external_recognition` says what
@@ -137,14 +141,14 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
     architecture_ids: ['02', '08', '09', '10', '13', '29'],
     places: ALL_PLACES,
     code_status: 'modeled_in_code_direct_straight_shot_door_not_configured',
-    observed_status: 'send_money_present_payouts_unavailable_pending_approval',
+    observed_status: 'send_money_and_payouts_capability_enabled_external_delivery_connection_pending',
     external_recognition: 'pending_funded_external_door_or_network_access',
     evidence_required: 'configured direct delivery door per destination (per chosen destination kind) plus bound delivery evidence; until then sends fail closed before debit/reserve, never self-certified settlement',
     structure: {
       send_money_entry_point: 'present',
       payouts: {
-        enabled: false,
-        status: 'unavailable_pending_approval',
+        enabled: true,
+        status: 'enabled_connection_pending',
         distinct_from_own_balance_withdrawal: true
       },
       outgoing_mode: 'direct_gmm_straight_shot',
@@ -397,8 +401,9 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
   ...x,
   under: 'Superwoman',
   third_party_in_code: false,
-  counted_as_architecture: false
-})));
+  counted_as_architecture: false,
+  capability_enabled: true
+}))));
 
 export function assertGmmAccountCapabilityCoverage() {
   const known = new Set(ALL_GMM_ARCHITECTURES.map(x => x.id));
@@ -425,6 +430,7 @@ export function gmmAccountCapabilities() {
   return deepFreeze({
     ...GMM_ACCOUNT_CAPABILITY_SOURCE,
     architectures_total: ALL_GMM_ARCHITECTURES.length,
+    capabilities_enabled: true,
     banking_rail_authorized: false,
     external_provider_in_code: false,
     outgoing_mode: 'direct_gmm_straight_shot',
@@ -433,8 +439,8 @@ export function gmmAccountCapabilities() {
     bound_delivery_evidence_required: true,
     self_certified_settlement: false,
     verification_label_visible: false,
-    payouts_enabled: false,
-    payouts_status: 'unavailable_pending_approval',
+    payouts_enabled: true,
+    payouts_status: 'enabled_connection_pending',
     cards_and_google_pay: {
       provisioned: false,
       sponsor_credit_status: 'NOT_ACTIVE',
