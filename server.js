@@ -36,7 +36,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
-const net = require('node:net');\nconst { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
+const net = require('node:net');
+const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
