@@ -85,9 +85,11 @@ export function directDestinations(readyKinds = []) {
 }
 export function directStraightShotReadiness(readyKinds = []) {
   const destinations = directDestinations(readyKinds);
+  // Global readiness means at least one external destination is usable.
+  // Individual destination readiness remains authoritative for each send.
   const externalReady = DESTINATION_KINDS
     .filter(k => k !== 'gmm_account')
-    .every(k => destinations[k].direct_ready);
+    .some(k => destinations[k].direct_ready);
   return Object.freeze({
     outgoing_mode: OUTGOING_MODE,
     endpoint_status: 'direct_gmm_straight_shot',
@@ -98,6 +100,5 @@ export function directStraightShotReadiness(readyKinds = []) {
       .flatMap(k => destinations[k].missing),
     external_provider_in_code: false,
     architectures_total: 31,
-    banking_rail_authorized: false
   });
 }
