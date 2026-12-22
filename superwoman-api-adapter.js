@@ -8,7 +8,8 @@ const API_PATHS = Object.freeze({
   login: '/v1/superwoman/auth/login',
   resolveRoutingCode: '/v1/superwoman/accounts/resolve-routing-code',
   deliveries: '/api/source/v1/superwoman/deliveries',
-  payoutDeliver: '/api/source/v1/superwoman/payouts/deliver',\n  payoutCancel: '/api/source/v1/superwoman/payouts/external-cancel',
+  payoutDeliver: '/api/source/v1/superwoman/payouts/deliver',
+  payoutCancel: '/api/source/v1/superwoman/payouts/external-cancel',
   settlementTransfers: '/api/source/v1/superwoman/settlement-gateway/transfers',
 });
 
