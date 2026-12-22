@@ -124,7 +124,9 @@ test('adapter can be constructed before station credentials are injected', async
   const env = {};
   const adapter = createSuperwomanApiAdapter({
     baseUrl: 'https://superwoman-gmm-api.onrender.com', env,
-    validateBaseUrl: async () => {}, fetchImpl: async () => response(200, {}),
+    validateBaseUrl: async () => {}, fetchImpl: async url => url.endsWith('/v1/superwoman/auth/login')
+      ? response(200, { access_token: 'access-token-test', expires_in: 600 })
+      : response(200, {}),
   });
   await assert.rejects(() => adapter.getAccessToken(), /GMM_API_OWNER_CREDENTIALS_REQUIRED/);
   env.GMM_OWNER_ID = 'owner-test';
