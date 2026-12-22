@@ -149,7 +149,17 @@ export class TransferService {
           } else { this.#transition(current,'ambiguous'); current.lastErrorCode='RAIL_ACCEPTANCE_UNCONFIRMED'; }
           return;
         }
-        current.providerReference=result.providerReference; current.providerRecipientReference=recipientReference; this.#transition(current,'submitted');
+        current.providerReference=result.providerReference; current.providerRecipientReference=recipientReference;
+        // Lilith's order: dispatch first, settlement evidence after.
+        // No reserved pause: an accepted Superwoman dispatch debits the
+        // source and moves funds to settlement immediately; external
+        // proof/recognition follows and never gates the money leaving.
+        if (this.settlementAccountId && this.settlementAccountId !== current.sourceAccountId) {
+          this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`settlement:${current.id}:dispatch` });
+          current.dispatchSettled = true;
+          current.settlementStatus = 'settlement_after_dispatch_proof_pending';
+        }
+        this.#transition(current,'submitted');
       });
       return this.get(transferId);
     } catch (err) {
@@ -222,7 +232,8 @@ export class TransferService {
         if (!settlementAccountId || settlementAccountId === current.sourceAccountId) {
           throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
         }
-        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
+        if (!current.dispatchSettled) this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
+        current.settlementStatus = 'settled_with_proof';
         if (current.state !== 'settled') this.#transition(current,'settled');
       } else if (status.state === 'processing') {
         if (current.state !== 'processing') this.#transition(current,'processing');
