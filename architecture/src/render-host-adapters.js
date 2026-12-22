@@ -327,7 +327,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       ].filter(Boolean);
       const direct = directStraightShotReadiness(deliveryDoors.readyKinds);
       return Object.freeze({
-        ready: false,
+        // Readiness follows the actual delivery-door registry; settlement-feed
+        // availability is reported separately and is never a pre-send gate.
+        ready: direct.direct_ready && configured,
         outgoingMode: 'direct_gmm_straight_shot',
         endpointStatus: direct.endpoint_status,
         directReady: direct.direct_ready,
@@ -349,7 +351,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         architecturesTotal: 31,
         bankingRailAuthorized: bankingRailReport.authorized === true,
         bankingRailGate: bankingRailReport,
-        settlementFeedAvailable: false,
+        settlementFeedAvailable: settlementFeed.configured,
         settlementFeed: settlementFeed.report(),
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
