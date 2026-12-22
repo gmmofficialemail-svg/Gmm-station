@@ -49,3 +49,20 @@ test('unbound adapter evidence ambiguous, never delivered', async () => {
   const r=await gw.handleDeliver(payload,a.assertion,a.publicKey);
   assert.equal(r.httpStatus,502); assert.equal(r.body.status,'ambiguous');
 });
+import { createSuperwomanRouteHandler } from '../src/superwoman-routes.js';
+test('gateway HTTP route wired: assertion auth, no adapter not_sent', async () => {
+  const gw = createGmmGateway(gwOpts({}));
+  const handle = createSuperwomanRouteHandler({
+    gmm: { createTransfer(){}, executeTransfer(){}, reconcileTransfer(){}, getTransfer(){} },
+    authenticateOwner: async () => ({ authenticated:false }),
+    gmmGateway: gw });
+  const r = await handle({ method:'POST', path:'/v1/gmm/gateway/deliver',
+    headers:{ 'x-gmm-assertion':a.assertion, 'x-gmm-workload-public-key':a.publicKey },
+    body: JSON.parse(payload), rawBody: payload });
+  assert.equal(r.status, 503);
+  assert.equal(r.body.status, 'not_sent');
+  assert.equal(r.body.reason, 'venmo_delivery_door_not_configured');
+  const bad = await handle({ method:'POST', path:'/v1/gmm/gateway/deliver',
+    headers:{}, body: JSON.parse(payload), rawBody: payload });
+  assert.equal(bad.status, 401);
+});

@@ -1,8 +1,6 @@
 /**
  * Architecture 03 — No Static Keys (Superwoman, 31 architectures).
  *
- * Lilith: "No static keys architecture I don't need any credentials"
- * and "My architectures gives me the capabilities to do that."
  *
  * GMM-side door authentication therefore uses a dynamic workload
  * identity: an ephemeral Ed25519 keypair generated in memory for

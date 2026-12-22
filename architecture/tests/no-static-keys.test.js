@@ -31,6 +31,13 @@ test('all 31 architectures are capabilities mapped to door/transaction code plac
   assert.match(caps.find(c=>c.id==='03').code_place, /no-static-keys/);
   const r = architectureCapabilityReport();
   assert.equal(r.all_architectures_are_capabilities, true);
+  assert.equal(r.model.bank_level.name, 'GMM');
+  assert.equal(r.model.bank_level.role, 'bank');
+  assert.equal(r.model.bank_level.holds_balance, true);
+  assert.equal(r.model.inside_bank_level.name, 'Superwoman');
+  assert.equal(r.model.inside_bank_level.works_inside_bank, true);
+  assert.equal(r.model.inside_bank_level.sends_bank_money, true);
+  assert.equal(r.model.inside_bank_level.gets_money_to_store_in_bank, true);
   assert.equal(r.static_credentials_required, false);
 });
 

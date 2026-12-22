@@ -2,6 +2,7 @@ import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES,
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js';
 import { displayStatus, endpointStatus, directStraightShotReadiness } from './direct-straight-shot.js';
+import { verifyGatewayAssertion } from './gmm-gateway.js';
 
 /**
  * Superwoman's existing production route contract, implemented as a
@@ -39,10 +40,12 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   cards: '/v1/superwoman/cards',
   cardAction: '/v1/superwoman/cards/action',
   reconciliationRun: '/v1/superwoman/reconciliation/run',
-  recoveryRun: '/v1/superwoman/recovery/run'
+  recoveryRun: '/v1/superwoman/recovery/run',
+  gatewayDeliver: '/v1/gmm/gateway/deliver',
+  gatewayStatus: '/v1/gmm/gateway/status'
 });
 
-export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, paypalWebhookHandler = null }) {
+export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, paypalWebhookHandler = null, gmmGateway = null }) {
   if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function' || typeof gmm.getTransfer !== 'function') {
     throw new Error('GMM_ROUTE_FACADE_REQUIRED');
   }
@@ -51,7 +54,35 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
   return async function handleSuperwomanRoute({ method = 'GET', path, headers = {}, body = {}, rawBody = '', query = {}, ip = 'unknown' } = {}) {
     const route = String(path ?? '').split('?')[0];
     const verb = String(method).toUpperCase();
-    if (!Object.values(SUPERWOMAN_ROUTE_PATHS).includes(route)) return response(404, { error: 'ROUTE_NOT_FOUND' });
+    const gatewayStatusRef = route.startsWith(SUPERWOMAN_ROUTE_PATHS.gatewayStatus + '/')
+      ? decodeURIComponent(route.slice(SUPERWOMAN_ROUTE_PATHS.gatewayStatus.length + 1)) : null;
+    if (!gatewayStatusRef && !Object.values(SUPERWOMAN_ROUTE_PATHS).includes(route)) return response(404, { error: 'ROUTE_NOT_FOUND' });
+
+    if (route === SUPERWOMAN_ROUTE_PATHS.gatewayDeliver && verb === 'POST') {
+      if (!gmmGateway || typeof gmmGateway.handleDeliver !== 'function') return response(503, { accepted:false, reason:'GATEWAY_NOT_WIRED', status:'not_sent' });
+      const r = await gmmGateway.handleDeliver(rawBody,
+        headers['x-gmm-assertion'] ?? headers['X-GMM-Assertion'],
+        headers['x-gmm-workload-public-key'] ?? headers['X-GMM-Workload-Public-Key']);
+      return response(r.httpStatus, r.body);
+    }
+    if (gatewayStatusRef && verb === 'GET') {
+      if (!gmmGateway || typeof gmmGateway.handleStatus !== 'function') return response(503, { accepted:false, reason:'GATEWAY_NOT_WIRED' });
+      const expected = { transferId: query.transfer_id ?? headers['x-gmm-transfer-id'],
+        amountMinor: Number(query.amount_minor), recipientReference: query.recipient_reference ?? null,
+        destinationKind: query.destination_kind ?? headers['x-gmm-destination-kind'] };
+      const payload = JSON.stringify({ provider_reference: gatewayStatusRef,
+        transfer_id: expected.transferId, amount_minor: expected.amountMinor,
+        currency: 'USD', destination_kind: expected.destinationKind,
+        recipient_reference: expected.recipientReference });
+      const verified = verifyGatewayAssertion({
+        assertion: headers['x-gmm-assertion'] ?? headers['X-GMM-Assertion'],
+        publicKey: headers['x-gmm-workload-public-key'] ?? headers['X-GMM-Workload-Public-Key'],
+        trustedFingerprints: gmmGateway.trustedFingerprints ?? [],
+        destinationKind: expected.destinationKind, transferId: expected.transferId, payload });
+      if (!verified) return response(401, { accepted:false, reason:'GATEWAY_ASSERTION_INVALID' });
+      const r = await gmmGateway.handleStatus(gatewayStatusRef, expected);
+      return response(r.httpStatus, r.body);
+    }
 
     if (route === SUPERWOMAN_ROUTE_PATHS.authLogin && verb === 'POST') {
       if (typeof authenticateOwner.login !== 'function') return response(503,{ error:'OWNER_SIGN_IN_NOT_CONFIGURED' });
@@ -102,6 +133,15 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         direct_ready: readiness?.directReady === true,
         venmo_direct_ready: readiness?.venmoDirectReady === true,
         destinations: readiness?.destinations ?? directStraightShotReadiness().destinations,
+        delivery_doors: readiness?.deliveryDoors ?? null,
+        gateway_wired: readiness?.gatewayWired === true,
+        registered_adapter_kinds: readiness?.registeredAdapterKinds ?? [],
+        architecture_capabilities: readiness?.architectureCapabilities ?? null,
+        model: readiness?.model ?? readiness?.architectureCapabilities?.model ?? null,
+        bank_level: readiness?.bankLevel ?? readiness?.architectureCapabilities?.bank_level ?? null,
+        inside_bank_level: readiness?.insideBankLevel ?? readiness?.architectureCapabilities?.inside_bank_level ?? null,
+        authentication: readiness?.authentication ?? 'dynamic_workload_identity_no_static_keys',
+        static_credentials_required: false,
         direct_missing: readiness?.directMissing ?? directStraightShotReadiness().missing,
         external_provider_in_code: false,
         architectures_total: ALL_GMM_ARCHITECTURES.length,

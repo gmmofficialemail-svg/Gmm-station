@@ -5,8 +5,7 @@
  * execution/gateway, 11 delivery lifecycle, 12 reconciliation,
  * 13 delivery endpoint, 31 Growth Mastery Minds).
  *
- * Lilith: open all the doors that deliver to the destination from
- * her GMM balance. Every RECIPIENT_KIND in code gets a door:
+ * Every RECIPIENT_KIND in code gets a door:
  * card, bank, venmo, western_union, moneygram, cash_app, onepay,
  * plus gmm_account (journal-posted inside GMM, internal-transfers.js).
  * GMM straight shot to the chosen destination: no outside-app
@@ -88,7 +87,10 @@ function boundEvidence(j, expected) {
 }
 
 export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
-  identity = createDynamicWorkloadIdentity() } = {}) {
+  identity = createDynamicWorkloadIdentity(), adapterKinds = [] } = {}) {
+  const registeredAdapters = new Set([...adapterKinds]
+    .map(k => normalizeDestinationKind(k))
+    .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
   const config = deliveryDoorConfig(env);
   const assertionHeaders = (payload, kind, transferId, idempotencyKey) => {
     const a = identity.signAssertion({ destinationKind: kind,
@@ -97,10 +99,18 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       'X-GMM-Workload-Public-Key': a.publicKey,
       'X-GMM-Workload-Fingerprint': a.fingerprint };
   };
-  const doorReady = kind => {
+  const doorConfigured = kind => {
     const k = normalizeDestinationKind(kind);
     return k === 'gmm_account' ||
       (config.gatewayReady && config.supported.includes(k));
+  };
+  // Activation requires a registered destination adapter (outside
+  // recognition) in the gateway. Gateway URL + destination list alone
+  // configure the door; they never activate it.
+  const doorReady = kind => {
+    const k = normalizeDestinationKind(kind);
+    return k === 'gmm_account' ||
+      (doorConfigured(k) && registeredAdapters.has(k));
   };
   const doors = {
     railType: 'institution',
@@ -111,22 +121,30 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     workloadFingerprint: identity.fingerprint,
     missingEnv: config.missing,
     supportedDestinations: config.supported,
+    registeredAdapterKinds: Object.freeze([...registeredAdapters]),
+    gatewayWired: config.gatewayReady,
     readyKinds: Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))),
     directDeliveryReady: doorReady,
     doorReport() {
       const out = {};
       for (const kind of DESTINATION_KINDS) {
         const ready = doorReady(kind);
+        const configured = doorConfigured(kind);
         out[kind] = Object.freeze({
           destination_kind: kind,
           endpoint_status: `direct_gmm_to_${kind}`,
           code_open: true, architecture: 3,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
-          configured: ready,
+          configured,
+          gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
+          adapter_registered: kind === 'gmm_account' ? true : registeredAdapters.has(kind),
+          activated: ready,
           direct_ready: ready,
-          missing: ready ? [] : [missingCapability(kind)],
-          missing_env: ready || kind === 'gmm_account' ? [] :
+          missing: ready ? [] : [configured
+            ? `${kind}_outside_recognition_or_evidence_missing`
+            : missingCapability(kind)],
+          missing_env: configured || kind === 'gmm_account' ? [] :
             [...config.missing,
               ...(config.gatewayReady && !config.supported.includes(kind)
                 ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])],
@@ -206,7 +224,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       }
       const url = config.statusUrl
         ? config.statusUrl.replace('{reference}', encodeURIComponent(providerReference))
-        : `${config.url.replace(/\/$/, '')}/status/${encodeURIComponent(providerReference)}`;
+        : `${config.url.replace(/\/$/, '').replace(/\/deliver$/, '')}/status/${encodeURIComponent(providerReference)}`;
       if (!isPublicHttpsUrl(url)) throw new Error('DELIVERY_DOOR_STATUS_URL_INVALID');
       const payload = JSON.stringify({ provider_reference: providerReference,
         transfer_id: expected.transferId, amount_minor: expected.amountMinor,

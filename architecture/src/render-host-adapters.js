@@ -28,6 +28,7 @@ import { PayPalPayoutAdapter } from './paypal-payouts.js';
 import { directStraightShotReadiness, missingCapability } from './direct-straight-shot.js';
 import { buildDeliveryDoors } from './delivery-doors.js';
 import { architectureCapabilityReport } from './architecture-capabilities.js';
+import { createGmmGateway } from './gmm-gateway.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -174,7 +175,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // identity, no static credentials from Lilith. A door activates
   // only with outside recognition + bound evidence; until then it
   // fails closed before debit. $350 Venmo is first.
-  const deliveryDoors = buildDeliveryDoors(env);
+  const gatewayAdapters = Object.freeze({});
+  const deliveryDoors = buildDeliveryDoors(env, {
+    adapterKinds: Object.keys(gatewayAdapters) });
+  const gmmGateway = createGmmGateway({
+    trustedFingerprints: [deliveryDoors.workloadFingerprint],
+    adapters: gatewayAdapters });
   const venmoDoor = Object.freeze({
     ready: deliveryDoors.directDeliveryReady('venmo'),
     missingEnv: deliveryDoors.doorReport().venmo.missing_env,
@@ -280,6 +286,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     }),
 
     settlementAccountId,
+    gmmGateway,
     paypalPayoutAdapter,
     paypalRecipientVerifier,
     paypalSettlementAccountId: paypalConfigured ? env.PAYPAL_SETTLEMENT_ACCOUNT_ID : null,
@@ -304,7 +311,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         venmoDirectReady: venmoDoor.ready,
         venmoDoorMissingEnv: venmoDoor.missingEnv,
         deliveryDoors: deliveryDoors.doorReport(),
+        gatewayWired: deliveryDoors.gatewayWired,
+        registeredAdapterKinds: deliveryDoors.registeredAdapterKinds,
         architectureCapabilities: architectureCapabilityReport(),
+        model: architectureCapabilityReport().model,
+        bankLevel: architectureCapabilityReport().bank_level,
+        insideBankLevel: architectureCapabilityReport().inside_bank_level,
         authentication: 'dynamic_workload_identity_no_static_keys',
         staticCredentialsRequired: false,
         deliveryDoorMissingEnv: deliveryDoors.missingEnv,
@@ -317,9 +329,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
-        detail: deliveryDoors.gatewayReady
-          ? 'Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'Direct GMM straight shot: all 31 architectures are capabilities configured into door/transaction places; Architecture 03 No Static Keys uses dynamic workload identity, no static credentials. Outside doors are not activated without outside recognition/bound evidence, so sends fail closed before debit/reserve. Door config missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
+        detail: deliveryDoors.readyKinds.length
+          ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
+          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: all 31 architectures are capabilities configured into door/transaction places; Architecture 03 No Static Keys uses dynamic workload identity, no static credentials. Outside doors are not activated without outside recognition/bound evidence, so sends fail closed before debit/reserve. Door config missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
       });
     },
 

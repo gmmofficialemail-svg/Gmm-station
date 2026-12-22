@@ -63,6 +63,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
       typeof adapters[k].submit === 'function'));
   return Object.freeze({
     registeredKinds: registered,
+    trustedFingerprints: Object.freeze([...trustedFingerprints]),
     doorReport() {
       const out = {};
       for (const kind of EXTERNAL_DESTINATION_KINDS) {

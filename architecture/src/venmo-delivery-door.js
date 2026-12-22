@@ -5,17 +5,18 @@
  */
 import { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
 
-export function venmoDoorConfig(env = {}) {
+export function venmoDoorConfig(env = {}, { adapterKinds = [] } = {}) {
   const c = deliveryDoorConfig(env);
-  const ready = c.gatewayReady && c.supported.includes('venmo');
-  return Object.freeze({ ready, missing: ready ? [] : c.missing,
+  const configured = c.gatewayReady && c.supported.includes('venmo');
+  const ready = configured && adapterKinds.includes('venmo');
+  return Object.freeze({ ready, configured, missing: configured ? [] : c.missing,
     url: c.url, statusUrl: c.statusUrl, architecture: 3,
     authentication: c.authentication, staticCredentialsRequired: false });
 }
 
 export function buildVenmoDeliveryDoor(env = {}, opts = {}) {
   const doors = buildDeliveryDoors(env, opts);
-  const config = venmoDoorConfig(env);
+  const config = venmoDoorConfig(env, opts);
   return Object.freeze({
     railType: 'institution',
     providerId: 'direct_gmm_straight_shot',

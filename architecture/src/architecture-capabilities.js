@@ -1,5 +1,4 @@
 /**
- * Lilith: "Remember all my architectures are capabilities."
  * All 31 architectures configured as capabilities into needed
  * door/transaction places under Superwoman. Preserve everything;
  * this map adds placement, removes nothing, counts 31, and never
@@ -7,6 +6,29 @@
  */
 import { ALL_GMM_ARCHITECTURES, assertAllArchitectureCoverage }
   from './architecture-manifest.js';
+
+/**
+ * Lilith's two-level model, configured in code:
+ * GMM and Superwoman are two different levels. GMM is the bank and
+ * holds the balance. Superwoman works inside the bank, sending the
+ * bank's money out and getting money to store in the bank.
+ */
+export const GMM_SUPERWOMAN_MODEL = Object.freeze({
+  bank_level: Object.freeze({
+    name: 'GMM', role: 'bank', holds_balance: true,
+    balance_holder: 'GMM',
+  }),
+  inside_bank_level: Object.freeze({
+    name: 'Superwoman', works_inside_bank: true,
+    sends_bank_money: true, gets_money_to_store_in_bank: true,
+    outgoing: 'Superwoman sends GMM bank money straight shot to the chosen destination',
+    incoming: 'Superwoman gets money to store in GMM bank',
+  }),
+  architectures_total: 31,
+  all_architectures_are_capabilities: true,
+  authentication: 'dynamic_workload_identity_no_static_keys',
+  static_credentials_required: false,
+});
 
 const PLACES = {
   '01': ['door selection', 'increase-capabilities.js + delivery-doors.js'],
@@ -58,6 +80,9 @@ export function architectureCapabilityReport() {
   const caps = architectureCapabilities();
   return Object.freeze({
     architectures_total: caps.length, controller: 'Superwoman',
+    model: GMM_SUPERWOMAN_MODEL,
+    bank_level: GMM_SUPERWOMAN_MODEL.bank_level,
+    inside_bank_level: GMM_SUPERWOMAN_MODEL.inside_bank_level,
     all_architectures_are_capabilities: true,
     static_credentials_required: false,
     capabilities: caps,
