@@ -85,7 +85,7 @@ test('adapter does not retry a non-idempotent POST after 401', async () => {
   assert.equal(posts, 1);
 });
 
-test('adapter rejects insecure API base URLs and unlisted paths', () => {
+test('adapter rejects insecure API base URLs and unlisted paths', async () => {
   assert.throws(() => createSuperwomanApiAdapter({
     baseUrl: 'http://example.com', ownerId: 'owner', password: 'password',
   }), /GMM_API_BASE_URL_NOT_PUBLIC_HTTPS/);
@@ -94,5 +94,5 @@ test('adapter rejects insecure API base URLs and unlisted paths', () => {
     ownerId: 'owner', password: 'password', validateBaseUrl: async () => {},
     fetchImpl: async () => response(200, { access_token: 'access-token-test', expires_in: 600 }),
   });
-  assert.rejects(() => adapter.request('/arbitrary/path'), /SUPERWOMAN_API_PATH_NOT_ALLOWED/);
+  await assert.rejects(() => adapter.request('/arbitrary/path'), /SUPERWOMAN_API_PATH_NOT_ALLOWED/);
 });
