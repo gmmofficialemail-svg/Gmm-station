@@ -207,7 +207,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     identity: doorIdentity,
     adapterKinds: () => doorRegistry.registeredKinds });
   const destinationEndpoints = createDestinationEndpoints({
-    trustedFingerprints: [doorIdentity.fingerprint] });
+    trustedFingerprints: [doorIdentity.fingerprint],
+    configuredKinds: Object.entries(destinationAdapterConfig(env))
+      .filter(([, v]) => v.configured).map(([k]) => k) });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
     adapters: () => doorRegistry.adapters });
@@ -359,7 +361,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       // funds, authorization and recipient checks remain enforced downstream.
       const direct = directStraightShotReadiness(deliveryDoors.readyKinds);
       return Object.freeze({
-        // Readiness means at least one recognized external delivery door is
+        // Readiness means at least one activated external delivery door is
         // available. It does not certify a particular transfer or settlement.
         ready: direct.direct_ready,
         outgoingMode: 'direct_gmm_straight_shot',
@@ -406,7 +408,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         webhookSecretConfigured,
         detail: deliveryDoors.readyKinds.length
           ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently recognized and ready. Each destination remains closed until its own adapter and recognition evidence are configured. Missing: ' + direct.missing.join(', ') + '.'
+          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently configured and ready. Each destination activates once its endpoint adapter is configured; recognition/proof follows activation. Missing: ' + direct.missing.join(', ') + '.'
       });
     },
 

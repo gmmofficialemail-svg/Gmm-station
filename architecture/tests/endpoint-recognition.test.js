@@ -64,7 +64,7 @@ test('unconfigured endpoint adapter never registers', () => {
     .includes('venmo_destination_endpoint_not_configured'));
 });
 
-test('recognition handshake refresh opens only the recognized door', async () => {
+test('configured door activates first, recognition handshake verifies after', async () => {
   const { buildDeliveryDoors } = await import('../src/delivery-doors.js');
   const { createGmmGateway } = await import('../src/gmm-gateway.js');
   const adapters = buildDestinationAdapters(env, {
@@ -80,7 +80,9 @@ test('recognition handshake refresh opens only the recognized door', async () =>
     recognitionFetcher: kind => fetchEndpointRecognition(kind, {
       env, fetchImpl: async () => ({ ok: true, status: 200,
         json: async () => envelope(payload) }) }) });
-  assert.deepEqual(registry.registeredKinds, []);
+  assert.deepEqual(registry.registeredKinds, ['venmo']);
+  assert.equal(registry.doorReport().venmo.recognition_status,
+    'pending_after_activation');
   const doors = buildDeliveryDoors({
     GMM_RAIL_WEBHOOK_URL: 'https://gateway.example.test/v1/gmm/gateway/deliver',
     GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo,bank' },
@@ -88,8 +90,9 @@ test('recognition handshake refresh opens only the recognized door', async () =>
   const gateway = createGmmGateway({
     trustedFingerprints: [doors.workloadFingerprint],
     adapters: () => registry.adapters });
-  assert.equal(doors.directDeliveryReady('venmo'), false);
+  assert.equal(doors.directDeliveryReady('venmo'), true);
   assert.equal(await registry.refreshRecognition('venmo'), true);
+  assert.equal(registry.doorReport().venmo.recognition_verified, true);
   assert.deepEqual(registry.registeredKinds, ['venmo']);
   assert.equal(doors.directDeliveryReady('venmo'), true);
   assert.equal(doors.directDeliveryReady('bank'), false);
@@ -98,7 +101,7 @@ test('recognition handshake refresh opens only the recognized door', async () =>
   assert.equal(gateway.doorReport().bank.activated, false);
 });
 
-test('unbound recognition evidence never registers a configured adapter', () => {
+test('unbound recognition evidence never verifies, door stays activated pending proof', () => {
   const adapters = buildDestinationAdapters(env);
   const registry = createOutsideDoorAdapterRegistry({
     trustedFingerprints: [signer.fingerprint], adapters,
@@ -106,6 +109,9 @@ test('unbound recognition evidence never registers a configured adapter', () => 
       { ...payload, endpoint_url: 'https://other.example/deliver' }) },
     recognitionVerifier: (kind, evidence) =>
       verifyEndpointRecognition(kind, evidence, { env }) });
-  assert.deepEqual(registry.registeredKinds, []);
+  assert.deepEqual(registry.registeredKinds, ['venmo']);
+  assert.equal(registry.doorReport().venmo.activated, true);
   assert.equal(registry.doorReport().venmo.recognition_verified, false);
+  assert.equal(registry.doorReport().venmo.recognition_status,
+    'pending_after_activation');
 });

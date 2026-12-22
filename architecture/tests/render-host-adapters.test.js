@@ -221,6 +221,34 @@ test('server starts with the deployment adapters and readiness honestly returns 
   }
 });
 
+test('configured seven doors activate, recognition pending after activation', async () => {
+  const kinds = ['bank','venmo','card','western_union','moneygram','cash_app','onepay'];
+  const env = {
+    GMM_RAIL_WEBHOOK_URL: 'https://superwoman-gmm-api.onrender.com/v1/gmm/gateway/deliver',
+    GMM_RAIL_SUPPORTED_DESTINATIONS: kinds.join(','),
+    ...Object.fromEntries(kinds.map(kind => [
+      `GMM_DESTINATION_${kind.toUpperCase()}_URL`,
+      `https://superwoman-gmm-api.onrender.com/v1/gmm/destinations/${kind}/deliver`])),
+  };
+  const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env });
+  const readiness = await adapters.getReadiness();
+  assert.equal(readiness.directReady, true);
+  assert.equal(readiness.gatewayWired, true);
+  assert.deepEqual([...readiness.registeredAdapterKinds].sort(), [...kinds].sort());
+  for (const kind of kinds) {
+    assert.equal(readiness.deliveryDoors[kind].configured, true, kind);
+    assert.equal(readiness.deliveryDoors[kind].activated, true, kind);
+    assert.deepEqual(readiness.deliveryDoors[kind].missing, [], kind);
+    assert.equal(readiness.outsideDoorRegistry[kind].activated, true, kind);
+    assert.equal(readiness.outsideDoorRegistry[kind].recognition_verified, false, kind);
+    assert.equal(readiness.outsideDoorRegistry[kind].recognition_status,
+      'pending_after_activation', kind);
+    assert.equal(readiness.destinationEndpoints[kind].activated, true, kind);
+  }
+  assert.equal(readiness.bankCapabilities.capabilities_total, 120);
+  assert.ok(readiness.bankCapabilities.activated > 85);
+});
+
 test('GMM-owned sponsorship resolves against own architecture account, fail-closed', async () => {
   const cfg = { owner_id:'superwoman-owner', entity_id:'gmm-entity', sponsor_id:'gmm', program_id:'superwoman-gmm',
     account_id:'f2d78d62-02cc-422b-96e2-579cf55c8275', account_number:'0547019698', internal_routing_code:'GMM55091342',

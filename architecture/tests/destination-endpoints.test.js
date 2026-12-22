@@ -121,7 +121,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
   }
 });
 
-test('recognition never self-certifies without an outside provider', async () => {
+test('recognition pending after activation, never self-certifies', async () => {
   const identity = createDynamicWorkloadIdentity();
   const endpoints = createDestinationEndpoints({
     trustedFingerprints: [identity.fingerprint],
@@ -135,8 +135,10 @@ test('recognition never self-certifies without an outside provider', async () =>
     method: 'POST', path: '/v1/gmm/destinations/venmo/recognition',
     headers: signed(identity, 'venmo', rawBody), body, rawBody,
   });
-  assert.equal(r.status, 503);
+  assert.equal(r.status, 202);
   assert.equal(r.body.recognized, false);
+  assert.equal(r.body.recognition_status, 'pending_after_activation');
+  assert.equal(r.body.activated, true);
 });
 
 test('destination adapter contract round-trips against the endpoint handler', async () => {

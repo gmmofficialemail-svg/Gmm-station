@@ -44,7 +44,7 @@ test('all doors coded, no static keys, closed without gateway config, gmm_accoun
   assert.equal(doors.gatewayReady, false);
 });
 
-test('gateway config alone configures but never activates outside doors', async () => {
+test('gateway config without registered adapters does not activate outside doors', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch });
   assert.equal(doors.gatewayReady, true);
   assert.deepEqual([...doors.readyKinds], []);
@@ -55,7 +55,7 @@ test('gateway config alone configures but never activates outside doors', async 
     assert.equal(d.adapter_registered, false, kind);
     assert.equal(d.activated, false, kind);
     assert.equal(d.direct_ready, false, kind);
-    assert.deepEqual(d.missing, [`${kind}_outside_recognition_or_evidence_missing`]);
+    assert.deepEqual(d.missing, [`${kind}_destination_adapter_not_registered`]);
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind });

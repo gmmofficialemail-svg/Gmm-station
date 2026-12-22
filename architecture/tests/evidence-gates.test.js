@@ -80,17 +80,30 @@ test('cards/Google Pay gates: issuance, tokenization, tap-to-pay separately evid
   assert.equal(certified.tapToPayEnabled, true);
 });
 
-test('outside door registry: all seven kinds, recognition + adapter both required', () => {
+test('outside door registry: configured adapter activates, recognition after activation', () => {
   const kinds = ['venmo', 'bank', 'card', 'western_union', 'moneygram', 'cash_app', 'onepay'];
   const empty = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted });
   for (const kind of kinds) {
     assert.equal(empty.doorReport()[kind].activated, false);
-    assert.ok(empty.doorReport()[kind].missing.includes(`${kind}_outside_recognition_evidence_missing`));
+    assert.ok(empty.doorReport()[kind].missing.includes(`${kind}_adapter_code_missing`));
+    assert.equal(empty.doorReport()[kind].recognition_status, 'not_activated');
   }
-  // Adapter code without recognition never registers.
+  // Configured adapter code activates first; recognition is pending
+  // post-activation evidence, not a precondition.
   const bare = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', submit: async () => ({}) } } });
-  assert.deepEqual(bare.registeredKinds, []);
+  assert.deepEqual(bare.registeredKinds, ['venmo']);
+  assert.equal(bare.doorReport().venmo.activated, true);
+  assert.equal(bare.doorReport().venmo.recognition_verified, false);
+  assert.equal(bare.doorReport().venmo.recognition_status, 'pending_after_activation');
+  assert.deepEqual(bare.doorReport().venmo.missing, []);
+  // Unconfigured adapter never activates.
+  const unconfigured = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
+    adapters: { venmo: { adapterId: 'venmo-adapter', configured: false,
+      submit: async () => ({}) } } });
+  assert.deepEqual(unconfigured.registeredKinds, []);
+  assert.ok(unconfigured.doorReport().venmo.missing
+    .includes('venmo_destination_endpoint_not_configured'));
   // Recognition without adapter code never activates.
   const recPayload = { destination_kind: 'venmo', adapter_id: 'venmo-adapter',
     recognition_reference: 'rec-venmo-1', recognized: true, capabilities: ['deliver'] };
@@ -106,22 +119,24 @@ test('outside door registry: all seven kinds, recognition + adapter both require
   assert.equal(both.adapters.venmo.recognitionVerified, true);
 });
 
-test('venmo $350 straight shot: untouched without recognition, delivered only on bound evidence', async () => {
+test('venmo $350 straight shot: activated door attempts, delivered only on bound evidence', async () => {
   const payload = JSON.stringify({ transfer_id: 'legacy-350', idempotency_key: 'k-350',
     amount_minor: 35000, currency: 'USD', destination_kind: 'venmo',
     recipient_reference: 'venmo:••1234', destination_last4: '1234' });
   const a = signer.signAssertion({ destinationKind: 'venmo', transferId: 'legacy-350',
     idempotencyKey: 'k-350', payload });
-  // No recognized adapter: not sent, nothing debited by this path.
+  // No configured adapter: not sent, nothing debited by this path.
   const closed = createGmmGateway({ trustedFingerprints: trusted, adapters: {} });
   const r0 = await closed.handleDeliver(payload, a.assertion, a.publicKey);
   assert.equal(r0.httpStatus, 503); assert.equal(r0.body.status, 'not_sent');
-  // Unrecognized adapter code is never called.
+  // Unconfigured adapter code is never called.
   let called = false;
   const bare = createGmmGateway({ trustedFingerprints: trusted,
-    adapters: { venmo: { submit: async () => { called = true; return {}; } } } });
+    adapters: { venmo: { configured: false,
+      submit: async () => { called = true; return {}; } } } });
   assert.equal((await bare.handleDeliver(payload, a.assertion, a.publicKey)).body.status, 'not_sent');
   assert.equal(called, false);
+  assert.equal(bare.doorReport().venmo.activated, false);
   // Recognized adapter returning bound evidence: delivered, exact $350.
   const registry = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', submit: async () => ({

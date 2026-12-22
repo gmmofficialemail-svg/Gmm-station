@@ -299,14 +299,17 @@ export function createCardEvidenceVerifiers({ trustedFingerprints = [], clock } 
 }
 
 /**
- * Outside-door adapter registry with recognition evidence paths for
- * venmo, bank, card, western_union, moneygram, cash_app, onepay.
- * An adapter enters the registry only with signed recognition evidence
- * binding destination_kind, adapter_id, recognition_reference,
- * recognized:true and a deliver capability. Registered adapters are
- * stamped recognitionVerified so the gateway can refuse anything else.
- * Recognition without adapter code (or adapter code without
- * recognition) stays not activated.
+ * Outside-door adapter registry for venmo, bank, card, western_union,
+ * moneygram, cash_app, onepay.
+ *
+ * Sequence (owner design): a configured adapter activates first;
+ * recognition/proof happens after activation, from the outside result
+ * bound to a transfer or a signed recognition handshake. Requiring
+ * recognition before activation is an impossible loop — no activation,
+ * no proof; no proof, no activation — so recognition is tracked as
+ * post-activation evidence (recognition_verified / recognition_status),
+ * never as a precondition for a configured door to open. Delivery is
+ * still only ever marked delivered on bound outside evidence.
  */
 export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], adapters = {},
   recognitionEvidence = {}, clock, recognitionVerifier = null,
@@ -330,13 +333,17 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
   const recognition = {};
   const register = (kind, rec) => {
     const adapter = adapters[kind];
-    recognition[kind] = rec ?? null;
+    const validRec = rec &&
+      (!rec.adapterId || !adapter?.adapterId || rec.adapterId === adapter.adapterId) &&
+      str(rec.recognitionReference) ? rec : null;
+    recognition[kind] = validRec;
     if (adapter && typeof adapter.submit === 'function' &&
-        adapter.configured !== false && rec &&
-        (!rec.adapterId || !adapter.adapterId || rec.adapterId === adapter.adapterId) &&
-        str(rec.recognitionReference)) {
+        adapter.configured !== false) {
       registered[kind] = Object.freeze({ ...adapter,
-        recognitionVerified: true, recognitionReference: rec.recognitionReference });
+        activated: true,
+        recognitionVerified: Boolean(validRec),
+        recognitionStatus: validRec ? 'verified' : 'pending_after_activation',
+        recognitionReference: validRec?.recognitionReference ?? null });
       return true;
     }
     delete registered[kind];
@@ -356,13 +363,15 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
     verifyRecognition,
     async refreshRecognition(kind) {
       const k = normalizeDestinationKind(kind);
-      if (!EXTERNAL_DESTINATION_KINDS.includes(k) || registered[k]) {
+      if (!EXTERNAL_DESTINATION_KINDS.includes(k)) return false;
+      if (recognition[k]) return Boolean(registered[k]);
+      if (typeof recognitionFetcher !== 'function') {
         return Boolean(registered[k]);
       }
-      if (typeof recognitionFetcher !== 'function') return false;
       let rec = null;
       try { rec = await recognitionFetcher(k); } catch { rec = null; }
-      return register(k, rec);
+      if (rec) register(k, rec);
+      return Boolean(registered[k]);
     },
     doorReport() {
       const out = {};
@@ -375,6 +384,8 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
           adapter_registered: activated,
           adapter_code_present: hasAdapter,
           recognition_verified: !!rec,
+          recognition_status: rec ? 'verified'
+            : (activated ? 'pending_after_activation' : 'not_activated'),
           recognition_reference: rec?.recognitionReference ?? null,
           activated,
           authentication: 'dynamic_workload_identity_no_static_keys',
@@ -383,7 +394,6 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
             ...(!hasAdapter ? [`${kind}_adapter_code_missing`] : []),
             ...(hasAdapter && adapters[kind].configured === false
               ? [`${kind}_destination_endpoint_not_configured`] : []),
-            ...(!rec ? [`${kind}_outside_recognition_evidence_missing`] : []),
           ],
         });
       }

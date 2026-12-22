@@ -105,9 +105,8 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     return k === 'gmm_account' ||
       (config.gatewayReady && config.supported.includes(k));
   };
-  // Activation requires a registered destination adapter (outside
-  // recognition) in the gateway. Gateway URL + destination list alone
-  // configure the door; they never activate it.
+  // Activation: gateway wired + destination supported + configured
+  // adapter registered. Recognition/proof follows activation.
   const doorReady = kind => {
     const k = normalizeDestinationKind(kind);
     return k === 'gmm_account' ||
@@ -143,7 +142,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           activated: ready,
           direct_ready: ready,
           missing: ready ? [] : [configured
-            ? `${kind}_outside_recognition_or_evidence_missing`
+            ? `${kind}_destination_adapter_not_registered`
             : missingCapability(kind)],
           missing_env: configured || kind === 'gmm_account' ? [] :
             [...config.missing,

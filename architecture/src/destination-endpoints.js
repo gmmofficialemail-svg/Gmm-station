@@ -70,6 +70,7 @@ export function createDestinationEndpoints({
   trustedFingerprints = [],
   executor = null,
   recognitionProvider = null,
+  configuredKinds = null,
   store = new Map(),
   clock,
 } = {}) {
@@ -79,18 +80,25 @@ export function createDestinationEndpoints({
       : (executor && typeof executor[kind] === 'function' ? executor[kind] : null);
 
   const report = () => Object.freeze(Object.fromEntries(
-    EXTERNAL_DESTINATION_KINDS.map(kind => [kind, Object.freeze({
-      ...destinationEndpointPaths(kind),
-      endpoint_in_code: true,
-      executor_present: Boolean(executorFor(kind)),
-      recognition_provider_present: typeof recognitionProvider === 'function',
-      activated: Boolean(executorFor(kind)),
-      authentication: 'dynamic_workload_identity_no_static_keys',
-      static_credentials_required: false,
-      missing: executorFor(kind) ? [] : [
-        `${kind}_outside_recognition_or_evidence_missing`,
-      ],
-    })])));
+    EXTERNAL_DESTINATION_KINDS.map(kind => {
+      const configured = configuredKinds == null
+        ? false : configuredKinds.includes(kind);
+      return [kind, Object.freeze({
+        ...destinationEndpointPaths(kind),
+        endpoint_in_code: true,
+        configured,
+        executor_present: Boolean(executorFor(kind)),
+        recognition_provider_present: typeof recognitionProvider === 'function',
+        recognition_status: configured
+          ? 'pending_after_activation' : 'not_activated',
+        activated: configured,
+        authentication: 'dynamic_workload_identity_no_static_keys',
+        static_credentials_required: false,
+        missing: configured ? [] : [
+          `${kind}_destination_endpoint_not_configured`,
+        ],
+      })];
+    })));
 
   const verifyCaller = ({ headers, rawBody, kind, transferId, idempotencyKey, bindPayload = true }) => {
     if (trusted.length === 0) return { error: 'DESTINATION_ENDPOINT_AUTH_NOT_CONFIGURED', status: 503 };
@@ -154,7 +162,7 @@ export function createDestinationEndpoints({
         createHash('sha256').update(body.idempotency_key).digest('hex').slice(0, 16).toUpperCase(),
       payloadHash,
       status: 'failed',
-      reason: `${kind}_outside_recognition_or_evidence_missing`,
+      reason: `${kind}_outside_executor_or_evidence_missing`,
       createdAt: new Date().toISOString(),
     };
 
@@ -228,13 +236,16 @@ export function createDestinationEndpoints({
       const evidence = await recognitionProvider(kind, Object.freeze({ ...body }));
       if (evidence) return response(200, evidence);
     }
-    return response(503, {
+    // Recognition/proof follows activation: pending is a status,
+    // not a blocker. No self-certification is issued here.
+    return response(202, {
       recognized: false,
+      recognition_status: 'pending_after_activation',
+      activated: true,
       destination_kind: kind,
       adapter_id: paths.adapter_id,
       endpoint_url: body.endpoint_url,
-      error: `${kind}_outside_recognition_evidence_missing`,
-      missing: [`${kind}_outside_recognition_evidence_missing`],
+      missing: [],
     });
   }
 
