@@ -348,7 +348,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         architecturesTotal: 31,
         bankingRailAuthorized: bankingRailReport.authorized === true,
         bankingRailGate: bankingRailReport,
-        settlementFeedAvailable: settlementFeed.configured,
+        settlementFeedConfigured: settlementFeed.configured,
+        // Configured is not the same as live-verified availability.
+        settlementFeedAvailable: settlementFeed.report().verified === true,
         settlementFeed: settlementFeed.report(),
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
