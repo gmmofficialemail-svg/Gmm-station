@@ -154,14 +154,16 @@ test('honest boundary: external recognition pending, banking rail false, bound p
   const summary = gmmAccountCapabilities();
   assert.equal(summary.architectures_total, 31);
   assert.equal(summary.banking_rail_authorized, false);
-  assert.equal(summary.outgoing_mode, 'manual_external_submit');
-  assert.equal(summary.bound_outside_proof_required, true);
+  assert.equal(summary.outgoing_mode, 'direct_gmm_straight_shot');
+  assert.equal(summary.endpoint_status, 'direct_gmm_straight_shot');
+  assert.equal(summary.direct_ready, false);
+  assert.equal(summary.bound_delivery_evidence_required, true);
   assert.equal(summary.self_certified_settlement, false);
   const byKey = Object.fromEntries(summary.capabilities.map(x => [x.key, x]));
   assert.equal(byKey.institution_business_profile_identity.external_recognition, 'pending_external_authority_evidence');
   assert.equal(byKey.account_numbering_routing.external_recognition, 'pending_aba_routing_assignment');
   assert.equal(byKey.send_money_and_payouts.external_recognition, 'pending_funded_external_door_or_network_access');
-  assert.match(byKey.send_money_and_payouts.evidence_required, /bound outside proof/);
+  assert.match(byKey.send_money_and_payouts.evidence_required, /bound delivery evidence/);
   assert.match(byKey.send_money_and_payouts.evidence_required, /never self-certified/);
   assert.match(byKey.receive_money.evidence_required, /bound inbound evidence/);
   assert.match(byKey.reports_reconciliation_tax.evidence_required, /STATEMENT_FEED_NOT_CONFIGURED/);
@@ -171,7 +173,7 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   const handler = createSuperwomanRouteHandler({
     gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
     authenticateOwner: async () => ({ authenticated: true, ownerId: 'owner-1' }),
-    getReadiness: async () => ({ ready: true, bankingRailAuthorized: false, settlementFeedAvailable: false, manualExternalSubmitReady: true, detail: 'Manual external submit ready.' })
+    getReadiness: async () => ({ ready: true, bankingRailAuthorized: false, settlementFeedAvailable: false, directReady: false, detail: 'Direct GMM straight shot: delivery door not configured.' })
   });
   const readiness = await handler({ method: 'GET', path: SUPERWOMAN_ROUTE_PATHS.readiness });
   assert.equal(readiness.status, 200);
@@ -180,7 +182,10 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   assert.equal(readiness.body.external_provider_in_code, false);
   assert.equal(readiness.body.account_capabilities.controller, 'Superwoman');
   assert.equal(readiness.body.account_capabilities.capabilities.length, EXPECTED_KEYS.length);
-  assert.equal(readiness.body.account_capabilities.bound_outside_proof_required, true);
+  assert.equal(readiness.body.outgoing_mode, 'direct_gmm_straight_shot');
+  assert.equal(readiness.body.direct_ready, false);
+  assert.equal(readiness.body.destinations.venmo.missing[0], 'venmo_delivery_door_not_configured');
+  assert.equal(readiness.body.account_capabilities.bound_delivery_evidence_required, true);
   assert.equal(readiness.body.account_capabilities.payouts_enabled, false);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.provisioned, false);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');

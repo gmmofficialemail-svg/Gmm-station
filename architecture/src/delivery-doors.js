@@ -1,0 +1,245 @@
+/**
+ * All direct GMM destination delivery doors (Superwoman, 31
+ * architectures: 02 no payment processor, 03 no static keys,
+ * 08 idempotency, 09 authorization/reservations, 10 outbound
+ * execution/gateway, 11 delivery lifecycle, 12 reconciliation,
+ * 13 delivery endpoint, 31 Growth Mastery Minds).
+ *
+ * Lilith: open all the doors that deliver to the destination from
+ * her GMM balance. Every RECIPIENT_KIND in code gets a door:
+ * card, bank, venmo, western_union, moneygram, cash_app, onepay,
+ * plus gmm_account (journal-posted inside GMM, internal-transfers.js).
+ * GMM straight shot to the chosen destination: no outside-app
+ * manual submit, no record-proof step, no third-party processor
+ * named or keyed in code.
+ *
+ * Doors are the GMM-controlled funded rail gateway already coded at
+ * the station (server.js submitToRail): an HTTPS endpoint Lilith
+ * controls, HMAC-signed with a secret she sets in the environment.
+ * Env NAMES only live in code; values are hers, set by her, never
+ * in chat:
+ *   GMM_RAIL_WEBHOOK_URL           public HTTPS gateway endpoint
+ *   GMM_RAIL_WEBHOOK_SECRET        HMAC secret, != workload identity
+ *   GMM_WORKLOAD_IDENTITY          workload identity (architecture 03)
+ *   GMM_RAIL_SUPPORTED_DESTINATIONS comma list of kinds the gateway
+ *                                  actually delivers to, e.g.
+ *                                  "venmo,bank,card" — a door opens
+ *                                  only for a listed kind, never by
+ *                                  assumption
+ *   GMM_RAIL_STATUS_URL            optional status template {reference}
+ * Without them every external door stays closed and sends fail
+ * before any debit/reserve. Delivered is reported only with bound
+ * evidence: provider reference + transfer id + exact amount + USD
+ * + destination kind + recipient reference, verified in
+ * verifyStatusEvidence. Never fabricated.
+ */
+import { createHmac } from 'node:crypto';
+import {
+  DESTINATION_KINDS, missingCapability, normalizeDestinationKind,
+} from './direct-straight-shot.js';
+
+const SETTLED = ['delivered', 'paid', 'credited', 'completed', 'received', 'settled'];
+const FAILED = ['failed', 'rejected', 'declined', 'returned', 'reversed', 'cancelled', 'canceled'];
+export const EXTERNAL_DESTINATION_KINDS = Object.freeze(
+  DESTINATION_KINDS.filter(k => k !== 'gmm_account'));
+
+function isPublicHttpsUrl(value) {
+  try {
+    const u = new URL(String(value ?? ''));
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host !== 'localhost' && !host.endsWith('.local') &&
+      !/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+  } catch { return false; }
+}
+
+export function deliveryDoorConfig(env = {}) {
+  const url = typeof env.GMM_RAIL_WEBHOOK_URL === 'string' ? env.GMM_RAIL_WEBHOOK_URL.trim() : '';
+  const secret = typeof env.GMM_RAIL_WEBHOOK_SECRET === 'string' ? env.GMM_RAIL_WEBHOOK_SECRET : '';
+  const workload = typeof env.GMM_WORKLOAD_IDENTITY === 'string' ? env.GMM_WORKLOAD_IDENTITY : '';
+  const statusUrl = typeof env.GMM_RAIL_STATUS_URL === 'string' ? env.GMM_RAIL_STATUS_URL.trim() : '';
+  const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
+    .split(',').map(s => normalizeDestinationKind(s)).filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
+  const missing = [
+    !isPublicHttpsUrl(url) && 'GMM_RAIL_WEBHOOK_URL',
+    (!secret || secret === workload) && 'GMM_RAIL_WEBHOOK_SECRET',
+    !workload && 'GMM_WORKLOAD_IDENTITY',
+    supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
+  ].filter(Boolean);
+  return Object.freeze({
+    gatewayReady: missing.length === 0, missing, url, secret, statusUrl,
+    supported: Object.freeze([...supported]),
+  });
+}
+
+function boundEvidence(j, expected) {
+  if (!j || typeof j !== 'object') return null;
+  const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? null;
+  const transferId = j.transfer_id ?? j.transferId ?? null;
+  const amountMinor = j.amount_minor ?? j.amountMinor ?? null;
+  const currency = j.currency ?? null;
+  const kind = normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? j.kind ?? expected?.kind);
+  const recipientReference = j.recipient_reference ?? j.recipientReference ?? null;
+  if (!providerReference || typeof providerReference !== 'string') return null;
+  if (expected?.transferId && transferId !== expected.transferId) return null;
+  if (expected?.amountMinor != null && amountMinor !== expected.amountMinor) return null;
+  if (currency !== 'USD' || kind !== expected?.kind) return null;
+  if (expected?.recipientReference && recipientReference !== expected.recipientReference) return null;
+  return Object.freeze({
+    providerReference, transferId, amountMinor, currency,
+    destinationKind: kind, recipientReference,
+    evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference),
+  });
+}
+
+export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch } = {}) {
+  const config = deliveryDoorConfig(env);
+  const sign = payload => createHmac('sha256', config.secret).update(payload).digest('hex');
+  const doorReady = kind => {
+    const k = normalizeDestinationKind(kind);
+    return k === 'gmm_account' ||
+      (config.gatewayReady && config.supported.includes(k));
+  };
+  const doors = {
+    railType: 'institution',
+    providerId: 'direct_gmm_straight_shot',
+    gatewayReady: config.gatewayReady,
+    missingEnv: config.missing,
+    supportedDestinations: config.supported,
+    readyKinds: Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))),
+    directDeliveryReady: doorReady,
+    doorReport() {
+      const out = {};
+      for (const kind of DESTINATION_KINDS) {
+        const ready = doorReady(kind);
+        out[kind] = Object.freeze({
+          destination_kind: kind,
+          endpoint_status: `direct_gmm_to_${kind}`,
+          code_open: true,
+          configured: ready,
+          direct_ready: ready,
+          missing: ready ? [] : [missingCapability(kind)],
+          missing_env: ready || kind === 'gmm_account' ? [] :
+            [...config.missing,
+              ...(config.gatewayReady && !config.supported.includes(kind)
+                ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])],
+        });
+      }
+      return Object.freeze(out);
+    },
+    async submit({ transferId, sourceAccountId, amountMinor, currency = 'USD',
+      recipientReference, idempotencyKey, destinationKind, destinationLast4 } = {}) {
+      const kind = normalizeDestinationKind(destinationKind);
+      if (!EXTERNAL_DESTINATION_KINDS.includes(kind) || !doorReady(kind)) {
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: 'incomplete', reason: missingCapability(kind || 'destination'),
+          missingEnv: config.missing, outgoingMode: 'direct_gmm_straight_shot',
+          externalProviderInCode: false });
+      }
+      if (!transferId || !recipientReference || !idempotencyKey ||
+          !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: 'failed', reason: 'DELIVERY_DOOR_BINDING_INVALID' });
+      }
+      const payload = JSON.stringify({
+        transfer_id: transferId, idempotency_key: idempotencyKey,
+        amount_minor: amountMinor, currency, destination_kind: kind,
+        destination_last4: destinationLast4 ?? null,
+        recipient_reference: recipientReference,
+        source_account_id: sourceAccountId ?? null,
+        endpoint_status: `direct_gmm_to_${kind}`,
+      });
+      let res;
+      try {
+        res = await fetchImpl(config.url, { method: 'POST',
+          headers: { 'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey, 'X-GMM-Signature': sign(payload) },
+          body: payload });
+      } catch {
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: 'ambiguous', reason: 'DELIVERY_DOOR_OUTCOME_UNKNOWN' });
+      }
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const definite = res.status >= 400 && res.status < 500 &&
+          ![408, 409, 425, 429].includes(res.status);
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: definite ? 'failed' : 'ambiguous',
+          reason: `DELIVERY_DOOR_HTTP_${res.status}` });
+      }
+      const bound = boundEvidence(j, { transferId, amountMinor, recipientReference, kind });
+      const status = String(j.status ?? 'accepted').toLowerCase();
+      if (FAILED.includes(status)) {
+        return bound
+          ? Object.freeze({ accepted: false, providerReference: bound.providerReference,
+              state: 'failed', reason: 'DELIVERY_DOOR_REJECTED' })
+          : Object.freeze({ accepted: false, providerReference: null,
+              state: 'ambiguous', reason: 'DELIVERY_DOOR_UNBOUND_FAILURE' });
+      }
+      if (!bound) {
+        return Object.freeze({ accepted: false, providerReference: null,
+          state: 'ambiguous', reason: 'DELIVERY_DOOR_UNBOUND_ACCEPTANCE' });
+      }
+      return Object.freeze({ accepted: true,
+        providerReference: bound.providerReference,
+        state: SETTLED.includes(status) ? 'settled' : 'submitted',
+        evidence: bound });
+    },
+    async status(providerReference, expected = {}) {
+      const kind = normalizeDestinationKind(
+        expected.destinationKind ?? expected.kind ?? expected.destination?.kind);
+      if (!doorReady(kind) || kind === 'gmm_account') {
+        const e = new Error(`EXTERNAL_RAIL_NOT_PROVISIONED:${kind || 'destination'} delivery door not configured`);
+        e.missingEnv = config.missing; throw e;
+      }
+      if (!providerReference || !expected.transferId ||
+          !Number.isSafeInteger(expected.amountMinor) || expected.currency !== 'USD') {
+        throw new Error('STATUS_QUERY_BINDING_REQUIRED');
+      }
+      const url = config.statusUrl
+        ? config.statusUrl.replace('{reference}', encodeURIComponent(providerReference))
+        : `${config.url.replace(/\/$/, '')}/status/${encodeURIComponent(providerReference)}`;
+      if (!isPublicHttpsUrl(url)) throw new Error('DELIVERY_DOOR_STATUS_URL_INVALID');
+      const payload = JSON.stringify({ provider_reference: providerReference,
+        transfer_id: expected.transferId, amount_minor: expected.amountMinor,
+        currency: 'USD', destination_kind: kind,
+        recipient_reference: expected.recipientReference ?? null });
+      const res = await fetchImpl(url, { method: 'GET',
+        headers: { 'X-GMM-Signature': sign(payload),
+          'X-GMM-Transfer-Id': expected.transferId,
+          'X-GMM-Destination-Kind': kind } });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`DELIVERY_DOOR_STATUS_HTTP_${res.status}`);
+      const bound = boundEvidence(j, { transferId: expected.transferId,
+        amountMinor: expected.amountMinor,
+        recipientReference: expected.recipientReference, kind });
+      if (!bound || bound.providerReference !== providerReference) {
+        throw new Error('DELIVERY_DOOR_UNBOUND_STATUS');
+      }
+      const raw = String(j.status ?? '').toLowerCase();
+      return Object.freeze({
+        state: SETTLED.includes(raw) ? 'settled'
+          : FAILED.includes(raw) ? 'failed' : 'processing',
+        providerReference, transferId: expected.transferId,
+        sourceAccountId: expected.sourceAccountId ?? null,
+        recipientReference: bound.recipientReference,
+        amountMinor: expected.amountMinor, currency: 'USD',
+        destinationKind: kind, evidenceId: bound.evidenceId,
+        source: 'direct_gmm_delivery_door', providerVerified: true,
+      });
+    },
+    async verifyStatusEvidence(status, transfer) {
+      const kind = normalizeDestinationKind(
+        status?.destinationKind ?? transfer?.destination?.kind);
+      return Boolean(doorReady(kind) && kind !== 'gmm_account' &&
+        status?.source === 'direct_gmm_delivery_door' &&
+        status?.providerVerified === true &&
+        typeof status.evidenceId === 'string' && status.evidenceId.length > 0 &&
+        status.transferId === transfer?.id &&
+        status.amountMinor === transfer?.amountMinor &&
+        status.currency === 'USD' &&
+        status.providerReference && status.providerReference === transfer?.providerReference);
+    },
+  };
+  return Object.freeze(doors);
+}

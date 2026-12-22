@@ -33,7 +33,7 @@ test('master control coordinates authorization, ledger, external movement, settl
   assert.equal(unifiedStatus.paymentProcessor,'none_gmm_owned');
   assert.equal(unifiedStatus.staticKeyPolicy,'forbidden_workload_identity_required');
   assert.equal(unifiedStatus.capabilityArchitecture.architecture,'GMM_INTERNAL_INCREASE_CAPABILITIES');
-  assert.equal(unifiedStatus.externalMoneyMovement,'blocked');
+  assert.equal(unifiedStatus.externalMoneyMovement,'blocked_direct_delivery_door_not_configured');
   assert.deepEqual(calls.map(x=>x[0]),['authorize-and-create','external-dispatch','provider-reconcile','statement-reconciliation','webhook-recovery']);
 });
 

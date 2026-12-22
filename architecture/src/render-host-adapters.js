@@ -10,9 +10,12 @@
  *
  * GMM-owned sponsorship and evidence registry are implemented in slots
  * (see below), all under Superwoman. Outgoing mode is
- * manual_external_submit: Superwoman authorizes and reserves inside GMM,
- * then Lilith submits through her outside bank/Venmo and records outside
- * proof. No third-party payment processor code or keys live here, and an
+ * direct_gmm_straight_shot: GMM straight to the destination Lilith
+ * chooses, no outside-app submit and no recording step. No destination
+ * delivery door is configured in this wiring (rail-adapter.js gateway
+ * not provisioned, card-network-door.js closed), so sends fail closed
+ * before any debit/reserve with the exact missing capability.
+ * No third-party payment processor code or keys live here, and an
  * internal SW- reference is never external settlement.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
  *
@@ -22,6 +25,11 @@
  */
 
 import { PayPalPayoutAdapter } from './paypal-payouts.js';
+import { directStraightShotReadiness, missingCapability } from './direct-straight-shot.js';
+import { buildDeliveryDoors } from './delivery-doors.js';
+
+export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
+export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
 
 const NOT_PROVISIONED = 'GMM_INSTITUTION_NOT_PROVISIONED';
 
@@ -110,9 +118,9 @@ export function parseDatabaseUrl(env = {}) {
  *  recipients:[{token,reference}] (optional references only)}
  * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
  * no static keys, no GMM-internal send limit or recipient-registry block
- * on owner sends. Only owner/auth, valid amount and available balance
- * gate authorization/reservation. External delivery happens only when
- * Lilith submits outside GMM code and bound outside proof is recorded.
+ * on owner sends. Only owner/auth, valid amount, available balance and
+ * a configured direct delivery door for the chosen destination gate a
+ * send; without that door it fails closed before debit/reserve.
  */
 export function parseSponsorshipConfig(env = {}) {
   if (!env.GMM_SPONSORSHIP_JSON) return null;
@@ -159,34 +167,36 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   const verifyPayPalStatusEvidence = async status =>
     status?.source === 'paypal-payouts' && status?.providerVerified === true &&
     typeof status.evidenceId === 'string' && status.evidenceId.length > 0;
+  // All direct GMM destination doors, opened in code (card, bank,
+  // venmo, western_union, moneygram, cash_app, onepay, gmm_account).
+  // A door goes live only when Lilith sets the gateway env values
+  // herself (names in delivery-doors.js); until then it fails closed
+  // before debit. $350 Venmo is first through its door.
+  const deliveryDoors = buildDeliveryDoors(env);
+  const venmoDoor = Object.freeze({
+    ready: deliveryDoors.directDeliveryReady('venmo'),
+    missingEnv: deliveryDoors.doorReport().venmo.missing_env,
+  });
 
   return Object.freeze({
     pool,
 
-    // Manual external-submit slot. railType exists only because
+    // Direct straight-shot slot: the GMM -> Venmo delivery door
+    // (venmo-delivery-door.js). railType exists only because
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
-    // classification to construct the runtime; there is no institution or
-    // third-party processor behind this adapter.
+    // classification; no third-party processor is named or keyed here.
+    // TransferService checks directDeliveryReady before reserving, so
+    // while the gateway env values are absent nothing is debited, and
+    // other destinations stay closed with their exact missing code.
     railAdapter: Object.freeze({
       railType: 'institution',
-      providerId: 'manual_external_submit',
-      // Manual external submit: authorization/reservation happened inside
-      // GMM (31 architectures, Sponsorship Integration). Nothing has left
-      // GMM yet and there is no provider reference. Lilith submits through
-      // her outside bank/Venmo, then bound outside proof settles it.
-      submit: async ({ transferId, destinationKind, destinationLast4 } = {}) => {
-        if (!sponsor || !transferId) return Object.freeze({ accepted: false, providerReference: null,
-          state: 'incomplete', reason: NOT_PROVISIONED });
-        return Object.freeze({ accepted: true, providerReference: null,
-          state: 'prepared_for_external_submit', provider: 'manual_external_submit',
-          outgoingMode: 'manual_external_submit', externalProviderInCode: false,
-          destinationKind: destinationKind ?? null,
-          destinationLast4: destinationLast4 ?? null });
-      },
-      // There is no provider to poll in manual mode. Status is driven by
-      // Lilith recording outside submit/confirm/fail proof, never by an
-      // internal status call claiming settlement.
-      status: async () => { throw notProvisioned('manual external submit has no provider status feed'); }
+      providerId: 'direct_gmm_straight_shot',
+      venmoDoorReady: venmoDoor.ready,
+      venmoDoorMissingEnv: venmoDoor.missingEnv,
+      deliveryDoors: deliveryDoors.doorReport(),
+      directDeliveryReady: kind => deliveryDoors.directDeliveryReady(kind),
+      submit: async args => deliveryDoors.submit(args),
+      status: (providerReference, expected) => deliveryDoors.status(providerReference, expected)
     }),
 
     // No independent institution verifier is configured in this host.
@@ -194,7 +204,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     recipientVerifier: async ({ destinationToken } = {}) => sponsor && destinationToken ? { verified: true, institutionReference: String(destinationToken) } : { verified: false, institutionReference: null },
     // Owner-configured JSON is not independent provider evidence. Until
     // a trusted institution verifier is installed, settlement proof fails closed.
-    verifyStatusEvidence: async status => !!sponsor && status?.source === 'manual_external_submit' && typeof status?.evidenceId === 'string' && status.evidenceId.length >= 4 && !/^SW-/i.test(status.evidenceId),
+    verifyStatusEvidence: (status, transfer) => deliveryDoors.verifyStatusEvidence(status, transfer),
     verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
       mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
@@ -264,7 +274,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // The internal ledger is not an independent provider statement.
     // Reconciliation remains unavailable until a trusted statement feed exists.
     providerStatement: Object.freeze({
-      fetch: async () => { throw notProvisioned('manual external submit has no provider statement feed'); }
+      fetch: async () => { throw notProvisioned('direct delivery door not configured: no provider statement feed'); }
     }),
 
     settlementAccountId,
@@ -283,23 +293,28 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         !settlementAccountConfigured && 'GMM_SETTLEMENT_ACCOUNT_ID',
         !webhookSecretConfigured && 'GMM_WEBHOOK_SECRET'
       ].filter(Boolean);
+      const direct = directStraightShotReadiness(deliveryDoors.readyKinds);
       return Object.freeze({
-        // Manual mode is ready to authorize/reserve and queue for Lilith's
-        // outside submit. It is not a banking rail and has no settlement
-        // feed; outside proof is recorded by Lilith after she submits.
-        ready: configured,
-        outgoingMode: 'manual_external_submit',
+        ready: false,
+        outgoingMode: 'direct_gmm_straight_shot',
+        endpointStatus: direct.endpoint_status,
+        directReady: direct.direct_ready,
+        venmoDirectReady: venmoDoor.ready,
+        venmoDoorMissingEnv: venmoDoor.missingEnv,
+        deliveryDoors: deliveryDoors.doorReport(),
+        deliveryDoorMissingEnv: deliveryDoors.missingEnv,
+        destinations: direct.destinations,
+        directMissing: direct.missing,
         externalProviderInCode: false,
         architecturesTotal: 31,
-        manualExternalSubmitReady: configured,
         bankingRailAuthorized: false,
         settlementFeedAvailable: false,
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
-        detail: configured
-          ? 'Manual external submit ready: Superwoman authorizes and reserves inside GMM; Lilith submits through her outside bank/Venmo and records outside proof before settlement.'
-          : `Backend not configured: missing ${missing.join(', ')}.`
+        detail: deliveryDoors.gatewayReady
+          ? 'Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
+          : 'Direct GMM straight shot: all destination delivery doors are coded but gateway env values are not set, so sends fail closed before debit/reserve. Door env missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
       });
     },
 

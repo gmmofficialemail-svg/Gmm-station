@@ -449,33 +449,35 @@ ISSUER_CUSTOMER_REQUIRED, then ISSUER_API_NOT_CONFIGURED.
 
 - Real card issuance extended to virtual debit (v1040phoenixcards): same RealCardIssuer verify/issue/activate/retrieve/secure credential session; issuer supplies PAN/expiry/CVV/activation/Checking link; GMM manufactures nothing; CVV secure-session only, never stored/logged/plain; exact blocker ISSUER_PROGRAM_REQUIRED when debit issuer program absent; credit issuance preserved.
 
-## Manual external submit outgoing path (2026-12-21, branch review)
+## Direct GMM straight-shot outgoing path (2026-12-21 correction)
 
 GMM keeps its **31 architectures** and no-payment-processor architecture.
-No third-party payment processor code, SDK, or keys are added.
+No third-party payment processor code, SDK, or keys are added. There is
+no outside-app submit and no recording step: money goes straight from
+GMM to whatever destination Lilith chooses — bank, Venmo, card,
+Western Union, MoneyGram, Cash App, OnePay (station `RECIPIENT_KINDS`),
+or a GMM account (`GmmInternalTransferService`, journal-posted).
 
-Flow: phone app -> `gmm-station` -> Superwoman API inside GMM authorizes
-and reserves -> `prepared_for_external_submit` queue -> Lilith submits
-through her outside bank/Venmo -> records the outside reference
-(`submitted_externally`) -> records bound outside confirmation proof
-(exact amount, USD, destination kind, destination last4, non-`SW-`
-reference) -> GMM ledger reconciles -> receipt stamped last.
+Flow: phone app -> `gmm-station` -> Superwoman API authorizes ->
+delivery-door check per destination -> ledger reserve -> direct
+dispatch -> bound delivery evidence -> ledger reconciles -> receipt
+stamped last. `endpoint_status` is `direct_gmm_to_<destination>`,
+then `direct_pending_evidence`, and `delivered` only with bound
+evidence. Readiness reports `outgoing_mode:
+"direct_gmm_straight_shot"`, per-destination `direct_ready`/`missing`,
+`external_provider_in_code: false`, `architectures_total: 31`.
 
-Endpoints: `GET /v1/external-payouts/queue`,
-`POST /v1/settlements/{id}/external-submit`,
-`POST /v1/settlements/{id}/external-confirm`,
-`POST /v1/settlements/{id}/external-fail`, and cancel only before
-outside submit. Readiness reports `outgoing_mode:
-"manual_external_submit"`, `external_provider_in_code: false`, and
-`architectures_total: 31`. An internal `SW-` reference is never external
-proof and never settles a payout.
-
-Activation (only after Lilith approves merge): merge to `main`, let both
-Render services deploy, check `/healthz` and readiness on station and
-Superwoman API, then run one small manually submitted test payout and
-verify receipt at the destination before calling the path fixed. Funds
-do not move automatically from the app; Lilith is the final submit step
-through her outside bank/Venmo, whose timing, limits, and approval apply.
+Code evidence: no external destination delivery door is configured in
+production wiring (`InstitutionRailAdapter` gateway not provisioned in
+`render-host-adapters.js`, `card-network-door.js` closed pending
+sponsor bank + BIN approval, `omnibus-outside-door.js` is inbound
+only). Sends therefore fail closed **before any debit/reserve** with
+the exact missing capability (e.g. `venmo_delivery_door_not_configured`).
+The removed queue/submit/confirm/fail endpoints answer `410`.
+A legacy in-flight record keeps its stored state untouched and displays
+as `in_progress_in_gmm_not_delivered`; it is never auto-submitted.
+Cancel remains only as Lilith's explicit owner-decision path.
+An internal `SW-` reference is never delivery proof.
 
 ## Cards and Google Pay capability (2026-12-21, draft branch review)
 

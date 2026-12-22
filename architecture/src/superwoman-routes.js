@@ -1,6 +1,7 @@
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, STEEL_ARCHITECTURES, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js';
+import { displayStatus, endpointStatus, directStraightShotReadiness } from './direct-straight-shot.js';
 
 /**
  * Superwoman's existing production route contract, implemented as a
@@ -96,10 +97,14 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         settlement_feed_available: readiness?.settlementFeedAvailable === true,
         settlement_account_configured: readiness?.settlementAccountConfigured === true,
         webhook_secret_configured: readiness?.webhookSecretConfigured === true,
-        outgoing_mode: readiness?.outgoingMode ?? 'manual_external_submit',
+        outgoing_mode: 'direct_gmm_straight_shot',
+        endpoint_status: readiness?.endpointStatus ?? 'direct_gmm_straight_shot',
+        direct_ready: readiness?.directReady === true,
+        venmo_direct_ready: readiness?.venmoDirectReady === true,
+        destinations: readiness?.destinations ?? directStraightShotReadiness().destinations,
+        direct_missing: readiness?.directMissing ?? directStraightShotReadiness().missing,
         external_provider_in_code: false,
         architectures_total: ALL_GMM_ARCHITECTURES.length,
-        manual_external_submit_ready: readiness?.manualExternalSubmitReady === true,
         inbound_ready: readiness?.inboundReady === true,
         inbound_missing: Array.isArray(readiness?.inboundMissing) ? readiness.inboundMissing : ['bound_inbound_evidence_verifier','funded_inbound_clearing_account'],
         account_capabilities: gmmAccountCapabilities(),
@@ -127,7 +132,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         if (typeof gmm.createInternalTransfer!=='function') return response(503,{error:'GMM_INTERNAL_TRANSFER_NOT_CONFIGURED'});
         const idempotencyKey=header(headers,'idempotency-key');
         const transfer=await gmm.createInternalTransfer({ownerId:owner.ownerId,sourceAccountId:body.source_account_id,destinationAccountId:body.destination_account_id,amountMinor:body.amount_minor,currency:body.currency??'USD',idempotencyKey});
-        return response(200,{transfer_id:transfer.transferId,status:transfer.status,source_account_id:transfer.sourceAccountId,destination_account_id:transfer.destinationAccountId,amount_minor:transfer.amountMinor,currency:transfer.currency,journal_reference:transfer.journalReference});
+        return response(200,{transfer_id:transfer.transferId,status:transfer.status,endpoint_status:'direct_gmm_to_gmm_account',outgoing_mode:'direct_gmm_straight_shot',source_account_id:transfer.sourceAccountId,destination_account_id:transfer.destinationAccountId,amount_minor:transfer.amountMinor,currency:transfer.currency,journal_reference:transfer.journalReference});
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.paypalPayouts && verb === 'POST') {
@@ -238,7 +243,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
 
       // Reconciliation (12) and Self-Healing/Recovery (18) under Superwoman
       // master control. Fail-closed: no statement feed is claimed, and
-      // recovery never dispatches a payment or touches manual transfers.
+      // recovery never dispatches a payment or touches in-flight transfers.
       if (route === SUPERWOMAN_ROUTE_PATHS.reconciliationRun && verb === 'POST') {
         if (typeof gmm.reconcileAccount !== 'function') return response(503,{ error:'STATEMENT_FEED_NOT_CONFIGURED' });
         try {
@@ -332,7 +337,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
           currency: body.currency ?? 'USD',
           idempotencyKey
         });
-        return response(202, { transfer_id: transfer.id, status: transfer.state, amount_minor: transfer.amountMinor, currency: transfer.currency, destination_kind: transfer.destination?.kind ?? null, destination_last4: transfer.destination?.card_last4 ?? transfer.destination?.bank_last4 ?? transfer.destination?.handle_last4 ?? null, outgoing_mode:'manual_external_submit', external_provider_in_code:false, architectures_total:31 });
+        return response(202, { transfer_id: transfer.id, status: transfer.state, amount_minor: transfer.amountMinor, currency: transfer.currency, destination_kind: transfer.destination?.kind ?? null, destination_last4: transfer.destination?.card_last4 ?? transfer.destination?.bank_last4 ?? transfer.destination?.handle_last4 ?? null, outgoing_mode:'direct_gmm_straight_shot', endpoint_status:endpointStatus({kind:transfer.destination?.kind,state:transfer.state}), external_provider_in_code:false, architectures_total:31 });
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.payoutDeliver && verb === 'POST') {
@@ -340,12 +345,22 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const existing = await gmm.getTransfer(body.transfer_id);
         if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
         const transfer = await gmm.executeTransfer(body.transfer_id);
-        if (transfer.state === 'prepared_for_external_submit' || transfer.state === 'submitted_externally') {
-          return response(202, { transfer_id: transfer.id, status: transfer.state, provider_reference: transfer.providerReference ?? null,
+        if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) {
+          // Legacy in-flight record: preserved untouched, display-mapped.
+          return response(202, { transfer_id: transfer.id, status: displayStatus(transfer.state),
+            endpoint_status: 'in_progress_in_gmm_not_delivered', provider_reference: null,
             destination_kind: transfer.destinationKind ?? transfer.destination?.kind ?? null,
             destination_last4: transfer.destinationLast4 ?? transfer.destination?.card_last4 ?? transfer.destination?.bank_last4 ?? transfer.destination?.handle_last4 ?? null,
-            outgoing_mode:'manual_external_submit', external_provider_in_code:false, architectures_total:31,
-            next_action: transfer.state === 'prepared_for_external_submit' ? 'submit_outside_gmm_then_record_external_reference' : 'record_external_confirmation_proof' });
+            outgoing_mode:'direct_gmm_straight_shot', external_provider_in_code:false, architectures_total:31,
+            next_action: 'owner_decision_required_no_auto_submit' });
+        }
+        if (transfer.state === 'failed' && /_delivery_door_not_configured$/.test(transfer.lastErrorCode ?? '')) {
+          return response(503, { transfer_id: transfer.id, status: 'failed',
+            endpoint_status: endpointStatus({kind:transfer.destination?.kind,state:'failed'}),
+            error: transfer.lastErrorCode, missing: [transfer.lastErrorCode],
+            destination_kind: transfer.destination?.kind ?? null,
+            outgoing_mode:'direct_gmm_straight_shot', external_provider_in_code:false, architectures_total:31,
+            debited: false, reserved: false });
         }
         if (transfer.state === 'submitted' || transfer.state === 'processing' || transfer.state === 'ambiguous') {
           const settled = await gmm.reconcileTransfer(body.transfer_id);
@@ -356,30 +371,23 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
 
 
       if ([SUPERWOMAN_ROUTE_PATHS.externalSubmit, SUPERWOMAN_ROUTE_PATHS.externalConfirm,
-           SUPERWOMAN_ROUTE_PATHS.externalFail, SUPERWOMAN_ROUTE_PATHS.externalCancel].includes(route) && verb === 'POST') {
+           SUPERWOMAN_ROUTE_PATHS.externalFail].includes(route) && verb === 'POST') {
+        // Removed: no outside-app submit, no recording step. Direct
+        // GMM straight shot only; legacy records are preserved untouched.
+        return response(410, { error: 'DIRECT_GMM_STRAIGHT_SHOT_ONLY',
+          outgoing_mode: 'direct_gmm_straight_shot',
+          endpoint_status: 'direct_gmm_straight_shot',
+          external_provider_in_code: false, architectures_total: 31 });
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.externalCancel && verb === 'POST') {
+        // Owner-decision path only: release a legacy in-flight
+        // reservation. Never auto-run; nothing is submitted or recorded.
         if (!body.transfer_id) return response(400, { error: 'TRANSFER_ID_REQUIRED' });
         const existing = await gmm.getTransfer(body.transfer_id);
         if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
-        let transfer;
-        if (route === SUPERWOMAN_ROUTE_PATHS.externalSubmit) {
-          if (typeof gmm.markExternalSubmitted !== 'function') return response(503,{error:'MANUAL_EXTERNAL_SUBMIT_NOT_CONFIGURED'});
-          transfer = await gmm.markExternalSubmitted(body.transfer_id, {
-            externalReference: body.external_reference, channel: body.channel, submittedAt: body.submitted_at });
-        } else if (route === SUPERWOMAN_ROUTE_PATHS.externalConfirm) {
-          if (typeof gmm.confirmExternal !== 'function') return response(503,{error:'MANUAL_EXTERNAL_CONFIRM_NOT_CONFIGURED'});
-          transfer = await gmm.confirmExternal(body.transfer_id, {
-            externalReference: body.external_reference, amountMinor: body.amount_minor,
-            currency: body.currency, destinationKind: body.destination_kind,
-            destinationLast4: body.destination_last4 });
-        } else if (route === SUPERWOMAN_ROUTE_PATHS.externalFail) {
-          if (typeof gmm.failExternal !== 'function') return response(503,{error:'MANUAL_EXTERNAL_FAIL_NOT_CONFIGURED'});
-          transfer = await gmm.failExternal(body.transfer_id, {
-            externalReference: body.external_reference, status: body.status, reason: body.reason });
-        } else {
-          if (typeof gmm.cancelPreparedTransfer !== 'function') return response(503,{error:'MANUAL_EXTERNAL_CANCEL_NOT_CONFIGURED'});
-          transfer = await gmm.cancelPreparedTransfer(body.transfer_id);
-        }
-        return response(transfer.state === 'settled' ? 200 : 202, publicTransfer(transfer));
+        if (typeof gmm.cancelPreparedTransfer !== 'function') return response(503,{error:'CANCEL_NOT_CONFIGURED'});
+        const transfer = await gmm.cancelPreparedTransfer(body.transfer_id);
+        return response(200, publicTransfer(transfer));
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.settlementTransfers && verb === 'GET') {
@@ -412,7 +420,9 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
 
 function publicTransfer(t) {
   return {
-    transfer_id: t.id, status: t.state, amount_minor: t.amountMinor,
+    transfer_id: t.id, status: displayStatus(t.state),
+    endpoint_status: endpointStatus({ kind: t.destinationKind ?? t.destination?.kind, state: t.state, evidence: !!(t.statusEvidence?.evidenceId && t.providerReference) }),
+    last_error: t.lastErrorCode ?? null, amount_minor: t.amountMinor,
     currency: t.currency, provider_reference: t.providerReference ?? null,
     external_reference: t.externalReference ?? t.providerReference ?? null,
     external_channel: t.externalChannel ?? null,
@@ -421,7 +431,7 @@ function publicTransfer(t) {
     destination_kind: t.destinationKind ?? t.destination?.kind ?? null,
     destination_last4: t.destinationLast4 ?? t.destination?.card_last4 ?? t.destination?.bank_last4 ?? t.destination?.handle_last4 ?? null,
     destination: t.destination ?? null,
-    outgoing_mode: 'manual_external_submit', external_provider_in_code: false,
+    outgoing_mode: 'direct_gmm_straight_shot', external_provider_in_code: false,
     architectures_total: 31,
     destination_token: t.destinationToken ?? null, destination: t.destination ?? null,
     status_evidence: t.statusEvidence ?? null

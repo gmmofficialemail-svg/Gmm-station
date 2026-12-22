@@ -76,42 +76,98 @@ function fetchKeepAlive(url, opts = {}) {
     signal: rest.signal || AbortSignal.timeout(
       Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : UPSTREAM_TIMEOUT_MS) });
 }
-// Manual external submit is the outgoing mode whenever no funded rail
-// webhook is configured: GMM authorizes/reserves, Lilith submits through
-// her outside bank/Venmo, then records bound outside proof. No third-party
-// payment processor code or keys are added; architectures_total stays 31.
-function outgoingMode(env = process.env) {
-  return env.GMM_RAIL_WEBHOOK_URL ? 'external_rail' : 'manual_external_submit';
+// Direct GMM straight shot is the only outgoing mode: GMM straight to
+// whatever destination Lilith chooses (RECIPIENT_KINDS below, plus
+// gmm_account inside GMM). No outside-app submit, no recording step, no
+// third-party processor in code, architectures_total stays 31. A send
+// dispatches only through a configured direct delivery door (funded
+// rail webhook here, or the Superwoman API door); without one it fails
+// closed before any debit/reserve with the exact missing capability.
+// Legacy in-flight records keep their stored state untouched; only the
+// displayed status maps to in_progress_in_gmm_not_delivered.
+function outgoingMode() { return 'direct_gmm_straight_shot'; }
+function isLegacyManualStatus(status) {
+  return ['prepared_for_external_submit', 'submitted_externally']
+    .includes(String(status || '').toLowerCase());
 }
-function manualExternalSubmitConfigured(env = process.env) {
-  return !env.GMM_RAIL_WEBHOOK_URL && !!(env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD);
+function displayStatusFor(status) {
+  return isLegacyManualStatus(status)
+    ? 'in_progress_in_gmm_not_delivered' : status;
 }
-function externalPayoutInstruction(record) {
-  if (!['prepared_for_external_submit', 'submitted_externally'].includes(record.status)) return null;
+function missingCapabilityFor(kind) {
+  const k = normalizeKind(kind) || 'destination';
+  return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
+}
+function directDoorReady(env = process.env) {
+  // All destination doors are coded (delivery-doors.js in the API,
+  // funded rail webhook here). A door is configured only when the
+  // gateway env values Lilith sets are present; values are hers.
+  return !!(env.GMM_RAIL_WEBHOOK_URL && env.GMM_RAIL_WEBHOOK_SECRET &&
+    env.GMM_WORKLOAD_IDENTITY &&
+    env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY &&
+    String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '').trim());
+}
+function directDestinations(env = process.env) {
+  const gatewayReady = directDoorReady(env);
+  const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '')
+    .split(',').map((x) => normalizeKind(x.trim())).filter(Boolean));
+  const missingEnv = [
+    !env.GMM_RAIL_WEBHOOK_URL && 'GMM_RAIL_WEBHOOK_URL',
+    (!env.GMM_RAIL_WEBHOOK_SECRET ||
+      env.GMM_RAIL_WEBHOOK_SECRET === env.GMM_WORKLOAD_IDENTITY) && 'GMM_RAIL_WEBHOOK_SECRET',
+    !env.GMM_WORKLOAD_IDENTITY && 'GMM_WORKLOAD_IDENTITY',
+    supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
+  ].filter(Boolean);
+  const out = {};
+  for (const kind of [...RECIPIENT_KINDS, 'gmm_account']) {
+    const directReady = kind === 'gmm_account' ||
+      (gatewayReady && supported.has(kind));
+    out[kind] = { destination_kind: kind,
+      endpoint_status: 'direct_gmm_to_' + kind,
+      code_open: true, configured: directReady,
+      direct_ready: directReady,
+      missing: directReady ? [] : [missingCapabilityFor(kind)],
+      missing_env: directReady || kind === 'gmm_account' ? [] :
+        [...missingEnv,
+          ...(gatewayReady && !supported.has(kind)
+            ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])] };
+  }
+  return out;
+}
+function endpointStatusFor(record) {
+  const kind = normalizeKind(record.destination?.kind) || 'destination';
+  const status = String(record.status || '').toLowerCase();
+  if (isLegacyManualStatus(status)) return 'in_progress_in_gmm_not_delivered';
+  if ((status === 'delivered' || status === 'settled') &&
+      record.bound_evidence && record.provider_reference) return 'delivered';
+  if (status === 'processing' &&
+      (record.stage_rail_submitted || record.stage_api_delivered)) {
+    return 'direct_pending_evidence';
+  }
+  return 'direct_gmm_to_' + kind;
+}
+function directPayoutInfo(record) {
+  const kind = normalizeKind(record.destination?.kind) || null;
+  const destinations = directDestinations();
+  const entry = kind ? destinations[kind] : null;
   return {
-    status: record.status,
-    outgoing_mode: 'manual_external_submit',
+    status: displayStatusFor(record.status),
+    endpoint_status: endpointStatusFor(record),
+    outgoing_mode: 'direct_gmm_straight_shot',
     external_provider_in_code: false,
     architectures_total: 31,
     transfer_id: record.id,
     amount_minor: record.amount_minor,
     currency: record.currency,
     recipient_name: record.destination?.name || null,
-    destination_kind: normalizeKind(record.destination?.kind) || null,
+    destination_kind: kind,
     destination_last4: destinationLast4Of(record.destination),
-    destination: record.destination,
-    memo_reference: record.execution_command_id || record.id,
-    idempotency_key: record.idempotency_key,
-    external_reference: record.external_reference || null,
-    external_channel: record.external_channel || null,
-    external_submitted_at: record.external_submitted_at || null,
-    next_action: record.status === 'prepared_for_external_submit'
-      ? 'submit_outside_gmm_then_record_external_reference'
-      : 'record_external_confirmation_proof',
-    note: 'Submit through your outside bank/Venmo. GMM does not submit ' +
-      'this automatically and no third party is in GMM code. Record the ' +
-      'outside confirmation reference here; delivered requires exact ' +
-      'bound outside proof, then ledger reconciliation and receipt last.'
+    direct_ready: entry ? entry.direct_ready : false,
+    missing: entry ? entry.missing : [missingCapabilityFor(kind)],
+    next_action: isLegacyManualStatus(record.status)
+      ? 'owner_decision_required_no_auto_submit'
+      : record.status === 'delivered' || record.status === 'settled'
+        ? 'none_settlement_confirmed' : 'direct_dispatch_pending_evidence'
   };
 }
 
@@ -502,7 +558,8 @@ function publicRecord(r) {
     execution_command_id: r.execution_command_id,
     command_id: r.command_id,
     idempotency_key: r.idempotency_key,
-    status: r.status, // processing | prepared_for_external_submit | submitted_externally | delivered | settled | failed
+    status: displayStatusFor(r.status), // processing | in_progress_in_gmm_not_delivered (legacy) | delivered | settled | failed
+    endpoint_status: endpointStatusFor(r),
     amount_minor: r.amount_minor,
     currency: r.currency,
     rail: r.rail,
@@ -511,7 +568,7 @@ function publicRecord(r) {
     settled_at: r.settled_at,
     source_gmm_routing_code: r.source_gmm_routing_code || null,
     sponsorship: r.sponsorship || null,
-    delivery_status: r.delivery_status || null,
+    delivery_status: isLegacyManualStatus(r.delivery_status) ? 'in_progress_in_gmm_not_delivered' : (r.delivery_status || null),
     provider_reference: r.provider_reference || null,
     destination_last4: destinationLast4Of(r.destination),
     destination_kind: normalizeKind(r.destination?.kind) || null,
@@ -523,16 +580,16 @@ function publicRecord(r) {
     receipt: r.receipt || null,
     receipt_stamped_at: r.receipt_stamped_at || null,
     evidence: r.evidence || null,
-    message: r.message,
+    message: isLegacyManualStatus(r.status) ? 'In progress in GMM, not delivered yet. No outside submit or recording step; owner decision required before anything moves.' : r.message,
     last_error: r.last_error || null,
     attempts: r.attempts || 0,
     fee_minor: Number.isSafeInteger(r.fee_minor) ? r.fee_minor : 0,
     fee_disclosed: true,
     money_state: moneyStateFor(r),
-    rail_selected: r.rail_selected || r.rail || null,
-    provider: r.provider || null,
+    rail_selected: r.rail_selected === 'manual_external_submit' ? 'direct_gmm_straight_shot' : (r.rail_selected || r.rail || null),
+    provider: r.provider === 'manual_external_submit' ? 'direct_gmm_straight_shot' : (r.provider || null),
     stale: isStaleRecord(r),
-    resumable: r.status === 'processing' || r.status === 'prepared_for_external_submit',
+    resumable: r.status === 'processing',
     outgoing_mode: outgoingMode(),
     external_provider_in_code: false,
     architectures_total: 31,
@@ -540,7 +597,9 @@ function publicRecord(r) {
     external_channel: r.external_channel || null,
     external_submitted_at: r.external_submitted_at || null,
     external_confirmed_at: r.external_confirmed_at || null,
-    external_payout: externalPayoutInstruction(r),
+    direct_payout: directPayoutInfo(r),
+    direct_ready: directPayoutInfo(r).direct_ready,
+    direct_missing: directPayoutInfo(r).missing,
     next_action: nextActionFor(r),
     cancelled_at: r.cancelled_at || null,
     duplicate_warning_of: r.duplicate_warning_of || null,
@@ -893,7 +952,9 @@ async function submitDelivery(record, recipientWhole) {
       }
     }
     const deliveredJson = delivered ? await delivered.json().catch(() => ({})) : {};
-    if (delivered && !delivered.ok) {
+    if (delivered && !delivered.ok &&
+        !(deliveredJson.status === 'failed' &&
+          /_delivery_door_not_configured$/.test(deliveredJson.error || ''))) {
       if ([408, 409, 425, 429].includes(delivered.status) || delivered.status >= 500) {
         record.reconciliation_required = true; saveRecords();
         throw new Error('GMM_API_OUTCOME_UNKNOWN_HTTP_' + delivered.status);
@@ -901,49 +962,23 @@ async function submitDelivery(record, recipientWhole) {
       throw new Error('GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' +
         redactSensitive(deliveredJson.error || 'UNKNOWN'));
     }
+    if (delivered && deliveredJson.status === 'failed' &&
+        /_delivery_door_not_configured$/.test(deliveredJson.error || '')) {
+      // Direct door missing: API failed closed before debit/reserve.
+      record.status = 'failed';
+      record.delivery_status = 'failed';
+      record.stage_api_created = true;
+      record.provider = 'direct_gmm_straight_shot';
+      record.rail_selected = 'direct_gmm_straight_shot';
+      record.last_error = deliveredJson.error;
+      record.message = 'Not sent: ' + deliveredJson.error +
+        '. No money was debited or reserved in GMM.';
+      record.updated_at = new Date().toISOString();
+      saveRecords();
+      return record;
+    }
     if (delivered && applyProviderTerminal(record, deliveredJson.status, deliveredJson)) {
       record.stage_api_delivered = true; saveRecords();
-      return record;
-    }
-    if (delivered && String(deliveredJson.status || '').toLowerCase() === 'prepared_for_external_submit') {
-      // Manual external submit: Superwoman authorized and reserved inside
-      // GMM. No money has left GMM, no provider reference exists, and no
-      // third party is in GMM code. Lilith submits through her outside
-      // bank/Venmo, then records bound outside proof.
-      record.status = 'prepared_for_external_submit';
-      record.delivery_status = 'prepared_for_external_submit';
-      record.stage_api_created = true;
-      record.stage_api_prepared = true;
-      record.stage_api_delivered = false;
-      record.provider = 'manual_external_submit';
-      record.rail_selected = 'manual_external_submit';
-      record.reconciliation_required = false;
-      record.last_error = null;
-      record.sponsorship = { ...sponsorshipBlock(record), authorized: true,
-        authorization_status: 'authorized_reserved_manual_external_submit',
-        authorized_at: new Date().toISOString() };
-      record.message = 'Prepared for manual external submit. Submit through ' +
-        'your outside bank/Venmo, then record the outside confirmation ' +
-        'reference. No money has left GMM yet.';
-      record.updated_at = new Date().toISOString();
-      saveRecords();
-      return record;
-    }
-    if (delivered && String(deliveredJson.status || '').toLowerCase() === 'submitted_externally') {
-      record.status = 'submitted_externally';
-      record.delivery_status = 'submitted_externally';
-      record.stage_api_created = true;
-      record.stage_api_prepared = true;
-      record.provider = 'manual_external_submit';
-      record.rail_selected = 'manual_external_submit';
-      if (deliveredJson.external_reference) {
-        record.external_reference = deliveredJson.external_reference;
-        record.provider_reference = deliveredJson.external_reference;
-      }
-      record.message = 'Submitted outside GMM. Record external confirmation ' +
-        'proof to reconcile and stamp the receipt.';
-      record.updated_at = new Date().toISOString();
-      saveRecords();
       return record;
     }
     const deliveredRef = providerReferenceOf(deliveredJson);
@@ -2356,7 +2391,10 @@ function fundingRailVerification(env = process.env) {
       'IMMUTABLE_DOUBLE_ENTRY_LEDGER'],
     upgrade_components: ['OUTBOUND_MONEY_MOVEMENT_ENGINE',
       'REAL_WORLD_MONEY_INFRASTRUCTURE'],
-    mode, outgoing_mode: mode === 'external_rail' ? 'external_rail' : 'manual_external_submit',
+    mode, outgoing_mode: 'direct_gmm_straight_shot',
+    endpoint_status: 'direct_gmm_straight_shot',
+    direct_ready: directDoorReady(env),
+    destinations: directDestinations(env),
     external_provider_in_code: false, architectures_total: 31,
     configured: mode !== 'none', verified,
     connected: verified,
@@ -2700,6 +2738,7 @@ function continuityForRecord(r, now = Date.now()) {
     delayed: isStaleRecord(r, now), ambiguous,
     interrupted: status === 'processing',
     submitted_is_settled: false, http_success_is_delivery: false,
+    endpoint_status: endpointStatusFor(r),
     next_action: ambiguous ? 'resolve_provider_outcome_before_retry' : nextActionFor(r),
     event_history: [
       { state: 'created', at: r.created_at || null },
@@ -2732,6 +2771,7 @@ function deliveryForRecord(r) {
     states: ['pending', 'submitted', 'provider_acknowledged',
       'delivered_or_received', 'rejected', 'unknown_or_unconfirmed'],
     destination_kind: normalizeKind(r.destination?.kind) || null,
+    endpoint_status: endpointStatusFor(r),
     destination_last4: destinationLast4Of(r.destination),
     provider_reference_present: !!r.provider_reference,
     recipient_receipt_verified: !!r.external_receipt_verified,
@@ -5521,8 +5561,7 @@ function nextActionFor(r) {
   }
   if (r.status === 'cancelled') return 'none_cancelled_before_submission';
   if (r.status === 'returned' || r.status === 'reversed' || r.status === 'failed') return 'review_returned_funds';
-  if (r.status === 'prepared_for_external_submit') return 'submit_outside_gmm_then_record_external_reference';
-  if (r.status === 'submitted_externally') return 'record_external_confirmation_proof';
+  if (isLegacyManualStatus(r.status)) return 'owner_decision_required_no_auto_submit';
   if (r.reconciliation_required) return 'reconcile_with_provider_do_not_resend';
   if (isStaleRecord(r)) return 'resume_with_same_idempotency_key_or_reconcile';
   if (r.last_error && /OUTGOING_PATH_NOT_CONFIGURED/.test(r.last_error)) {
@@ -6402,35 +6441,39 @@ async function createRecipient(req, res) {
   return sendJson(res, 201, r);
 }
 
-// ---------- manual external submit queue (no third party in code) ----------
-// GMM authorizes/reserves; Lilith submits through her outside bank/Venmo
-// and records bound outside proof. These handlers never call a payment
-// processor. When a Superwoman API transfer exists, the same proof is
-// applied there first so the GMM ledger reservation settles/releases in
-// step with the station record; local state changes only after API success.
-async function apiManualAction(record, action, body) {
+// ---------- direct straight shot: removed manual endpoints ----------
+// No outside-app submit and no recording step exist. Queue/submit/
+// confirm/fail answer 410. Cancel remains only as Lilith's explicit
+// owner-decision path to release a legacy in-flight reservation; it is
+// never auto-run and submits/records nothing.
+async function apiCancelLegacy(record) {
   if (!record.superwoman_transfer_id) return { ok: true, skipped: true };
   if (!(process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD)) {
     return { ok: false, status: 503, error: 'SUPERWOMAN_API_NOT_CONFIGURED' };
   }
-  const paths = {
-    submit: '/api/source/v1/superwoman/payouts/external-submit',
-    confirm: '/api/source/v1/superwoman/payouts/external-confirm',
-    fail: '/api/source/v1/superwoman/payouts/external-fail',
-    cancel: '/api/source/v1/superwoman/payouts/external-cancel'
-  };
   try {
-    const res = await apiFetch(paths[action], {
-      method: 'POST', timeoutMs: WAKE_TIMEOUT_MS,
-      body: JSON.stringify({ transfer_id: record.superwoman_transfer_id, ...body }) });
+    const res = await apiFetch(
+      '/api/source/v1/superwoman/payouts/external-cancel', {
+        method: 'POST', timeoutMs: WAKE_TIMEOUT_MS,
+        body: JSON.stringify({ transfer_id: record.superwoman_transfer_id }) });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, status: res.status >= 400 && res.status < 500 ? res.status : 502,
+    if (!res.ok) return { ok: false,
+      status: res.status >= 400 && res.status < 500 ? res.status : 502,
       error: redactSensitive(j.error || ('SUPERWOMAN_API_' + res.status)) };
     return { ok: true, body: j };
   } catch (e) {
     return { ok: false, status: 502,
-      error: 'SUPERWOMAN_API_UNREACHABLE:' + redactSensitive(e.cause?.code || e.code || e.name || e.message || e) };
+      error: 'SUPERWOMAN_API_UNREACHABLE:' +
+        redactSensitive(e.cause?.code || e.code || e.name || e.message || e) };
   }
+}
+function handleRemovedManualEndpoint(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 410, { error: 'DIRECT_GMM_STRAIGHT_SHOT_ONLY',
+    outgoing_mode: 'direct_gmm_straight_shot',
+    endpoint_status: 'direct_gmm_straight_shot',
+    destinations: directDestinations(),
+    external_provider_in_code: false, architectures_total: 31 });
 }
 async function readJsonBody(req, res) {
   let body;
@@ -6443,150 +6486,6 @@ async function readJsonBody(req, res) {
   if (!isPlainObject(body)) { sendJson(res, 400, { error: 'INVALID_BODY' }); return null; }
   return body;
 }
-async function handleExternalQueue(req, res) {
-  if (!authorize(req, res)) return;
-  const queue = records
-    .filter((r) => ['prepared_for_external_submit', 'submitted_externally'].includes(r.status))
-    .map((r) => ({ ...publicRecord(r), external_payout: externalPayoutInstruction(r) }));
-  return sendJson(res, 200, {
-    outgoing_mode: outgoingMode(), external_provider_in_code: false,
-    architectures_total: 31, queue,
-    note: 'Submit each prepared payout through your outside bank/Venmo, ' +
-      'then record the outside reference and confirmation proof. GMM ' +
-      'does not submit these automatically.' });
-}
-async function handleExternalSubmit(req, res, id) {
-  if (!authorize(req, res)) return;
-  const record = findRecord(id);
-  if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
-  const body = await readJsonBody(req, res); if (!body) return;
-  const ref = providerReferenceOf({ external_reference: body.external_reference });
-  if (!ref) return sendJson(res, 422, { error: 'EXTERNAL_REFERENCE_INVALID',
-    message: 'Outside reference is required and must not be an internal SW- reference.' });
-  const channel = String(body.channel || '').trim().toLowerCase();
-  if (!['bank', 'venmo', 'card'].includes(channel)) {
-    return sendJson(res, 422, { error: 'EXTERNAL_CHANNEL_INVALID',
-      message: 'Channel must be bank, venmo, or card.' });
-  }
-  let submittedAt = body.submitted_at || new Date().toISOString();
-  if (!Number.isFinite(Date.parse(submittedAt))) {
-    return sendJson(res, 422, { error: 'EXTERNAL_SUBMITTED_AT_INVALID' });
-  }
-  submittedAt = new Date(submittedAt).toISOString();
-  if (record.status === 'submitted_externally' && record.external_reference === ref) {
-    return sendJson(res, 200, publicRecord(record)); // idempotent
-  }
-  if (record.status !== 'prepared_for_external_submit') {
-    return sendJson(res, 409, { error: 'NOT_PREPARED_FOR_EXTERNAL_SUBMIT', status: record.status });
-  }
-  const duplicate = records.some((r) => r !== record &&
-    r.external_reference === ref &&
-    ['submitted_externally', 'delivered', 'settled'].includes(r.status));
-  if (duplicate) return sendJson(res, 409, { error: 'EXTERNAL_REFERENCE_ALREADY_USED' });
-  const api = await apiManualAction(record, 'submit',
-    { external_reference: ref, channel, submitted_at: submittedAt });
-  if (!api.ok) return sendJson(res, api.status, { error: api.error });
-  record.status = 'submitted_externally';
-  record.delivery_status = 'submitted_externally';
-  record.external_reference = ref;
-  record.provider_reference = ref;
-  record.reference = ref;
-  record.external_channel = channel;
-  record.external_submitted_at = submittedAt;
-  record.provider = 'manual_external_submit';
-  record.reconciliation_required = false;
-  record.last_error = null;
-  record.message = 'Submitted outside GMM through ' + channel +
-    '. Record external confirmation proof to reconcile and stamp the receipt.';
-  record.updated_at = new Date().toISOString();
-  saveRecords(); fireStatusCallback(record);
-  return sendJson(res, 202, publicRecord(record));
-}
-async function handleExternalConfirm(req, res, id) {
-  if (!authorize(req, res)) return;
-  const record = findRecord(id);
-  if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
-  const body = await readJsonBody(req, res); if (!body) return;
-  const proof = {
-    external_reference: body.external_reference,
-    amount_minor: body.amount_minor,
-    currency: body.currency,
-    destination_kind: body.destination_kind,
-    destination_last4: body.destination_last4
-  };
-  const bound = boundProviderEvidence(record, proof);
-  if (record.status === 'delivered' && bound &&
-      record.external_reference === bound.provider_reference) {
-    return sendJson(res, 200, publicRecord(record)); // idempotent
-  }
-  if (record.status !== 'submitted_externally') {
-    return sendJson(res, 409, { error: 'NOT_SUBMITTED_EXTERNALLY', status: record.status,
-      message: 'Record the outside submit reference before confirmation proof.' });
-  }
-  if (!bound) {
-    return sendJson(res, 422, { error: 'EXTERNAL_PROOF_UNBOUND',
-      message: 'Proof must match exact amount, USD, destination kind and ' +
-        'last4, with a non-SW- outside reference.' });
-  }
-  if (record.external_reference && bound.provider_reference !== record.external_reference) {
-    return sendJson(res, 409, { error: 'EXTERNAL_REFERENCE_MISMATCH' });
-  }
-  const api = await apiManualAction(record, 'confirm', proof);
-  if (!api.ok) return sendJson(res, api.status, { error: api.error });
-  record.external_confirmed_at = new Date().toISOString();
-  if (!stampDelivered(record, bound, 'delivered')) {
-    return sendJson(res, 409, { error: 'EXTERNAL_PROOF_DUPLICATE_OR_TERMINAL' });
-  }
-  record.message = 'Delivered outside GMM and confirmed by bound outside ' +
-    'proof. Ledger reconciled; receipt stamped last.';
-  saveRecords(); fireStatusCallback(record);
-  return sendJson(res, 200, publicRecord(record));
-}
-async function handleExternalFail(req, res, id) {
-  if (!authorize(req, res)) return;
-  const record = findRecord(id);
-  if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
-  const body = await readJsonBody(req, res); if (!body) return;
-  const status = String(body.status || '').trim().toLowerCase();
-  if (!['failed', 'returned', 'reversed'].includes(status)) {
-    return sendJson(res, 422, { error: 'EXTERNAL_FAILURE_STATUS_INVALID' });
-  }
-  const ref = body.external_reference
-    ? providerReferenceOf({ external_reference: body.external_reference }) : null;
-  if (body.external_reference && !ref) {
-    return sendJson(res, 422, { error: 'EXTERNAL_REFERENCE_INVALID' });
-  }
-  if (record.status === status && (!ref || record.external_reference === ref)) {
-    return sendJson(res, 200, publicRecord(record)); // idempotent
-  }
-  const allowed = ['prepared_for_external_submit', 'submitted_externally'].includes(record.status) ||
-    (record.status === 'delivered' && ['returned', 'reversed'].includes(status));
-  if (!allowed) {
-    return sendJson(res, 409, { error: 'NOT_EXTERNAL_FAILABLE', status: record.status });
-  }
-  if (record.status === 'submitted_externally' && !ref) {
-    return sendJson(res, 422, { error: 'EXTERNAL_REFERENCE_REQUIRED' });
-  }
-  if (ref && record.external_reference && ref !== record.external_reference) {
-    return sendJson(res, 409, { error: 'EXTERNAL_REFERENCE_MISMATCH' });
-  }
-  const api = await apiManualAction(record, 'fail',
-    { external_reference: ref, status, reason: body.reason || null });
-  if (!api.ok) return sendJson(res, api.status, { error: api.error });
-  record.status = status;
-  record.delivery_status = status;
-  if (ref) { record.external_reference = ref; record.provider_reference = ref; record.reference = ref; }
-  record.reconciliation_required = false;
-  record.last_error = redactSensitive(body.reason || ('EXTERNAL_' + status.toUpperCase()));
-  if (status === 'returned') record.returned_at = new Date().toISOString();
-  if (status === 'reversed') record.reversed_at = new Date().toISOString();
-  record.message = 'Outside payout ' + status +
-    '. Reservation released or reversed in GMM; do not resend under a new key until reviewed.';
-  record.updated_at = new Date().toISOString();
-  saveRecords(); fireStatusCallback(record);
-  return sendJson(res, 200, publicRecord(record));
-}
-
 async function cancelTransfer(req, res, id) {
   const r = findRecord(id);
   if (!r) return sendJson(res, 404, { error: 'NOT_FOUND' });
@@ -6598,18 +6497,17 @@ async function cancelTransfer(req, res, id) {
       r.stage_api_create_unknown || inFlight.has(r.idempotency_key) ||
       (!manualPrepared && (r.stage_api_delivered || r.stage_api_created))) {
     return sendJson(res, 409, { error: 'CANNOT_CANCEL',
-      message: 'Only a transfer not yet submitted outside GMM can be cancelled. ' +
-        'Prepared manual payouts can be cancelled before outside submit.',
+      message: 'Only a transfer not yet dispatched directly can be cancelled by owner decision.',
       status: r.status, money_state: moneyStateFor(r) });
   }
   if (manualPrepared && r.superwoman_transfer_id) {
-    const api = await apiManualAction(r, 'cancel', {});
+    const api = await apiCancelLegacy(r);
     if (!api.ok) return sendJson(res, api.status, { error: api.error,
       message: 'GMM ledger reservation was not released; payout was not cancelled.' });
   }
   r.status = 'cancelled'; r.delivery_status = 'cancelled';
   r.cancelled_at = new Date().toISOString();
-  r.message = 'Cancelled before submission outside GMM. No money was sent; reservation released.';
+  r.message = 'Cancelled by owner decision before direct dispatch. No money was sent; reservation released.';
   r.updated_at = r.cancelled_at; saveRecords(); fireStatusCallback(r);
   return sendJson(res, 200, publicRecord(r));
 }
@@ -6778,6 +6676,10 @@ function outgoingPreflight(body, preset = {}) {
   for (const gate of fundingRail.unmet_requirements) {
     blockers.push('funding_rail_unverified:' + gate);
   }
+  const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
+  if (!directDoorReady() && RECIPIENT_KINDS.includes(destKind)) {
+    blockers.push(missingCapabilityFor(destKind));
+  }
   const facilityLimit = envMinor(process.env, 'GMM_SPONSOR_FUNDING_LIMIT_MINOR');
   if (facilityLimit !== null && Number.isSafeInteger(body.amount_minor) &&
       body.amount_minor + computeFeeMinor(body.amount_minor) > facilityLimit) {
@@ -6808,8 +6710,10 @@ function outgoingPreflight(body, preset = {}) {
   if (dup) warnings.push('possible_duplicate_of:' + dup.id);
   return { ready: blockers.length === 0, identity: 'proven', mode,
     outgoing_mode: outgoingMode(), external_provider_in_code: false,
+    endpoint_status: 'direct_gmm_to_' + (destKind || 'destination'),
+    direct_ready: directDoorReady(),
+    destinations: directDestinations(),
     architectures_total: 31,
-    manual_external_submit: manualExternalSubmitConfigured(),
     outgoing_configured: outgoingConfigured(), funding_rail: fundingRail,
     funding_verified: fundingRail.verified, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
@@ -6822,9 +6726,9 @@ function outgoingPreflight(body, preset = {}) {
     command_id: suppliedCommandId || null,
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
     external_receipt_verified: false,
-    note: 'Preflight submits nothing and creates no record. In manual ' +
-      'external submit mode GMM authorizes/reserves, Lilith submits ' +
-      'outside GMM, and delivery is proven only by bound outside proof.' };
+    note: 'Preflight submits nothing and creates no record. Direct GMM ' +
+      'straight shot only; without a configured delivery door for the ' +
+      'chosen destination the send fails closed before debit/reserve.' };
 }
 function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
   if (!Number.isSafeInteger(amountMinor)) return null;
@@ -6850,7 +6754,7 @@ async function handlePreflight(req, res, preset = {}) {
   const key = req.headers['idempotency-key'];
   if (key && !body.idempotency_key) body.idempotency_key = key;
   const result = outgoingPreflight(body, preset);
-  if (manualExternalSubmitConfigured()) {
+  if (!process.env.GMM_RAIL_WEBHOOK_URL && process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) {
     // Wake the Superwoman API (Render cold start) during preflight so the
     // send itself does not strand on a sleeping service. Wake failure is
     // a warning here; identity proof below is the hard gate when requested.
@@ -6983,7 +6887,7 @@ async function handleCreate(req, res, preset = {}) {
     // funded rail submits first, otherwise the Superwoman API path runs.
     rail_selected: process.env.GMM_RAIL_WEBHOOK_URL ? 'primary_rail'
       : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD)
-        ? 'manual_external_submit' : null,
+        ? 'direct_gmm_straight_shot' : null,
     provider: null,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -7220,7 +7124,10 @@ const server = http.createServer(async (req, res) => {
         outgoing_mode: outgoingMode(),
         external_provider_in_code: false,
         architectures_total: 31,
-        manual_external_submit_configured: manualExternalSubmitConfigured(),
+        endpoint_status: 'direct_gmm_straight_shot',
+        direct_ready: directDoorReady(),
+        venmo_direct_ready: directDestinations().venmo.direct_ready,
+        destinations: directDestinations(),
         funding_verified: funding.verified,
         funding_rail: funding,
         ready: registry.outgoing_money_ready,
@@ -7243,9 +7150,12 @@ const server = http.createServer(async (req, res) => {
           : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) ? 'superwoman_api' : 'none_outgoing_blocked',
         outgoing_mode: outgoingMode(),
         external_provider_in_code: false,
-        manual_external_submit_configured: manualExternalSubmitConfigured(),
-        external_payout_queue: records.filter((r) =>
-          ['prepared_for_external_submit', 'submitted_externally'].includes(r.status)).length,
+        endpoint_status: 'direct_gmm_straight_shot',
+        direct_ready: directDoorReady(),
+        venmo_direct_ready: directDestinations().venmo.direct_ready,
+        destinations: directDestinations(),
+        in_progress_in_gmm_not_delivered: records.filter((r) =>
+          isLegacyManualStatus(r.status)).length,
         outgoing_configured: outgoingConfigured(),
         funding_rail: fundingRailVerification(),
         funding_verified: fundingRailVerification().verified,
@@ -7501,14 +7411,14 @@ const server = http.createServer(async (req, res) => {
       return await handleCreate(req, res);
     }
     if (req.method === 'GET' && pathname === '/v1/external-payouts/queue') {
-      return await handleExternalQueue(req, res);
+      return handleRemovedManualEndpoint(req, res);
     }
     let m = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/external-submit$/i.exec(rawPath);
-    if (req.method === 'POST' && m) return await handleExternalSubmit(req, res, decodeURIComponent(m[1]));
+    if (req.method === 'POST' && m) { await readBody(req).catch(() => ''); return handleRemovedManualEndpoint(req, res); }
     m = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/external-confirm$/i.exec(rawPath);
-    if (req.method === 'POST' && m) return await handleExternalConfirm(req, res, decodeURIComponent(m[1]));
+    if (req.method === 'POST' && m) { await readBody(req).catch(() => ''); return handleRemovedManualEndpoint(req, res); }
     m = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/external-fail$/i.exec(rawPath);
-    if (req.method === 'POST' && m) return await handleExternalFail(req, res, decodeURIComponent(m[1]));
+    if (req.method === 'POST' && m) { await readBody(req).catch(() => ''); return handleRemovedManualEndpoint(req, res); }
     m = /^\/(?:v1\/)?(?:settlements?|transfers?|payouts?)\/([^/]+)\/cancel$/i.exec(rawPath);
     if (req.method === 'POST' && m) {
       if (!authorize(req, res)) return;
@@ -7586,6 +7496,7 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   builderChangeManifest, builderCompletion, builderTransparencyReport,
   requestCompensation, ensureExecutionCommandId, validExecutionCommandId,
   captureBoundSettlement, stampDelivered, publicRecord, outgoingMode,
-  manualExternalSubmitConfigured, externalPayoutInstruction, wakeSuperwomanApi,
+  directDestinations, directDoorReady, endpointStatusFor, displayStatusFor,
+  missingCapabilityFor, directPayoutInfo, wakeSuperwomanApi,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

@@ -125,7 +125,9 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
   assert.equal(readiness.sponsorApprovalActive, false);
-  assert.match(readiness.detail, /Backend not configured: missing GMM_SPONSORSHIP_JSON, GMM_SETTLEMENT_ACCOUNT_ID, GMM_WEBHOOK_SECRET/);
+  assert.match(readiness.detail, /backend config missing: GMM_SPONSORSHIP_JSON, GMM_SETTLEMENT_ACCOUNT_ID, GMM_WEBHOOK_SECRET/);
+  assert.equal(readiness.outgoingMode, 'direct_gmm_straight_shot');
+  assert.equal(readiness.directReady, false);
 });
 
 test('recipient verification fails closed without an independent institution verifier', async () => {
@@ -223,17 +225,18 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal((await a.consent.verify({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id, amountMinor:100, mandateReference:cfg.mandate_reference })).approved, true);
   assert.equal((await a.recipientVerifier({ ownerId:cfg.owner_id, destinationToken:'venmo-unknown' })).verified, true);
   const railResult = await a.railAdapter.submit({ transferId:'t1', destinationKind:'venmo', destinationLast4:'nknown'.slice(-4) });
-  // Manual external submit: authorized/reserved inside GMM, nothing has
-  // left GMM, no internal SW- reference, never self-settled.
-  assert.equal(railResult.state, 'prepared_for_external_submit');
-  assert.equal(railResult.accepted, true); assert.equal(railResult.providerReference, null);
-  assert.equal(railResult.outgoingMode, 'manual_external_submit');
+  // Direct straight shot, no door configured: nothing dispatched,
+  // no internal SW- reference, never self-settled.
+  assert.equal(railResult.state, 'incomplete');
+  assert.equal(railResult.reason, 'venmo_delivery_door_not_configured');
+  assert.equal(railResult.accepted, false); assert.equal(railResult.providerReference, null);
+  assert.equal(railResult.outgoingMode, 'direct_gmm_straight_shot');
   assert.equal(railResult.externalProviderInCode, false);
   await assert.rejects(() => a.railAdapter.status('SW-t1', { transferId: 't1' }), /EXTERNAL_RAIL_NOT_PROVISIONED/);
   assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
   assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
-  assert.equal(await a.verifyStatusEvidence({ source:'manual_external_submit', evidenceId:'BANK-REF-1' }), true);
-  assert.equal(await a.verifyStatusEvidence({ source:'manual_external_submit', evidenceId:'SW-t1' }), false);
+  assert.equal(await a.verifyStatusEvidence({ source:'direct_gmm_straight_shot', evidenceId:'BANK-REF-1' }), false);
+  assert.equal(await a.verifyStatusEvidence({ source:'direct_gmm_straight_shot', evidenceId:'SW-t1' }), false);
   const r = await a.getReadiness();
-  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false); assert.equal(r.settlementFeedAvailable, false); assert.equal(r.manualExternalSubmitReady, true); assert.equal(r.outgoingMode, 'manual_external_submit'); assert.equal(r.externalProviderInCode, false); assert.equal(r.architecturesTotal, 31); assert.equal(r.settlementAccountConfigured, true); assert.equal(r.webhookSecretConfigured, true);
+  assert.equal(r.sponsorApprovalActive, true); assert.equal(r.bankingRailAuthorized, false); assert.equal(r.settlementFeedAvailable, false); assert.equal(r.ready, false); assert.equal(r.directReady, false); assert.equal(r.venmoDirectReady, false); assert.equal(r.destinations.venmo.missing[0], 'venmo_delivery_door_not_configured'); assert.equal(r.destinations.gmm_account.direct_ready, true); assert.equal(r.outgoingMode, 'direct_gmm_straight_shot'); assert.equal(r.endpointStatus, 'direct_gmm_straight_shot'); assert.equal(r.externalProviderInCode, false); assert.equal(r.architecturesTotal, 31); assert.equal(r.settlementAccountConfigured, true); assert.equal(r.webhookSecretConfigured, true);
 });

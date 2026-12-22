@@ -3,6 +3,9 @@ export { ClosedLoopLedger, OMNIBUS_CASH_ACCOUNT_ID, ACCOUNT_PURPOSES } from './c
 export { OmnibusOutsideDoor, SUSPENSE_ACCOUNT_ID } from './omnibus-outside-door.js';
 export { validateRailProvisioning, InstitutionRailAdapter } from './rail-adapter.js';
 export { TransferService } from './transfers.js';
+export { OUTGOING_MODE, DESTINATION_KINDS, normalizeDestinationKind, displayStatus, endpointStatus, missingCapability, directDestinations, directStraightShotReadiness } from './direct-straight-shot.js';
+export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
+export { buildDeliveryDoors, deliveryDoorConfig, EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
 
 /** Superwoman remains the facade/orchestrator; architecture modules are dependencies it calls. */
