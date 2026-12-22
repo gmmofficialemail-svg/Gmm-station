@@ -97,6 +97,29 @@ test('adapter rejects insecure API base URLs and unlisted paths', async () => {
   await assert.rejects(() => adapter.request('/arbitrary/path'), /SUPERWOMAN_API_PATH_NOT_ALLOWED/);
 });
 
+test('adapter permits the existing payout-cancel and settlement lookup routes', async () => {
+  const calls = [];
+  const adapter = createSuperwomanApiAdapter({
+    baseUrl: 'https://superwoman-gmm-api.onrender.com',
+    ownerId: 'owner-test', password: 'secret-test',
+    validateBaseUrl: async () => {},
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return url.endsWith('/v1/superwoman/auth/login')
+        ? response(200, { access_token: 'access-token-test', expires_in: 600 })
+        : response(200, { ok: true });
+    },
+  });
+  const cancel = await adapter.request('/api/source/v1/superwoman/payouts/external-cancel', {
+    method: 'POST', body: '{}',
+  });
+  const status = await adapter.getSettlementTransfer('transfer/one');
+  assert.equal(cancel.status, 200);
+  assert.equal(status.status, 200);
+  assert.ok(calls.some(call => call.url.endsWith('/payouts/external-cancel')));
+  assert.ok(calls.some(call => call.url.endsWith('/settlement-gateway/transfers?transfer_id=transfer%2Fone')));
+});
+
 test('adapter can be constructed before station credentials are injected', async () => {
   const env = {};
   const adapter = createSuperwomanApiAdapter({
