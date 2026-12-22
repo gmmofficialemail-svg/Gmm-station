@@ -27,6 +27,7 @@ test('GMM account capabilities are carried by existing architectures, count stay
   const known = new Set(ALL_GMM_ARCHITECTURES.map(x => x.id));
   for (const capability of GMM_ACCOUNT_CAPABILITIES) {
     assert.equal(capability.under, 'Superwoman');
+    assert.equal(capability.capability_enabled, true);
     assert.equal(capability.counted_as_architecture, false);
     assert.ok(capability.architecture_ids.length >= 3);
     assert.ok(capability.architecture_ids.every(id => known.has(id)));
@@ -46,7 +47,7 @@ test('GMM account capabilities are carried by existing architectures, count stay
     ['activity', 'sales', 'finance', 'operations', 'pay_and_get_paid', 'growth']);
 });
 
-test('observed structure is modeled honestly: payouts unavailable, verification label not visible, IPN enabled unknown', () => {
+test('existing capabilities remain enabled while connection and external verification states stay distinct', () => {
   const summary = gmmAccountCapabilities();
   const byKey = Object.fromEntries(summary.capabilities.map(x => [x.key, x]));
 
@@ -56,9 +57,12 @@ test('observed structure is modeled honestly: payouts unavailable, verification 
   assert.deepEqual(byKey.institution_business_profile_identity.structure.fields_not_provided,
     ['public_name', 'website', 'volume']);
 
-  assert.equal(summary.payouts_enabled, false);
-  assert.equal(summary.payouts_status, 'unavailable_pending_approval');
-  assert.equal(byKey.send_money_and_payouts.structure.payouts.enabled, false);
+  assert.equal(summary.capabilities_enabled, true);
+  assert.equal(summary.payouts_enabled, true);
+  assert.equal(summary.payouts_status, 'enabled_connection_pending');
+  assert.equal(byKey.send_money_and_payouts.capability_enabled, true);
+  assert.equal(byKey.send_money_and_payouts.structure.payouts.enabled, true);
+  assert.equal(byKey.send_money_and_payouts.structure.payouts.status, 'enabled_connection_pending');
   assert.equal(byKey.send_money_and_payouts.structure.payouts.distinct_from_own_balance_withdrawal, true);
   assert.equal(byKey.send_money_and_payouts.structure.send_money_entry_point, 'present');
 
@@ -126,7 +130,7 @@ test('cards and Google Pay capability is explicit, mapped to existing architectu
   assert.equal(summary.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
   assert.equal(summary.cards_and_google_pay.tap_to_pay_certified, false);
   assert.equal(summary.cards_and_google_pay.tap_to_pay_enabled, false);
-  assert.equal(summary.payouts_enabled, false);
+  assert.equal(summary.payouts_enabled, true);
   assert.equal(summary.banking_rail_authorized, false);
   assert.equal(summary.architectures_total, 31);
 });
@@ -186,7 +190,9 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   assert.equal(readiness.body.direct_ready, false);
   assert.equal(readiness.body.destinations.venmo.missing[0], 'venmo_delivery_door_not_configured');
   assert.equal(readiness.body.account_capabilities.bound_delivery_evidence_required, true);
-  assert.equal(readiness.body.account_capabilities.payouts_enabled, false);
+  assert.equal(readiness.body.account_capabilities.capabilities_enabled, true);
+  assert.equal(readiness.body.account_capabilities.payouts_enabled, true);
+  assert.equal(readiness.body.account_capabilities.capabilities.every(x => x.capability_enabled), true);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.provisioned, false);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
   assert.equal(readiness.body.account_capabilities.ipn_enabled, null);
