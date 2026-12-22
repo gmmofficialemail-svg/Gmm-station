@@ -106,6 +106,7 @@ export function createPostgresSuperwomanRuntime({
       architecturesTotal: 31,
       bankingRailAuthorized: checks?.bankingRailAuthorized === true,
       bankingRailGate: checks?.bankingRailGate ?? null,
+      settlementFeedConfigured: checks?.settlementFeedConfigured === true,
       settlementFeedAvailable: checks?.settlementFeedAvailable === true,
       settlementFeed: checks?.settlementFeed ?? null,
       cardsGooglePayGate: checks?.cardsGooglePayGate ?? null,
