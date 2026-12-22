@@ -31,6 +31,7 @@ import { directStraightShotReadiness, missingCapability } from './direct-straigh
 import { buildDeliveryDoors } from './delivery-doors.js';
 import { architectureCapabilityReport } from './architecture-capabilities.js';
 import { createGmmGateway } from './gmm-gateway.js';
+import { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -181,8 +182,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // registered in this host, so no outside door activates. A future
   // recognized adapter enters only through this registry with signed
   // recognition evidence (GMM_DOOR_RECOGNITION_EVIDENCE_JSON map).
+  const destinationAdapters = buildDestinationAdapters(env);
   const doorRegistry = createOutsideDoorAdapterRegistry({
-    trustedFingerprints, adapters: {},
+    trustedFingerprints, adapters: destinationAdapters,
     recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {} });
   const deliveryDoors = buildDeliveryDoors(env, {
     adapterKinds: doorRegistry.registeredKinds });
@@ -350,6 +352,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         settlementFeed: settlementFeed.report(),
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
+        destinationAdapters: Object.fromEntries(Object.entries(destinationAdapterConfig(env))
+          .map(([k, v]) => [k, { adapter_id: v.adapter_id, configured: v.configured, missing_env: v.missing_env }])),
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
