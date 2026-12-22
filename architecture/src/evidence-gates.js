@@ -361,6 +361,11 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
     get adapters() { return Object.freeze({ ...registered }); },
     get registeredKinds() { return registeredKinds(); },
     verifyRecognition,
+    recordRecognition(kind, rec) {
+      const k = normalizeDestinationKind(kind);
+      if (!EXTERNAL_DESTINATION_KINDS.includes(k) || !rec) return false;
+      return register(k, rec);
+    },
     async refreshRecognition(kind) {
       const k = normalizeDestinationKind(kind);
       if (!EXTERNAL_DESTINATION_KINDS.includes(k)) return false;

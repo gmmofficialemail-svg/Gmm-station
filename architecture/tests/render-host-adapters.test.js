@@ -244,7 +244,11 @@ test('configured seven doors activate, recognition pending after activation', as
     assert.equal(readiness.outsideDoorRegistry[kind].recognition_status,
       'pending_after_activation', kind);
     assert.equal(readiness.destinationEndpoints[kind].activated, true, kind);
+    assert.equal(readiness.destinationEndpoints[kind].executor_present, true, kind);
+    assert.equal(readiness.destinationEndpoints[kind].executor, 'Superwoman', kind);
   }
+  assert.equal(readiness.superwomanExecutor.executor, 'Superwoman');
+  assert.equal(readiness.superwomanExecutor.executor_present, true);
   assert.equal(readiness.bankCapabilities.capabilities_total, 120);
   assert.ok(readiness.bankCapabilities.activated > 85);
 });

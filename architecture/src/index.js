@@ -41,6 +41,7 @@ export { GMM_ARCHITECTURES, assertArchitectureCoverage, VIDEO_ARCHITECTURES, ass
 export { GMM_ACCOUNT_CAPABILITY_SOURCE, GMM_ACCOUNT_CAPABILITY_TAXONOMY, GMM_ACCOUNT_CAPABILITIES, assertGmmAccountCapabilityCoverage, gmmAccountCapabilities } from './gmm-account-capabilities.js';
 export { createSuperwomanHttpServer } from './node-http-adapter.js';
 export { createDestinationEndpoints, destinationEndpointPaths, DESTINATION_ENDPOINT_BASE } from './destination-endpoints.js';
+export { createSuperwomanExecutor, SUPERWOMAN_EXECUTOR } from './superwoman-executor.js';
 export { PostgresControlPlaneRepository } from './postgres-control-plane-repository.js';
 export { PostgresLedgerStore } from './postgres-ledger-store.js';
 export { createPostgresSuperwomanRuntime } from './production-factory.js';

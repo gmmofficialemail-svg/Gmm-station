@@ -1,0 +1,333 @@
+/**
+ * Superwoman executor for the seven external outgoing doors.
+ *
+ * Owner design: Superwoman is the executor — not an outside provider.
+ * An activated door creates a durable Superwoman execution instruction
+ * (status awaiting_superwoman_execution, reported to the door chain as
+ * bound `submitted` evidence). Superwoman executes through her app
+ * capabilities and confirms with the external reference/proof; only
+ * then does status become delivered. Recognition/proof therefore
+ * happens after activation and execution, exactly in that order.
+ *
+ * Durable in Postgres (migration 014) when a pool is supplied; an
+ * in-memory store is the test/no-pool fallback and is never claimed
+ * durable. Idempotency keys are insert-only: the same key with a
+ * different payload is a conflict, never a second execution.
+ */
+import { createHash } from 'node:crypto';
+import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
+import { normalizeDestinationKind } from './direct-straight-shot.js';
+
+export const SUPERWOMAN_EXECUTOR = 'Superwoman';
+
+const DDL = `CREATE TABLE IF NOT EXISTS gmm_superwoman_executions (
+  execution_reference TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  transfer_id TEXT NOT NULL,
+  destination_kind TEXT NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  recipient_reference TEXT NOT NULL,
+  destination_last4 TEXT,
+  source_account_id TEXT,
+  status TEXT NOT NULL DEFAULT 'awaiting_superwoman_execution',
+  external_reference TEXT,
+  evidence_reference TEXT,
+  failure_reason TEXT,
+  payload_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  confirmed_at TIMESTAMPTZ
+)`;
+
+const str = (v, max = 256) =>
+  typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+
+function executionReference(kind, idempotencyKey) {
+  return `SW-EXEC-${kind.toUpperCase()}-` +
+    createHash('sha256').update(idempotencyKey).digest('hex')
+      .slice(0, 16).toUpperCase();
+}
+
+function publicRecord(r) {
+  if (!r) return null;
+  return Object.freeze({
+    execution_reference: r.executionReference,
+    provider_reference: r.executionReference,
+    transfer_id: r.transferId,
+    destination_kind: r.kind,
+    amount_minor: r.amountMinor,
+    currency: 'USD',
+    recipient_reference: r.recipientReference,
+    destination_last4: r.destinationLast4 ?? null,
+    source_account_id: r.sourceAccountId ?? null,
+    status: r.status === 'awaiting_superwoman_execution'
+      ? 'submitted' : r.status,
+    execution_status: r.status,
+    executor: SUPERWOMAN_EXECUTOR,
+    external_reference: r.externalReference ?? null,
+    evidence_reference: r.evidenceReference ?? null,
+    failure_reason: r.failureReason ?? null,
+    created_at: r.createdAt ?? null,
+    confirmed_at: r.confirmedAt ?? null,
+  });
+}
+
+const fromRow = row => row && ({
+  executionReference: row.execution_reference,
+  idempotencyKey: row.idempotency_key,
+  transferId: row.transfer_id,
+  kind: row.destination_kind,
+  amountMinor: Number(row.amount_minor),
+  recipientReference: row.recipient_reference,
+  destinationLast4: row.destination_last4,
+  sourceAccountId: row.source_account_id,
+  status: row.status,
+  externalReference: row.external_reference,
+  evidenceReference: row.evidence_reference,
+  failureReason: row.failure_reason,
+  payloadHash: row.payload_hash,
+  createdAt: row.created_at?.toISOString?.() ?? row.created_at ?? null,
+  confirmedAt: row.confirmed_at?.toISOString?.() ?? row.confirmed_at ?? null,
+});
+
+export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}) {
+  const durable = Boolean(pool && typeof pool.query === 'function');
+  const deliveredKinds = new Map(); // kind -> external reference (proof cache)
+  let ensured = null;
+  const ensure = () => {
+    if (!durable) return Promise.resolve();
+    ensured ??= pool.query(DDL).then(() => true);
+    return ensured;
+  };
+
+  async function findByIdempotency(key) {
+    if (!durable) return store.get(key) ?? null;
+    await ensure();
+    const { rows } = await pool.query(
+      'SELECT * FROM gmm_superwoman_executions WHERE idempotency_key = $1', [key]);
+    return fromRow(rows[0]);
+  }
+  async function findByReference(reference) {
+    if (!durable) {
+      return [...store.values()]
+        .find(r => r.executionReference === reference) ?? null;
+    }
+    await ensure();
+    const { rows } = await pool.query(
+      'SELECT * FROM gmm_superwoman_executions WHERE execution_reference = $1',
+      [reference]);
+    return fromRow(rows[0]);
+  }
+  async function insert(record) {
+    if (!durable) { store.set(record.idempotencyKey, record); return record; }
+    await ensure();
+    const { rows } = await pool.query(
+      `INSERT INTO gmm_superwoman_executions
+         (execution_reference, idempotency_key, transfer_id, destination_kind,
+          amount_minor, currency, recipient_reference, destination_last4,
+          source_account_id, status, payload_hash)
+       VALUES ($1,$2,$3,$4,$5,'USD',$6,$7,$8,$9,$10)
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING *`,
+      [record.executionReference, record.idempotencyKey, record.transferId,
+       record.kind, record.amountMinor, record.recipientReference,
+       record.destinationLast4, record.sourceAccountId, record.status,
+       record.payloadHash]);
+    return rows[0] ? fromRow(rows[0])
+      : findByIdempotency(record.idempotencyKey);
+  }
+  async function update(reference, fields) {
+    if (!durable) {
+      const record = await findByReference(reference);
+      if (!record) return null;
+      Object.assign(record, fields);
+      if (record.status === 'delivered' && record.externalReference) {
+        deliveredKinds.set(record.kind, record.externalReference);
+      }
+      return record;
+    }
+    await ensure();
+    const { rows } = await pool.query(
+      `UPDATE gmm_superwoman_executions
+          SET status = $2, external_reference = $3, evidence_reference = $4,
+              failure_reason = $5,
+              confirmed_at = CASE WHEN $2 = 'delivered' THEN now()
+                                  ELSE confirmed_at END,
+              updated_at = now()
+        WHERE execution_reference = $1
+        RETURNING *`,
+      [reference, fields.status, fields.externalReference ?? null,
+       fields.evidenceReference ?? null, fields.failureReason ?? null]);
+    const record = fromRow(rows[0]);
+    if (record?.status === 'delivered' && record.externalReference) {
+      deliveredKinds.set(record.kind, record.externalReference);
+    }
+    return record;
+  }
+
+  async function execute(kind, body = {}) {
+    const k = normalizeDestinationKind(kind ?? body.destination_kind);
+    if (!EXTERNAL_DESTINATION_KINDS.includes(k) ||
+        !str(body.transfer_id) || !str(body.idempotency_key) ||
+        !str(body.recipient_reference) ||
+        !Number.isSafeInteger(body.amount_minor) || body.amount_minor <= 0 ||
+        body.currency !== 'USD') {
+      throw new Error('SUPERWOMAN_EXECUTION_BINDING_INVALID');
+    }
+    const payloadHash = createHash('sha256').update(JSON.stringify({
+      transfer_id: body.transfer_id, amount_minor: body.amount_minor,
+      destination_kind: k, recipient_reference: body.recipient_reference,
+    })).digest('hex');
+    const existing = await findByIdempotency(body.idempotency_key);
+    if (existing) {
+      if (existing.payloadHash !== payloadHash) {
+        throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+      }
+      return publicRecord(existing);
+    }
+    const record = await insert({
+      executionReference: executionReference(k, body.idempotency_key),
+      idempotencyKey: body.idempotency_key,
+      transferId: body.transfer_id,
+      kind: k,
+      amountMinor: body.amount_minor,
+      recipientReference: body.recipient_reference,
+      destinationLast4: body.destination_last4 ?? null,
+      sourceAccountId: body.source_account_id ?? null,
+      status: 'awaiting_superwoman_execution',
+      externalReference: null,
+      evidenceReference: null,
+      failureReason: null,
+      payloadHash,
+      createdAt: new Date().toISOString(),
+      confirmedAt: null,
+    });
+    if (record.payloadHash !== payloadHash) {
+      throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+    }
+    return publicRecord(record);
+  }
+
+  async function status(reference, expected = {}) {
+    const record = await findByReference(reference);
+    if (!record) return null;
+    if (expected.transferId && record.transferId !== expected.transferId) return null;
+    if (expected.amountMinor != null && record.amountMinor !== expected.amountMinor) return null;
+    if (expected.recipientReference &&
+        record.recipientReference !== expected.recipientReference) return null;
+    if (expected.destinationKind &&
+        record.kind !== normalizeDestinationKind(expected.destinationKind)) return null;
+    const pub = publicRecord(record);
+    return Object.freeze({
+      ...pub,
+      status: record.status === 'awaiting_superwoman_execution'
+        ? 'processing' : record.status,
+    });
+  }
+
+  async function confirm(reference, { externalReference, evidenceReference } = {}) {
+    if (!str(reference) || !str(externalReference)) {
+      throw new Error('SUPERWOMAN_EXECUTION_PROOF_REQUIRED');
+    }
+    const record = await findByReference(reference);
+    if (!record) throw new Error('SUPERWOMAN_EXECUTION_NOT_FOUND');
+    if (record.status === 'delivered') {
+      if (record.externalReference !== externalReference) {
+        throw new Error('SUPERWOMAN_EXECUTION_ALREADY_CONFIRMED_DIFFERENT_PROOF');
+      }
+      return publicRecord(record);
+    }
+    if (record.status === 'failed') {
+      throw new Error('SUPERWOMAN_EXECUTION_ALREADY_FAILED');
+    }
+    return publicRecord(await update(reference, {
+      status: 'delivered',
+      externalReference,
+      evidenceReference: evidenceReference ?? externalReference,
+      failureReason: null,
+    }));
+  }
+
+  async function fail(reference, { reason } = {}) {
+    if (!str(reference) || !str(reason)) {
+      throw new Error('SUPERWOMAN_EXECUTION_FAILURE_REASON_REQUIRED');
+    }
+    const record = await findByReference(reference);
+    if (!record) throw new Error('SUPERWOMAN_EXECUTION_NOT_FOUND');
+    if (record.status === 'delivered') {
+      throw new Error('SUPERWOMAN_EXECUTION_ALREADY_DELIVERED');
+    }
+    if (record.status === 'failed') return publicRecord(record);
+    return publicRecord(await update(reference, {
+      status: 'failed',
+      externalReference: record.externalReference,
+      evidenceReference: record.evidenceReference,
+      failureReason: reason,
+    }));
+  }
+
+  async function list({ status: wanted = null, limit = 100 } = {}) {
+    const capped = Math.min(Math.max(Number(limit) || 100, 1), 250);
+    if (!durable) {
+      return [...store.values()]
+        .filter(r => !wanted || r.status === wanted)
+        .slice(0, capped).map(publicRecord);
+    }
+    await ensure();
+    const { rows } = wanted
+      ? await pool.query(
+          `SELECT * FROM gmm_superwoman_executions WHERE status = $1
+            ORDER BY created_at ASC LIMIT $2`, [wanted, capped])
+      : await pool.query(
+          `SELECT * FROM gmm_superwoman_executions
+            ORDER BY created_at ASC LIMIT $1`, [capped]);
+    return rows.map(r => publicRecord(fromRow(r)));
+  }
+
+  async function deliveredProof(kind) {
+    const k = normalizeDestinationKind(kind);
+    if (deliveredKinds.has(k)) {
+      return Object.freeze({
+        destinationKind: k,
+        recognitionReference: deliveredKinds.get(k),
+      });
+    }
+    if (!durable) {
+      const record = [...store.values()].find(r =>
+        r.kind === k && r.status === 'delivered' && r.externalReference);
+      if (record) deliveredKinds.set(k, record.externalReference);
+      return record ? Object.freeze({
+        destinationKind: k, recognitionReference: record.externalReference,
+      }) : null;
+    }
+    await ensure();
+    const { rows } = await pool.query(
+      `SELECT external_reference FROM gmm_superwoman_executions
+        WHERE destination_kind = $1 AND status = 'delivered'
+          AND external_reference IS NOT NULL
+        ORDER BY confirmed_at ASC NULLS LAST LIMIT 1`, [k]);
+    if (!rows[0]) return null;
+    deliveredKinds.set(k, rows[0].external_reference);
+    return Object.freeze({
+      destinationKind: k, recognitionReference: rows[0].external_reference,
+    });
+  }
+
+  return Object.freeze({
+    executor: SUPERWOMAN_EXECUTOR,
+    durable,
+    execute,
+    status,
+    confirm,
+    fail,
+    list,
+    deliveredProof,
+    report: () => Object.freeze({
+      executor: SUPERWOMAN_EXECUTOR,
+      executor_present: true,
+      durable,
+      kinds: Object.freeze([...EXTERNAL_DESTINATION_KINDS]),
+    }),
+  });
+}

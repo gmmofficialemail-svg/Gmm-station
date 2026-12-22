@@ -36,6 +36,7 @@ import { buildDestinationAdapters, destinationAdapterConfig } from './destinatio
 import { endpointRecognitionConfig, verifyEndpointRecognition,
   fetchEndpointRecognition } from './endpoint-recognition.js';
 import { createDestinationEndpoints } from './destination-endpoints.js';
+import { createSuperwomanExecutor } from './superwoman-executor.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
@@ -206,8 +207,13 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   const deliveryDoors = buildDeliveryDoors(env, {
     identity: doorIdentity,
     adapterKinds: () => doorRegistry.registeredKinds });
+  // Superwoman is the executor for the seven doors.
+  const superwomanExecutor = createSuperwomanExecutor({ pool });
+  const deliveredProofKinds = new Set();
   const destinationEndpoints = createDestinationEndpoints({
     trustedFingerprints: [doorIdentity.fingerprint],
+    executor: superwomanExecutor,
+    deliveredProofKinds: () => deliveredProofKinds,
     configuredKinds: Object.entries(destinationAdapterConfig(env))
       .filter(([, v]) => v.configured).map(([k]) => k) });
   const gmmGateway = createGmmGateway({
@@ -215,11 +221,26 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     adapters: () => doorRegistry.adapters });
   const refreshDoorRecognition = async kind => {
     const kinds = kind ? [kind]
-      : Object.values(endpointRecognitionConfig(env))
-          .filter(c => c.endpoint_configured &&
-            c.trusted_fingerprint_count > 0)
-          .map(c => c.destination_kind);
-    for (const k of kinds) await doorRegistry.refreshRecognition(k);
+      : Object.keys(destinationAdapterConfig(env));
+    for (const k of kinds) {
+      // Proof after activation: a delivered Superwoman execution is
+      // the recognition evidence for that door.
+      try {
+        const proof = await superwomanExecutor.deliveredProof(k);
+        if (proof) {
+          deliveredProofKinds.add(k);
+          doorRegistry.recordRecognition(k, {
+            adapterId: `gmm-${k}-adapter`,
+            recognitionReference: proof.recognitionReference,
+          });
+          continue;
+        }
+      } catch { /* proof lookup never blocks readiness */ }
+      const config = endpointRecognitionConfig(env)[k];
+      if (config?.endpoint_configured && config.trusted_fingerprint_count > 0) {
+        await doorRegistry.refreshRecognition(k);
+      }
+    }
     return doorRegistry.registeredKinds;
   };
   const venmoDoor = Object.freeze({
@@ -331,6 +352,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     settlementAccountId,
     gmmGateway,
     destinationEndpoints,
+    superwomanExecutor,
     refreshDoorRecognition,
     inboundClearingAccountId: inboundEvidenceReady ? inboundClearingAccountId : undefined,
     verifyInboundEvidence,
@@ -393,6 +415,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
         destinationEndpoints: destinationEndpoints.report(),
+        superwomanExecutor: superwomanExecutor.report(),
         destinationAdapters: Object.fromEntries(Object.entries(destinationAdapterConfig(env))
           .map(([k, v]) => [k, { adapter_id: v.adapter_id, configured: v.configured, missing_env: v.missing_env }])),
         endpointRecognition: Object.fromEntries(Object.entries(endpointRecognitionConfig(env))

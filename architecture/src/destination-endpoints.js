@@ -71,13 +71,22 @@ export function createDestinationEndpoints({
   executor = null,
   recognitionProvider = null,
   configuredKinds = null,
+  deliveredProofKinds = null,
   store = new Map(),
   clock,
 } = {}) {
   const trusted = Object.freeze([...trustedFingerprints]);
   const executorFor = kind =>
     typeof executor === 'function' ? executor
-      : (executor && typeof executor[kind] === 'function' ? executor[kind] : null);
+      : (executor && typeof executor.execute === 'function'
+          ? (k, body) => executor.execute(k, body)
+          : (executor && typeof executor[kind] === 'function'
+              ? executor[kind] : null));
+  const proofKinds = () => {
+    const kinds = typeof deliveredProofKinds === 'function'
+      ? deliveredProofKinds() : deliveredProofKinds;
+    return new Set(kinds ?? []);
+  };
 
   const report = () => Object.freeze(Object.fromEntries(
     EXTERNAL_DESTINATION_KINDS.map(kind => {
@@ -88,9 +97,12 @@ export function createDestinationEndpoints({
         endpoint_in_code: true,
         configured,
         executor_present: Boolean(executorFor(kind)),
+        executor: executorFor(kind)
+          ? (executor?.executor ?? 'configured_executor') : null,
         recognition_provider_present: typeof recognitionProvider === 'function',
-        recognition_status: configured
-          ? 'pending_after_activation' : 'not_activated',
+        recognition_status: !configured ? 'not_activated'
+          : (proofKinds().has(kind) ? 'verified'
+              : 'pending_after_activation'),
         activated: configured,
         authentication: 'dynamic_workload_identity_no_static_keys',
         static_credentials_required: false,
@@ -203,12 +215,27 @@ export function createDestinationEndpoints({
       external_delivery: record.status === 'delivered' });
   }
 
-  function status(kind, reference, { headers }) {
+  async function status(kind, reference, { headers }) {
     const auth = verifyCaller({
       headers, kind, bindPayload: false,
       transferId: header(headers, 'x-gmm-transfer-id') || undefined,
     });
     if (auth.error) return response(auth.status, { accepted: false, error: auth.error });
+    if (executor && typeof executor.status === 'function') {
+      const executed = await executor.status(reference, {
+        transferId: header(headers, 'x-gmm-transfer-id') || undefined,
+        destinationKind: kind,
+      });
+      if (executed) {
+        return response(200, {
+          ...executed,
+          accepted: executed.status === 'delivered' ||
+            executed.status === 'submitted' ||
+            executed.status === 'processing',
+          external_delivery: executed.status === 'delivered',
+        });
+      }
+    }
     const record = [...store.values()].find(r =>
       r.kind === kind && r.providerReference === reference);
     if (!record) return response(404, { accepted: false, error: 'DESTINATION_ENDPOINT_REFERENCE_NOT_FOUND' });

@@ -40,10 +40,13 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   recoveryRun: '/v1/superwoman/recovery/run',
   gatewayDeliver: '/v1/gmm/gateway/deliver',
   gatewayStatus: '/v1/gmm/gateway/status',
-  destinations: DESTINATION_ENDPOINT_BASE
+  destinations: DESTINATION_ENDPOINT_BASE,
+  executions: '/v1/superwoman/executions',
+  executionConfirm: '/v1/superwoman/executions/confirm',
+  executionFail: '/v1/superwoman/executions/fail'
 });
 
-export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null }) {
+export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null }) {
   const destinationEndpointHandler = destinationEndpoints ?? createDestinationEndpoints();
   if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function' || typeof gmm.getTransfer !== 'function') {
     throw new Error('GMM_ROUTE_FACADE_REQUIRED');
@@ -133,6 +136,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         destinations: readiness?.destinations ?? directStraightShotReadiness().destinations,
         delivery_doors: readiness?.deliveryDoors ?? null,
         destination_endpoints: readiness?.destinationEndpoints ?? destinationEndpointHandler.report(),
+        superwoman_executor: readiness?.superwomanExecutor ?? superwomanExecutor?.report?.() ?? null,
         gateway_wired: readiness?.gatewayWired === true,
         registered_adapter_kinds: readiness?.registeredAdapterKinds ?? [],
         architecture_capabilities: readiness?.architectureCapabilities ?? null,
@@ -162,6 +166,34 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         return response(200,{ signed_out:true });
       }
       if (route === SUPERWOMAN_ROUTE_PATHS.authSession && verb === 'GET') return response(200,{ authenticated:true, owner_id:owner.ownerId });
+
+      // Superwoman executor queue: Superwoman executes the seven
+      // doors and confirms with bound external proof after execution.
+      if (route === SUPERWOMAN_ROUTE_PATHS.executions && verb === 'GET') {
+        if (!superwomanExecutor) return response(503,{ error:'SUPERWOMAN_EXECUTOR_NOT_CONFIGURED' });
+        const executions = await superwomanExecutor.list({
+          status: query.status ?? 'awaiting_superwoman_execution',
+          limit: query.limit,
+        });
+        return response(200,{ executor:'Superwoman', executions });
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.executionConfirm && verb === 'POST') {
+        if (!superwomanExecutor) return response(503,{ error:'SUPERWOMAN_EXECUTOR_NOT_CONFIGURED' });
+        const execution = await superwomanExecutor.confirm(
+          body.execution_reference ?? body.provider_reference, {
+            externalReference: body.external_reference,
+            evidenceReference: body.evidence_reference,
+          });
+        return response(200,{ executor:'Superwoman', execution });
+      }
+      if (route === SUPERWOMAN_ROUTE_PATHS.executionFail && verb === 'POST') {
+        if (!superwomanExecutor) return response(503,{ error:'SUPERWOMAN_EXECUTOR_NOT_CONFIGURED' });
+        const execution = await superwomanExecutor.fail(
+          body.execution_reference ?? body.provider_reference, {
+            reason: body.reason,
+          });
+        return response(200,{ executor:'Superwoman', execution });
+      }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.resolveInternalRoutingCode && verb === 'POST') {
         if (typeof gmm.resolveInternalRoutingCode!=='function') return response(503,{error:'GMM_INTERNAL_ROUTING_NOT_CONFIGURED'});

@@ -35,7 +35,7 @@ export function createPostgresSuperwomanRuntime({
   verifyMandate, verifySponsorApproval, verifyInstitutionLink, limits, consent,
   webhookSecretProvider, providerStatement, verifyStatement, inboundClearingAccountId, verifyInboundEvidence,
   increaseCapabilityConfig = {}, increaseCapabilityExtensions,
-  gmmGateway = null, destinationEndpoints = null
+  gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null
 }) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new Error('POSTGRES_POOL_REQUIRED');
   if (!ownerId || !ownerPasswordHash) throw new Error('GMM_OWNER_CREDENTIALS_REQUIRED');
@@ -111,6 +111,7 @@ export function createPostgresSuperwomanRuntime({
       registeredAdapterKinds: checks?.registeredAdapterKinds ?? [],
       destinationAdapters: checks?.destinationAdapters ?? null,
       destinationEndpoints: checks?.destinationEndpoints ?? destinationEndpoints?.report?.() ?? null,
+      superwomanExecutor: checks?.superwomanExecutor ?? superwomanExecutor?.report?.() ?? null,
       endpointRecognition: checks?.endpointRecognition ?? null,
       architectureCapabilities: checks?.architectureCapabilities ?? null,
       bankCapabilities: checks?.bankCapabilities ?? null,
@@ -158,7 +159,7 @@ export function createPostgresSuperwomanRuntime({
   const increaseCapabilityModules = buildIncreaseCapabilityModules({ records:capabilityRecords, accountStore:store, ledger, config:increaseCapabilityConfig });
   const increaseCapabilities = new IncreaseCapabilityArchitecture({ accounts:accountInfrastructure, ledger, transfers, authorization:authorizationPolicy, webhooks:webhookInbox, reconciliation, recovery:recoveryWorker, inboundPayments, internalTransfers, ...increaseCapabilityModules });
   const masterControl = new SuperwomanMasterControl({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture:increaseCapabilities, reconciliation, recoveryWorker, readiness });
-  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, logger });
+  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor, logger });
   return Object.freeze({
     server, gmm, masterControl, unifiedArchitecture:masterControl, ledger, transfers, store, controlPlane, ownership, sponsorship,
     accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker,
