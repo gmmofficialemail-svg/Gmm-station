@@ -44,7 +44,7 @@ const str = (v, max = 256) =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 
 function executionReference(kind, idempotencyKey) {
-  return `SW-EXEC-${kind.toUpperCase()}-` +
+  return `GMM-EXEC-${kind.toUpperCase()}-` +
     createHash('sha256').update(idempotencyKey).digest('hex')
       .slice(0, 16).toUpperCase();
 }

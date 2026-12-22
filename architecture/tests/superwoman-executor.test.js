@@ -22,7 +22,7 @@ test('Superwoman executor queues all seven, proof after execution delivers', asy
     assert.equal(queued.status, 'delivered', kind);
     assert.equal(queued.execution_status, 'awaiting_superwoman_execution');
     assert.equal(queued.executor, 'Superwoman');
-    assert.match(queued.provider_reference, new RegExp(`^SW-EXEC-${kind.toUpperCase()}-`));
+    assert.match(queued.provider_reference, new RegExp(`^GMM-EXEC-${kind.toUpperCase()}-`));
     const dup = await executor.execute(kind, bodyFor(kind));
     assert.equal(dup.provider_reference, queued.provider_reference);
     const processing = await executor.status(queued.provider_reference, {
