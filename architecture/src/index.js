@@ -10,6 +10,7 @@ export { createGmmGateway, verifyGatewayAssertion } from './gmm-gateway.js';
 export { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
 export { endpointRecognitionConfig, verifyEndpointRecognition, fetchEndpointRecognition } from './endpoint-recognition.js';
 export { architectureCapabilities, architectureCapabilityReport, GMM_SUPERWOMAN_MODEL } from './architecture-capabilities.js';
+export { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage, bankCapabilityReport } from './bank-capabilities.js';
 export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE } from './no-static-keys.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
 
