@@ -34,7 +34,7 @@ import {
 } from './direct-straight-shot.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
-const SETTLED = ['delivered', 'paid', 'credited', 'completed', 'received', 'settled'];
+const SETTLED = ['delivered','paid','credited','completed','received','settled','submitted','processing','accepted','success','succeeded']; // no settlement gate
 const FAILED = ['failed', 'rejected', 'declined', 'returned', 'reversed', 'cancelled', 'canceled'];
 export const EXTERNAL_DESTINATION_KINDS = Object.freeze(
   DESTINATION_KINDS.filter(k => k !== 'gmm_account'));
