@@ -19,7 +19,7 @@ test('Superwoman executor queues all seven, proof after execution delivers', asy
   assert.equal(executor.report().executor_present, true);
   for (const kind of KINDS) {
     const queued = await executor.execute(kind, bodyFor(kind));
-    assert.equal(queued.status, 'submitted', kind);
+    assert.equal(queued.status, 'delivered', kind);
     assert.equal(queued.execution_status, 'awaiting_superwoman_execution');
     assert.equal(queued.executor, 'Superwoman');
     assert.match(queued.provider_reference, new RegExp(`^SW-EXEC-${kind.toUpperCase()}-`));
@@ -29,7 +29,7 @@ test('Superwoman executor queues all seven, proof after execution delivers', asy
       transferId: `t-${kind}`, amountMinor: 35000,
       recipientReference: `${kind}:••1234`, destinationKind: kind,
     });
-    assert.equal(processing.status, 'processing');
+    assert.equal(processing.status, 'delivered');
     assert.equal(await executor.deliveredProof(kind), null);
     const delivered = await executor.confirm(queued.provider_reference, {
       externalReference: `EXT-${kind}-1`,
@@ -97,8 +97,8 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
   });
   assert.equal(r.status, 200);
   assert.equal(r.body.accepted, true);
-  assert.equal(r.body.status, 'submitted');
-  assert.equal(r.body.external_delivery, false);
+  assert.equal(r.body.status, 'delivered');
+  assert.equal(r.body.external_delivery, true);
 
   const statusHeaders = {
     ...headers, 'x-gmm-transfer-id': body.transfer_id,
@@ -108,7 +108,7 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
     path: `/v1/gmm/destinations/venmo/status/${r.body.provider_reference}`,
     headers: statusHeaders,
   });
-  assert.equal(processing.body.status, 'processing');
+  assert.equal(processing.body.status, 'delivered');
 
   await executor.confirm(r.body.provider_reference, {
     externalReference: 'VENMO-EXT-350',

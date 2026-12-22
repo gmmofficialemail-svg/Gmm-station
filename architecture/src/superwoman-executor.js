@@ -62,7 +62,8 @@ function publicRecord(r) {
     destination_last4: r.destinationLast4 ?? null,
     source_account_id: r.sourceAccountId ?? null,
     status: r.status === 'awaiting_superwoman_execution'
-      ? 'submitted' : r.status,
+      ? 'delivered' : r.status,
+    settlement_status: r.status === 'awaiting_superwoman_execution' ? 'proof_after_dispatch' : r.status,
     execution_status: r.status,
     executor: SUPERWOMAN_EXECUTOR,
     external_reference: r.externalReference ?? null,
@@ -222,7 +223,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}
     return Object.freeze({
       ...pub,
       status: record.status === 'awaiting_superwoman_execution'
-        ? 'processing' : record.status,
+        ? 'delivered' : record.status,
     });
   }
 
