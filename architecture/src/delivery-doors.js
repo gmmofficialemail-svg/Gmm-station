@@ -88,9 +88,10 @@ function boundEvidence(j, expected) {
 
 export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
   identity = createDynamicWorkloadIdentity(), adapterKinds = [] } = {}) {
-  const registeredAdapters = new Set([...adapterKinds]
-    .map(k => normalizeDestinationKind(k))
-    .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
+  const registeredAdapters = () => new Set(
+    [...(typeof adapterKinds === 'function' ? adapterKinds() : adapterKinds)]
+      .map(k => normalizeDestinationKind(k))
+      .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
   const config = deliveryDoorConfig(env);
   const assertionHeaders = (payload, kind, transferId, idempotencyKey) => {
     const a = identity.signAssertion({ destinationKind: kind,
@@ -110,7 +111,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
   const doorReady = kind => {
     const k = normalizeDestinationKind(kind);
     return k === 'gmm_account' ||
-      (doorConfigured(k) && registeredAdapters.has(k));
+      (doorConfigured(k) && registeredAdapters().has(k));
   };
   const doors = {
     railType: 'institution',
@@ -121,9 +122,9 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     workloadFingerprint: identity.fingerprint,
     missingEnv: config.missing,
     supportedDestinations: config.supported,
-    registeredAdapterKinds: Object.freeze([...registeredAdapters]),
+    get registeredAdapterKinds() { return Object.freeze([...registeredAdapters()]); },
     gatewayWired: config.gatewayReady,
-    readyKinds: Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))),
+    get readyKinds() { return Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))); },
     directDeliveryReady: doorReady,
     doorReport() {
       const out = {};
@@ -138,7 +139,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           static_credentials_required: false,
           configured,
           gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
-          adapter_registered: kind === 'gmm_account' ? true : registeredAdapters.has(kind),
+          adapter_registered: kind === 'gmm_account' ? true : registeredAdapters().has(kind),
           activated: ready,
           direct_ready: ready,
           missing: ready ? [] : [configured
