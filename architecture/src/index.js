@@ -51,6 +51,10 @@ export { GmmAccountInfrastructure } from './gmm-account-infrastructure.js';
 export { IncreaseCapabilityArchitecture } from './increase-capabilities.js';
 
 export { GmmInboundPaymentService } from './inbound-payments.js';
+export { EVIDENCE_AUDIENCES, parseTrustedFingerprints, verifyBoundEvidence,
+  createInboundEvidenceVerifier, createSettlementFeed, createBankingRailGate,
+  createCardEvidenceVerifiers, createOutsideDoorAdapterRegistry,
+  parseEvidenceEnv } from './evidence-gates.js';
 
 export { GmmInternalTransferService } from './internal-transfers.js';
 export { MemoryCapabilityRecordStore } from './capability-records.js';

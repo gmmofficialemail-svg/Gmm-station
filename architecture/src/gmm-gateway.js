@@ -57,10 +57,15 @@ function bound(j, expected) {
 }
 
 export function createGmmGateway({ trustedFingerprints = [], adapters = {}, store = new Map(), clock } = {}) {
+  // Only recognition-verified adapters (evidence-gates.js registry)
+  // count as registered/activated; bare adapter code never activates.
+  const recognized = k => adapters[k] && typeof adapters[k].submit === 'function' &&
+    adapters[k].recognitionVerified === true &&
+    typeof adapters[k].recognitionReference === 'string' &&
+    adapters[k].recognitionReference.length > 0;
   const registered = Object.freeze(Object.keys(adapters)
     .map(k => normalizeDestinationKind(k))
-    .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k) && adapters[k] &&
-      typeof adapters[k].submit === 'function'));
+    .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k) && recognized(k)));
   return Object.freeze({
     registeredKinds: registered,
     trustedFingerprints: Object.freeze([...trustedFingerprints]),
@@ -69,7 +74,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
       for (const kind of EXTERNAL_DESTINATION_KINDS) {
         const open = registered.includes(kind);
         out[kind] = Object.freeze({
-          destination_kind: kind, adapter_registered: open,
+          destination_kind: kind, adapter_registered: open, recognition_verified: open,
           activated: open, architecture: 3,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
@@ -103,7 +108,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
         return Object.freeze({ httpStatus: 200, body: store.get(j.idempotency_key) });
       }
       const adapter = adapters[kind];
-      if (!adapter || typeof adapter.submit !== 'function') {
+      if (!recognized(kind)) {
         // Fail closed: door coded, not activated. Nothing sent.
         return Object.freeze({ httpStatus: 503, body: {
           accepted: false, reason: `${kind}_delivery_door_not_configured`,
@@ -140,7 +145,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
     async handleStatus(providerReference, expected = {}) {
       const kind = normalizeDestinationKind(expected.destinationKind ?? expected.kind);
       const adapter = adapters[kind];
-      if (!adapter || typeof adapter.status !== 'function') {
+      if (!recognized(kind) || typeof adapter.status !== 'function') {
         return Object.freeze({ httpStatus: 503, body: {
           accepted: false, reason: `${kind || 'destination'}_delivery_door_not_configured` } });
       }
