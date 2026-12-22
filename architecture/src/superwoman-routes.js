@@ -2,6 +2,7 @@ import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES,
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { displayStatus, endpointStatus, directStraightShotReadiness } from './direct-straight-shot.js';
 import { verifyGatewayAssertion } from './gmm-gateway.js';
+import { createDestinationEndpoints, DESTINATION_ENDPOINT_BASE } from './destination-endpoints.js';
 
 /**
  * Superwoman's existing production route contract, implemented as a
@@ -38,10 +39,12 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   reconciliationRun: '/v1/superwoman/reconciliation/run',
   recoveryRun: '/v1/superwoman/recovery/run',
   gatewayDeliver: '/v1/gmm/gateway/deliver',
-  gatewayStatus: '/v1/gmm/gateway/status'
+  gatewayStatus: '/v1/gmm/gateway/status',
+  destinations: DESTINATION_ENDPOINT_BASE
 });
 
-export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null }) {
+export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null }) {
+  const destinationEndpointHandler = destinationEndpoints ?? createDestinationEndpoints();
   if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function' || typeof gmm.getTransfer !== 'function') {
     throw new Error('GMM_ROUTE_FACADE_REQUIRED');
   }
@@ -52,7 +55,15 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
     const verb = String(method).toUpperCase();
     const gatewayStatusRef = route.startsWith(SUPERWOMAN_ROUTE_PATHS.gatewayStatus + '/')
       ? decodeURIComponent(route.slice(SUPERWOMAN_ROUTE_PATHS.gatewayStatus.length + 1)) : null;
-    if (!gatewayStatusRef && !Object.values(SUPERWOMAN_ROUTE_PATHS).includes(route)) return response(404, { error: 'ROUTE_NOT_FOUND' });
+    const isDestinationRoute = route === DESTINATION_ENDPOINT_BASE ||
+      route.startsWith(DESTINATION_ENDPOINT_BASE + '/');
+    if (!gatewayStatusRef && !isDestinationRoute &&
+        !Object.values(SUPERWOMAN_ROUTE_PATHS).includes(route)) return response(404, { error: 'ROUTE_NOT_FOUND' });
+
+    if (isDestinationRoute) {
+      const r = await destinationEndpointHandler.handle({ method: verb, path: route, headers, body, rawBody });
+      return r ?? response(404, { error: 'ROUTE_NOT_FOUND' });
+    }
 
     if (route === SUPERWOMAN_ROUTE_PATHS.gatewayDeliver && verb === 'POST') {
       if (!gmmGateway || typeof gmmGateway.handleDeliver !== 'function') return response(503, { accepted:false, reason:'GATEWAY_NOT_WIRED', status:'not_sent' });
@@ -121,6 +132,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         venmo_direct_ready: readiness?.venmoDirectReady === true,
         destinations: readiness?.destinations ?? directStraightShotReadiness().destinations,
         delivery_doors: readiness?.deliveryDoors ?? null,
+        destination_endpoints: readiness?.destinationEndpoints ?? destinationEndpointHandler.report(),
         gateway_wired: readiness?.gatewayWired === true,
         registered_adapter_kinds: readiness?.registeredAdapterKinds ?? [],
         architecture_capabilities: readiness?.architectureCapabilities ?? null,

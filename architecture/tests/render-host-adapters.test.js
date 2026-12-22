@@ -202,6 +202,20 @@ test('server starts with the deployment adapters and readiness honestly returns 
     assert.equal(body.api_reachable, true);
     assert.equal(body.banking_rail_authorized, false);
     assert.equal(body.settlement_feed_available, false);
+    // Host door/capability reports must survive production-factory
+    // readiness: all seven external doors named, 120 capabilities counted.
+    for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
+      assert.equal(body.delivery_doors[kind].destination_kind, kind);
+      assert.equal(body.delivery_doors[kind].activated, false);
+    }
+    assert.equal(body.bank_capabilities.capabilities_total, 120);
+    assert.equal(body.bank_capabilities.coded, 120);
+    assert.deepEqual(body.registered_adapter_kinds, []);
+    for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
+      assert.equal(body.destination_endpoints[kind].deliver,
+        `/v1/gmm/destinations/${kind}/deliver`);
+      assert.equal(body.destination_endpoints[kind].endpoint_in_code, true);
+    }
   } finally {
     await runtime.close();
   }

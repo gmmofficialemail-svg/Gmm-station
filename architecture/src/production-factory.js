@@ -35,7 +35,7 @@ export function createPostgresSuperwomanRuntime({
   verifyMandate, verifySponsorApproval, verifyInstitutionLink, limits, consent,
   webhookSecretProvider, providerStatement, verifyStatement, inboundClearingAccountId, verifyInboundEvidence,
   increaseCapabilityConfig = {}, increaseCapabilityExtensions,
-  gmmGateway = null
+  gmmGateway = null, destinationEndpoints = null
 }) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new Error('POSTGRES_POOL_REQUIRED');
   if (!ownerId || !ownerPasswordHash) throw new Error('GMM_OWNER_CREDENTIALS_REQUIRED');
@@ -102,6 +102,24 @@ export function createPostgresSuperwomanRuntime({
       venmoDirectReady: checks?.venmoDirectReady === true,
       destinations: checks?.destinations ?? null,
       directMissing: checks?.directMissing ?? [],
+      // Host-computed door/capability reports must reach the readiness
+      // route; dropping them here made live readiness report
+      // delivery_doors/bank_capabilities as null even when the host
+      // had computed all seven doors and the 120 capabilities.
+      deliveryDoors: checks?.deliveryDoors ?? null,
+      gatewayWired: checks?.gatewayWired === true,
+      registeredAdapterKinds: checks?.registeredAdapterKinds ?? [],
+      destinationAdapters: checks?.destinationAdapters ?? null,
+      destinationEndpoints: checks?.destinationEndpoints ?? destinationEndpoints?.report?.() ?? null,
+      endpointRecognition: checks?.endpointRecognition ?? null,
+      architectureCapabilities: checks?.architectureCapabilities ?? null,
+      bankCapabilities: checks?.bankCapabilities ?? null,
+      model: checks?.model ?? null,
+      bankLevel: checks?.bankLevel ?? null,
+      insideBankLevel: checks?.insideBankLevel ?? null,
+      sponsorApprovalActive: checks?.sponsorApprovalActive === true,
+      venmoDoorMissingEnv: checks?.venmoDoorMissingEnv ?? [],
+      deliveryDoorMissingEnv: checks?.deliveryDoorMissingEnv ?? [],
       externalProviderInCode: false,
       architecturesTotal: 31,
       bankingRailAuthorized: checks?.bankingRailAuthorized === true,
@@ -140,7 +158,7 @@ export function createPostgresSuperwomanRuntime({
   const increaseCapabilityModules = buildIncreaseCapabilityModules({ records:capabilityRecords, accountStore:store, ledger, config:increaseCapabilityConfig });
   const increaseCapabilities = new IncreaseCapabilityArchitecture({ accounts:accountInfrastructure, ledger, transfers, authorization:authorizationPolicy, webhooks:webhookInbox, reconciliation, recovery:recoveryWorker, inboundPayments, internalTransfers, ...increaseCapabilityModules });
   const masterControl = new SuperwomanMasterControl({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture:increaseCapabilities, reconciliation, recoveryWorker, readiness });
-  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, logger });
+  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, logger });
   return Object.freeze({
     server, gmm, masterControl, unifiedArchitecture:masterControl, ledger, transfers, store, controlPlane, ownership, sponsorship,
     accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker,

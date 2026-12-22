@@ -35,6 +35,8 @@ import { createGmmGateway } from './gmm-gateway.js';
 import { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
 import { endpointRecognitionConfig, verifyEndpointRecognition,
   fetchEndpointRecognition } from './endpoint-recognition.js';
+import { createDestinationEndpoints } from './destination-endpoints.js';
+import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -186,16 +188,26 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // GMM_DOOR_RECOGNITION_EVIDENCE_JSON or the recognition handshake
   // at the configured destination endpoint. No endpoint/recognition
   // values configured live means no outside door activates.
-  const destinationAdapters = buildDestinationAdapters(env);
+  // One shared dynamic workload identity for the whole door chain
+  // (delivery doors -> gateway -> destination adapters -> destination
+  // endpoints -> recognition handshake), so each hop can verify the
+  // previous hop's signed assertion against the same fingerprint.
+  // Previously each module minted its own identity, so no hop could
+  // ever trust the caller before it.
+  const doorIdentity = createDynamicWorkloadIdentity();
+  const destinationAdapters = buildDestinationAdapters(env, { identity: doorIdentity });
   const doorRegistry = createOutsideDoorAdapterRegistry({
     trustedFingerprints, adapters: destinationAdapters,
     recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {},
     recognitionVerifier: (kind, evidence) =>
       verifyEndpointRecognition(kind, evidence, { env, trustedFingerprints }),
     recognitionFetcher: kind =>
-      fetchEndpointRecognition(kind, { env }) });
+      fetchEndpointRecognition(kind, { env, identity: doorIdentity }) });
   const deliveryDoors = buildDeliveryDoors(env, {
+    identity: doorIdentity,
     adapterKinds: () => doorRegistry.registeredKinds });
+  const destinationEndpoints = createDestinationEndpoints({
+    trustedFingerprints: [doorIdentity.fingerprint] });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
     adapters: () => doorRegistry.adapters });
@@ -316,6 +328,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     settlementAccountId,
     gmmGateway,
+    destinationEndpoints,
     refreshDoorRecognition,
     inboundClearingAccountId: inboundEvidenceReady ? inboundClearingAccountId : undefined,
     verifyInboundEvidence,
@@ -377,6 +390,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         settlementFeed: settlementFeed.report(),
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
+        destinationEndpoints: destinationEndpoints.report(),
         destinationAdapters: Object.fromEntries(Object.entries(destinationAdapterConfig(env))
           .map(([k, v]) => [k, { adapter_id: v.adapter_id, configured: v.configured, missing_env: v.missing_env }])),
         endpointRecognition: Object.fromEntries(Object.entries(endpointRecognitionConfig(env))
