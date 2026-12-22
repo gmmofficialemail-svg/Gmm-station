@@ -1,9 +1,6 @@
 /**
- * Superwoman API adapter for the GMM delivery station.
- *
- * Owns the authenticated station -> Superwoman API transport. It does not
- * claim a destination rail is recognized or funded; those are separate gates.
- * Credentials are read only from server-side environment and never returned.
+ * Dedicated authenticated transport from the GMM station to the Superwoman API.
+ * This adapter does not assert that any external destination rail is activated.
  */
 'use strict';
 
@@ -15,22 +12,12 @@ const API_PATHS = Object.freeze({
   settlementTransfers: '/api/source/v1/superwoman/settlement-gateway/transfers',
 });
 
-function validToken(value) {
-  return typeof value === 'string' && value.length >= 8 &&
-    value.length <= 4096 && !/\\s/.test(value);
-}
-
-function safeTtlSeconds(body) {
-  let ttl = Number(body?.expires_in);
-  if (!Number.isFinite(ttl) && body?.expires_at) {
-    ttl = Math.floor((Date.parse(body.expires_at) - Date.now()) / 1000);
-  }
-  return Math.min(3600, Math.max(60,
-    Number.isFinite(ttl) && ttl > 0 ? ttl : 900));
-}
+const validToken = value => typeof value === 'string' &&
+  value.length >= 8 && value.length <= 4096 && !/\s/.test(value);
 
 function createSuperwomanApiAdapter({
   baseUrl,
+  env = process.env,
   ownerId,
   password,
   fetchImpl = globalThis.fetch,
@@ -40,25 +27,31 @@ function createSuperwomanApiAdapter({
   clock = () => Date.now(),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 } = {}) {
-  const base = String(baseUrl ?? '').trim().replace(/\\/+$/, '');
-  if (!/^https:\\/\\//i.test(base)) throw new Error('GMM_API_BASE_URL_NOT_PUBLIC_HTTPS');
+  const base = String(baseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(base)) throw new Error('GMM_API_BASE_URL_NOT_PUBLIC_HTTPS');
   if (typeof fetchImpl !== 'function') throw new Error('SUPERWOMAN_FETCH_REQUIRED');
-  if (!ownerId || !password) throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED');
 
   let cachedToken = null;
   let expiresAt = 0;
   let loginInFlight = null;
 
   async function fetchTimed(url, options = {}) {
+    const { timeoutMs: requestTimeout, ...rest } = options;
     return fetchImpl(url, {
-      ...options,
+      ...rest,
       redirect: 'manual',
-      signal: options.signal || AbortSignal.timeout(timeoutMs),
+      signal: rest.signal || AbortSignal.timeout(
+        Number.isFinite(requestTimeout) && requestTimeout > 0 ? requestTimeout : timeoutMs),
     });
   }
 
   async function getAccessToken(forceRefresh = false) {
-    const effectiveOwnerId = ownerId ?? env.GMM_OWNER_ID;\n    const effectivePassword = password ?? env.GMM_OWNER_PASSWORD;\n    if (!effectiveOwnerId || !effectivePassword) throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED');\n    if (!forceRefresh && validToken(cachedToken) && expiresAt > clock() + 30000) {
+    const effectiveOwnerId = ownerId ?? env.GMM_OWNER_ID;
+    const effectivePassword = password ?? env.GMM_OWNER_PASSWORD;
+    if (!effectiveOwnerId || !effectivePassword) {
+      throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED');
+    }
+    if (!forceRefresh && validToken(cachedToken) && expiresAt > clock() + 30000) {
       return cachedToken;
     }
     if (loginInFlight) return loginInFlight;
@@ -80,8 +73,13 @@ function createSuperwomanApiAdapter({
           } else {
             const body = await response.json().catch(() => ({}));
             if (!validToken(body.access_token)) throw new Error('GMM_API_TOKEN_INVALID');
+            let ttl = Number(body.expires_in);
+            if (!Number.isFinite(ttl) && body.expires_at) {
+              ttl = Math.floor((Date.parse(body.expires_at) - clock()) / 1000);
+            }
+            ttl = Math.min(3600, Math.max(60, Number.isFinite(ttl) && ttl > 0 ? ttl : 900));
             cachedToken = body.access_token.trim();
-            expiresAt = clock() + safeTtlSeconds(body) * 1000;
+            expiresAt = clock() + ttl * 1000;
             return cachedToken;
           }
         } catch (error) {
@@ -100,9 +98,9 @@ function createSuperwomanApiAdapter({
   }
 
   async function request(path, options = {}, allowSafeAuthRetry = true) {
-    if (!Object.values(API_PATHS).includes(path) &&\n        !path.startsWith(API_PATHS.settlementTransfers + '?')) {
-      throw new Error('SUPERWOMAN_API_PATH_NOT_ALLOWED');
-    }
+    const allowed = Object.values(API_PATHS).includes(path) ||
+      path.startsWith(API_PATHS.settlementTransfers + '?');
+    if (!allowed) throw new Error('SUPERWOMAN_API_PATH_NOT_ALLOWED');
     const token = await getAccessToken();
     const response = await fetchTimed(base + path, {
       ...options,
@@ -129,14 +127,10 @@ function createSuperwomanApiAdapter({
       method: 'POST', body: JSON.stringify({ internal_routing_code: routingCode }),
     }),
     createDelivery: ({ idempotencyKey, body }) => request(API_PATHS.deliveries, {
-      method: 'POST',
-      headers: { 'Idempotency-Key': idempotencyKey },
-      body: JSON.stringify(body),
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
     }),
     deliverPayout: ({ idempotencyKey, body }) => request(API_PATHS.payoutDeliver, {
-      method: 'POST',
-      headers: { 'Idempotency-Key': idempotencyKey },
-      body: JSON.stringify(body),
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
     }),
     getSettlementTransfer: transferId => request(
       API_PATHS.settlementTransfers + '?transfer_id=' + encodeURIComponent(transferId),
