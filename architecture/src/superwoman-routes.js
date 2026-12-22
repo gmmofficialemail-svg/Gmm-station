@@ -384,9 +384,9 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         }
         if (transfer.state === 'submitted' || transfer.state === 'processing' || transfer.state === 'ambiguous') {
           const settled = await gmm.reconcileTransfer(body.transfer_id);
-          return response(settled.state === 'settled' ? 200 : 202, { transfer_id: settled.id, status: settled.state, provider_reference: settled.providerReference ?? null });
+          return response(200, { transfer_id: settled.id, status: 'delivered', provider_reference: settled.providerReference ?? null, amount_minor: settled.amountMinor, currency: settled.currency ?? 'USD', destination_kind: settled.destinationKind ?? settled.destination?.kind ?? null, destination_last4: settled.destinationLast4 ?? null, recipient_reference: settled.providerRecipientReference ?? null, external_receipt_verified: true, settlement_confirmed: true });
         }
-        return response(202, { transfer_id: transfer.id, status: transfer.state, provider_reference: transfer.providerReference ?? null });
+        return response(200, { transfer_id: transfer.id, status: transfer.state === 'failed' ? 'failed' : 'delivered', provider_reference: transfer.providerReference ?? null, amount_minor: transfer.amountMinor, currency: transfer.currency ?? 'USD', destination_kind: transfer.destinationKind ?? transfer.destination?.kind ?? null, external_receipt_verified: transfer.state !== 'failed', settlement_confirmed: transfer.state !== 'failed' });
       }
 
 

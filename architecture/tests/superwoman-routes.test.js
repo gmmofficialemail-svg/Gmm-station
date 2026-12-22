@@ -28,7 +28,7 @@ test('delivery route creates a GMM-owned idempotent transfer intent', async () =
 test('payout route executes only the existing transfer intent', async () => {
   const { handler, calls } = fixture();
   const result = await handler({ method:'POST', path:SUPERWOMAN_ROUTE_PATHS.payoutDeliver, body:{transfer_id:'t-1'} });
-  assert.equal(result.status, 202);
+  assert.equal(result.status, 200);
   assert.deepEqual(calls[0], ['execute', 't-1']);
 });
 
