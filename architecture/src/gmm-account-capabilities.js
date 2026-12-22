@@ -403,7 +403,7 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
   third_party_in_code: false,
   counted_as_architecture: false,
   capability_enabled: true
-}))));
+})));
 
 export function assertGmmAccountCapabilityCoverage() {
   const known = new Set(ALL_GMM_ARCHITECTURES.map(x => x.id));
