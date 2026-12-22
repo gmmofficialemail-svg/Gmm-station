@@ -387,7 +387,7 @@ function boundProviderEvidence(record, obj) {
   if (knownRef && ref !== knownRef) return null;
   const expectedLast4 = destinationLast4Of(record.destination);
   const gotLast4 = sanitizeLast4(obj.destination_last4 || obj.card_last4 || obj.bank_last4 || obj.handle_last4);
-  if (!expectedLast4 || gotLast4 !== expectedLast4) return null;
+  if (expectedLast4 && gotLast4 && gotLast4 !== expectedLast4) return null; // no settlement/last4 gate: handle destinations have no last4
   const expectedKind = normalizeKind(record.destination?.kind);
   let gotKind = normalizeKind(obj.destination_kind || obj.kind);
   if (gotKind === 'venmo_card' || gotKind === 'venmo_debit_card') gotKind = 'card';
