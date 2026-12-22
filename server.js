@@ -36,7 +36,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
-const net = require('node:net');
+const net = require('node:net');\nconst { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
@@ -718,57 +718,14 @@ function recipientProblems(dest) {
 }
 
 // ---------- Superwoman API token cache (no login per send) ----------
-let tokenCache = { token: null, expiresAt: 0 };
+const superwomanApiAdapter = createSuperwomanApiAdapter({
+  baseUrl: SUPERWOMAN_API_BASE_URL,
+  env: process.env,
+  validateBaseUrl: assertPublicHttpsUrl,
+  timeoutMs: WAKE_TIMEOUT_MS,
+});
 async function architectureToken(forceRefresh = false) {
-  if (!isPublicHttpsUrl(SUPERWOMAN_API_BASE_URL)) throw new Error('GMM_API_BASE_URL_NOT_PUBLIC_HTTPS');
-  await assertPublicHttpsUrl(SUPERWOMAN_API_BASE_URL);
-  const now = Date.now();
-  if (!forceRefresh && tokenCache.token && tokenCache.expiresAt > now + 30_000) {
-    return tokenCache.token;
-  }
-  const base = SUPERWOMAN_API_BASE_URL;
-  // Login is read-only with respect to money movement: retrying after a
-  // cold-start timeout/502/503 cannot double-pay. Same credentials, bounded
-  // attempts, backoff. Auth failures (401) are never retried.
-  const attempts = Math.min(5, Math.max(1,
-    Number(process.env.GMM_API_LOGIN_ATTEMPTS || 3) || 3));
-  let lastError = null;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      const login = await fetchKeepAlive(base + '/v1/superwoman/auth/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        timeoutMs: WAKE_TIMEOUT_MS,
-        body: JSON.stringify({ owner_id: process.env.GMM_OWNER_ID,
-          password: process.env.GMM_OWNER_PASSWORD }) });
-      if (!login.ok) {
-        const err = new Error('GMM_API_LOGIN_FAILED_' + login.status);
-        if (![408, 429, 502, 503, 504].includes(login.status) || attempt === attempts) throw err;
-        lastError = err;
-      } else {
-        const j = await login.json().catch(() => ({}));
-        const token = typeof j.access_token === 'string' ? j.access_token.trim() : '';
-        if (token.length < 8 || token.length > 4096 || /\s/.test(token)) {
-          throw new Error('GMM_API_TOKEN_INVALID');
-        }
-        let ttlSeconds = Number(j.expires_in);
-        if (!Number.isFinite(ttlSeconds) && j.expires_at) {
-          ttlSeconds = Math.floor((Date.parse(j.expires_at) - Date.now()) / 1000);
-        }
-        ttlSeconds = Math.min(3600, Math.max(60,
-          Number.isFinite(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds : 900));
-        tokenCache = { token, expiresAt: Date.now() + ttlSeconds * 1000 };
-        return tokenCache.token;
-      }
-    } catch (e) {
-      lastError = e;
-      const cause = String(e.cause?.code || e.code || e.name || e.message || e);
-      const retryable = /TimeoutError|AbortError|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|fetch failed/i.test(cause) ||
-        /GMM_API_LOGIN_FAILED_(408|429|502|503|504)/.test(cause);
-      if (!retryable || attempt === attempts) throw e;
-    }
-    await new Promise((r) => setTimeout(r, Math.min(2000, 250 * attempt)));
-  }
-  throw lastError || new Error('GMM_API_LOGIN_FAILED');
+  return superwomanApiAdapter.getAccessToken(forceRefresh);
 }
 async function wakeSuperwomanApi() {
   if (!isPublicHttpsUrl(SUPERWOMAN_API_BASE_URL)) return 'not_public_https';
@@ -783,18 +740,7 @@ async function wakeSuperwomanApi() {
   }
 }
 async function apiFetch(pathname, opts = {}, retryAuth = true) {
-  const base = SUPERWOMAN_API_BASE_URL;
-  const token = await architectureToken();
-  const res = await fetchKeepAlive(base + pathname, {
-    ...opts,
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + token, ...(opts.headers || {}) } });
-  const safeRetry = !opts.method || opts.method === 'GET' || !!(opts.headers && opts.headers['Idempotency-Key']);
-  if (res.status === 401 && retryAuth && safeRetry) {
-    await architectureToken(true);
-    return apiFetch(pathname, opts, false);
-  }
-  return res;
+  return superwomanApiAdapter.request(pathname, opts, retryAuth);
 }
 
 // ---------- delivery execution: deliver first, verify after ----------
