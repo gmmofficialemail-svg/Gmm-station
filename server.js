@@ -37,6 +37,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
+const { handlePersonalApp } = require('./personal-app');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
@@ -7189,6 +7190,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/') {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
     }
+    // Lilith's personal home-screen app: link opens only a PIN pad;
+    // no GMM data is served before her PIN. See personal-app.js.
+    if (await handlePersonalApp(req, res, pathname, {
+      env: process.env, readBody, clientIp,
+      getRecords: () => records, walletReadiness, outgoingMode })) return;
     if (generalRateLimited(req)) {
       return sendJson(res, 429, { error: 'RATE_LIMITED', message: 'Too many requests.' },
         { 'Retry-After': '60' });
