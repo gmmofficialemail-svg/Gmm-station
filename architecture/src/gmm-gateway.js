@@ -60,6 +60,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
   // Only recognition-verified adapters (evidence-gates.js registry)
   // count as registered/activated; bare adapter code never activates.
   const recognized = k => adapters[k] && typeof adapters[k].submit === 'function' &&
+    adapters[k].configured !== false &&
     adapters[k].recognitionVerified === true &&
     typeof adapters[k].recognitionReference === 'string' &&
     adapters[k].recognitionReference.length > 0;

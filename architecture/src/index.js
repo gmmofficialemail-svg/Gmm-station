@@ -8,6 +8,7 @@ export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.j
 export { buildDeliveryDoors, deliveryDoorConfig, EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 export { createGmmGateway, verifyGatewayAssertion } from './gmm-gateway.js';
 export { buildDestinationAdapters, destinationAdapterConfig } from './destination-adapters.js';
+export { endpointRecognitionConfig, verifyEndpointRecognition, fetchEndpointRecognition } from './endpoint-recognition.js';
 export { architectureCapabilities, architectureCapabilityReport, GMM_SUPERWOMAN_MODEL } from './architecture-capabilities.js';
 export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE } from './no-static-keys.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
