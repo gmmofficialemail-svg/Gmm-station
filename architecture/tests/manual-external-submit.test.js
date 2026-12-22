@@ -58,6 +58,11 @@ test('direct straight shot: every destination fails closed before debit/reserve'
   assert.equal(readiness.outgoing_mode, 'direct_gmm_straight_shot');
   assert.equal(readiness.direct_ready, false);
   assert.equal(readiness.venmo_direct_ready, false);
+  const oneDoorReady = directStraightShotReadiness(['venmo']);
+  assert.equal(oneDoorReady.direct_ready, true);
+  assert.equal(oneDoorReady.venmo_direct_ready, true);
+  assert.equal(oneDoorReady.destinations.bank.direct_ready, false);
+  assert.ok(oneDoorReady.missing.includes('bank_delivery_door_not_configured'));
   assert.equal(readiness.destinations.gmm_account.direct_ready, true);
   assert.equal(readiness.architectures_total, 31);
   assert.equal(readiness.external_provider_in_code, false);

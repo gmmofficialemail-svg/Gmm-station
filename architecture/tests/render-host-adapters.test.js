@@ -125,7 +125,8 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
   assert.equal(readiness.sponsorApprovalActive, false);
-  assert.match(readiness.detail, /backend config missing: GMM_SPONSORSHIP_JSON, GMM_SETTLEMENT_ACCOUNT_ID, GMM_WEBHOOK_SECRET/);
+  assert.doesNotMatch(readiness.detail, /backend config missing: GMM_SPONSORSHIP_JSON|GMM_SETTLEMENT_ACCOUNT_ID|GMM_WEBHOOK_SECRET/);
+  assert.equal(readiness.ready, false); // no recognized external delivery door is registered
   assert.equal(readiness.outgoingMode, 'direct_gmm_straight_shot');
   assert.equal(readiness.directReady, false);
 });

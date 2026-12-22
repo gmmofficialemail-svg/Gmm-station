@@ -1268,7 +1268,8 @@ test('verification registry: every money gate named, none hidden, no fake extern
     assert.ok(ids.includes(id), id);
   }
   assert.equal(reg.outgoing_money_ready, false);
-  assert.ok(reg.money_blockers.includes('funding_rail'));
+  assert.ok(reg.money_blockers.includes('outgoing_payout'));
+  assert.ok(!reg.money_blockers.includes('funding_rail')); // same transport checks are reported once, not as a second gate
   assert.ok(reg.items.every((i) => i.externally_verified === false));
   assert.ok(reg.items.filter((i) => !i.verified)
     .every((i) => i.external_evidence_needed.length > 0));

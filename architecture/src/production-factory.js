@@ -92,10 +92,10 @@ export function createPostgresSuperwomanRuntime({
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
     return {
-      // Direct GMM straight shot readiness. No destination delivery
-      // door is configured in production wiring, so ready stays false
-      // and sends fail closed before debit/reserve.
-      ready: false,
+      // Database reachability plus host-reported outgoing door readiness.
+      // Settlement feed/account and webhook setup are reported separately;
+      // they are not prerequisites for the first outbound submission.
+      ready: checks?.ready === true,
       outgoingMode: 'direct_gmm_straight_shot',
       endpointStatus: checks?.endpointStatus ?? 'direct_gmm_straight_shot',
       directReady: checks?.directReady === true,
@@ -106,6 +106,7 @@ export function createPostgresSuperwomanRuntime({
       architecturesTotal: 31,
       bankingRailAuthorized: checks?.bankingRailAuthorized === true,
       bankingRailGate: checks?.bankingRailGate ?? null,
+      settlementFeedConfigured: checks?.settlementFeedConfigured === true,
       settlementFeedAvailable: checks?.settlementFeedAvailable === true,
       settlementFeed: checks?.settlementFeed ?? null,
       cardsGooglePayGate: checks?.cardsGooglePayGate ?? null,
@@ -118,7 +119,7 @@ export function createPostgresSuperwomanRuntime({
         ...(inboundClearingAccountId ? [] : ['funded_inbound_clearing_account'])
       ],
       accountCapabilities: gmmAccountCapabilities(),
-      detail: checks?.detail ?? 'Production authorization, sponsor approval, settlement and identity checks must all pass.'
+      detail: checks?.detail ?? 'Outgoing path readiness is reported separately from per-transfer source, funds, authorization, recipient and destination checks.'
     };
   };
 

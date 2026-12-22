@@ -319,15 +319,14 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       const webhookSecretConfigured = !!(env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) &&
         (env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) !== env.GMM_WORKLOAD_IDENTITY;
       const settlementAccountConfigured = !!settlementAccountId;
-      const configured = !!sponsor && settlementAccountConfigured && webhookSecretConfigured;
-      const missing = [
-        !sponsor && 'GMM_SPONSORSHIP_JSON',
-        !settlementAccountConfigured && 'GMM_SETTLEMENT_ACCOUNT_ID',
-        !webhookSecretConfigured && 'GMM_WEBHOOK_SECRET'
-      ].filter(Boolean);
+      // Outgoing-path readiness is not gated by post-transfer settlement
+      // setup or inbound webhook configuration. Per-transfer source,
+      // funds, authorization and recipient checks remain enforced downstream.
       const direct = directStraightShotReadiness(deliveryDoors.readyKinds);
       return Object.freeze({
-        ready: false,
+        // Readiness means at least one recognized external delivery door is
+        // available. It does not certify a particular transfer or settlement.
+        ready: direct.direct_ready,
         outgoingMode: 'direct_gmm_straight_shot',
         endpointStatus: direct.endpoint_status,
         directReady: direct.direct_ready,
@@ -349,7 +348,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         architecturesTotal: 31,
         bankingRailAuthorized: bankingRailReport.authorized === true,
         bankingRailGate: bankingRailReport,
-        settlementFeedAvailable: false,
+        settlementFeedConfigured: settlementFeed.configured,
+        // Configured is not the same as live-verified availability.
+        settlementFeedAvailable: settlementFeed.report().verified === true,
         settlementFeed: settlementFeed.report(),
         cardsGooglePayGate: cardEvidence.report(),
         outsideDoorRegistry: doorRegistry.doorReport(),
@@ -368,7 +369,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         webhookSecretConfigured,
         detail: deliveryDoors.readyKinds.length
           ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: all 31 architectures are capabilities configured into door/transaction places; Architecture 03 No Static Keys uses dynamic workload identity, no static credentials. Outside doors are not activated without outside recognition/bound evidence, so sends fail closed before debit/reserve. Door config missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
+          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently recognized and ready. Each destination remains closed until its own adapter and recognition evidence are configured. Missing: ' + direct.missing.join(', ') + '.'
       });
     },
 
