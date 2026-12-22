@@ -86,6 +86,22 @@ function fetchKeepAlive(url, opts = {}) {
 // Legacy in-flight records keep their stored state untouched; only the
 // displayed status maps to in_progress_in_gmm_not_delivered.
 function outgoingMode() { return 'direct_gmm_straight_shot'; }
+// Lilith's two-level model in code: GMM is the bank, holds the
+// balance. Superwoman works inside the bank, sending the bank's
+// money out and getting money to store in the bank.
+const GMM_SUPERWOMAN_MODEL = Object.freeze({
+  bank_level: Object.freeze({ name: 'GMM', role: 'bank',
+    holds_balance: true, balance_holder: 'GMM' }),
+  inside_bank_level: Object.freeze({ name: 'Superwoman',
+    works_inside_bank: true, sends_bank_money: true,
+    gets_money_to_store_in_bank: true,
+    outgoing: 'Superwoman sends GMM bank money straight shot to the chosen destination',
+    incoming: 'Superwoman gets money to store in GMM bank' }),
+  architectures_total: 31,
+  all_architectures_are_capabilities: true,
+  authentication: 'dynamic_workload_identity_no_static_keys',
+  static_credentials_required: false,
+});
 function isLegacyManualStatus(status) {
   return ['prepared_for_external_submit', 'submitted_externally']
     .includes(String(status || '').toLowerCase());
@@ -99,12 +115,9 @@ function missingCapabilityFor(kind) {
   return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
 }
 function directDoorReady(env = process.env) {
-  // All destination doors are coded (delivery-doors.js in the API,
-  // funded rail webhook here). A door is configured only when the
-  // gateway env values Lilith sets are present; values are hers.
-  return !!(env.GMM_RAIL_WEBHOOK_URL && env.GMM_RAIL_WEBHOOK_SECRET &&
-    env.GMM_WORKLOAD_IDENTITY &&
-    env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY &&
+  // Architecture 03 No Static Keys: dynamic workload identity,
+  // no static credentials. Non-secret gateway/destination config only.
+  return !!(env.GMM_RAIL_WEBHOOK_URL &&
     String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '').trim());
 }
 function directDestinations(env = process.env) {
@@ -113,21 +126,28 @@ function directDestinations(env = process.env) {
     .split(',').map((x) => normalizeKind(x.trim())).filter(Boolean));
   const missingEnv = [
     !env.GMM_RAIL_WEBHOOK_URL && 'GMM_RAIL_WEBHOOK_URL',
-    (!env.GMM_RAIL_WEBHOOK_SECRET ||
-      env.GMM_RAIL_WEBHOOK_SECRET === env.GMM_WORKLOAD_IDENTITY) && 'GMM_RAIL_WEBHOOK_SECRET',
-    !env.GMM_WORKLOAD_IDENTITY && 'GMM_WORKLOAD_IDENTITY',
     supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
   ].filter(Boolean);
   const out = {};
   for (const kind of [...RECIPIENT_KINDS, 'gmm_account']) {
-    const directReady = kind === 'gmm_account' ||
+    const configured = kind === 'gmm_account' ||
       (gatewayReady && supported.has(kind));
+    // Config alone never activates an outside door; activation is
+    // reported by the API gateway adapter registry + bound evidence.
+    const directReady = kind === 'gmm_account';
     out[kind] = { destination_kind: kind,
       endpoint_status: 'direct_gmm_to_' + kind,
-      code_open: true, configured: directReady,
+      code_open: true, architecture: 3,
+      authentication: 'dynamic_workload_identity_no_static_keys',
+      static_credentials_required: false, configured,
+      gateway_wired: kind === 'gmm_account' ? true : gatewayReady,
+      adapter_registered: kind === 'gmm_account',
+      activated: directReady,
       direct_ready: directReady,
-      missing: directReady ? [] : [missingCapabilityFor(kind)],
-      missing_env: directReady || kind === 'gmm_account' ? [] :
+      missing: directReady ? [] : [configured
+        ? kind + '_outside_recognition_or_evidence_missing'
+        : missingCapabilityFor(kind)],
+      missing_env: configured || kind === 'gmm_account' ? [] :
         [...missingEnv,
           ...(gatewayReady && !supported.has(kind)
             ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])] };
@@ -154,6 +174,7 @@ function directPayoutInfo(record) {
     status: displayStatusFor(record.status),
     endpoint_status: endpointStatusFor(record),
     outgoing_mode: 'direct_gmm_straight_shot',
+    model: GMM_SUPERWOMAN_MODEL,
     external_provider_in_code: false,
     architectures_total: 31,
     transfer_id: record.id,
@@ -7125,6 +7146,11 @@ const server = http.createServer(async (req, res) => {
         external_provider_in_code: false,
         architectures_total: 31,
         endpoint_status: 'direct_gmm_straight_shot',
+        model: GMM_SUPERWOMAN_MODEL,
+        bank_level: GMM_SUPERWOMAN_MODEL.bank_level,
+        inside_bank_level: GMM_SUPERWOMAN_MODEL.inside_bank_level,
+        authentication: 'dynamic_workload_identity_no_static_keys',
+        static_credentials_required: false,
         direct_ready: directDoorReady(),
         venmo_direct_ready: directDestinations().venmo.direct_ready,
         destinations: directDestinations(),
@@ -7151,6 +7177,11 @@ const server = http.createServer(async (req, res) => {
         outgoing_mode: outgoingMode(),
         external_provider_in_code: false,
         endpoint_status: 'direct_gmm_straight_shot',
+        model: GMM_SUPERWOMAN_MODEL,
+        bank_level: GMM_SUPERWOMAN_MODEL.bank_level,
+        inside_bank_level: GMM_SUPERWOMAN_MODEL.inside_bank_level,
+        authentication: 'dynamic_workload_identity_no_static_keys',
+        static_credentials_required: false,
         direct_ready: directDoorReady(),
         venmo_direct_ready: directDestinations().venmo.direct_ready,
         destinations: directDestinations(),

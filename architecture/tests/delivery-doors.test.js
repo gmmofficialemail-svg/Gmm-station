@@ -7,8 +7,6 @@ import { buildFailClosedHostAdapters } from '../src/render-host-adapters.js';
 const ALL = 'card,bank,venmo,western_union,moneygram,cash_app,onepay';
 const envAll = {
   GMM_RAIL_WEBHOOK_URL: 'https://gateway.example.test/gmm/rail',
-  GMM_RAIL_WEBHOOK_SECRET: 'test-secret-not-real',
-  GMM_WORKLOAD_IDENTITY: 'test-workload',
   GMM_RAIL_SUPPORTED_DESTINATIONS: ALL,
   GMM_RAIL_STATUS_URL: 'https://gateway.example.test/gmm/rail/status/{reference}',
 };
@@ -26,7 +24,7 @@ const fakeFetch = async (url, opts = {}) => {
   }) };
 };
 
-test('all doors coded, closed without gateway env, gmm_account ready', async () => {
+test('all doors coded, no static keys, closed without gateway config, gmm_account ready', async () => {
   const doors = buildDeliveryDoors({});
   const report = doors.doorReport();
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
@@ -36,6 +34,8 @@ test('all doors coded, closed without gateway env, gmm_account ready', async () 
     assert.deepEqual(report[kind].missing, [`${kind}_delivery_door_not_configured`]);
     assert.ok(report[kind].missing_env.includes('GMM_RAIL_WEBHOOK_URL'));
     assert.ok(report[kind].missing_env.includes('GMM_RAIL_SUPPORTED_DESTINATIONS'));
+    assert.equal(report[kind].static_credentials_required, false);
+    assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k1', destinationKind: kind });
     assert.equal(r.accepted, false); assert.equal(r.state, 'incomplete');
@@ -44,8 +44,28 @@ test('all doors coded, closed without gateway env, gmm_account ready', async () 
   assert.equal(doors.gatewayReady, false);
 });
 
-test('all external doors open only for supported kinds, bound evidence only', async () => {
+test('gateway config alone configures but never activates outside doors', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch });
+  assert.equal(doors.gatewayReady, true);
+  assert.deepEqual([...doors.readyKinds], []);
+  for (const kind of EXTERNAL_DESTINATION_KINDS) {
+    const d = doors.doorReport()[kind];
+    assert.equal(d.configured, true, kind);
+    assert.equal(d.gateway_wired, true, kind);
+    assert.equal(d.adapter_registered, false, kind);
+    assert.equal(d.activated, false, kind);
+    assert.equal(d.direct_ready, false, kind);
+    assert.deepEqual(d.missing, [`${kind}_outside_recognition_or_evidence_missing`]);
+    const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
+      recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
+      destinationKind: kind });
+    assert.equal(r.accepted, false, kind);
+  }
+});
+
+test('all external doors open only for supported kinds, bound evidence only', async () => {
+  const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
+    adapterKinds: EXTERNAL_DESTINATION_KINDS });
   assert.equal(doors.gatewayReady, true);
   assert.deepEqual([...doors.readyKinds].sort(), [...EXTERNAL_DESTINATION_KINDS].sort());
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
@@ -70,12 +90,14 @@ test('all external doors open only for supported kinds, bound evidence only', as
 
 test('unsupported kind stays closed even with gateway env', async () => {
   const doors = buildDeliveryDoors(
-    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' }, { fetchImpl: fakeFetch });
+    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
+    { fetchImpl: fakeFetch, adapterKinds: ['venmo'] });
   assert.equal(doors.directDeliveryReady('venmo'), true);
   assert.equal(doors.directDeliveryReady('bank'), false);
   assert.deepEqual(doors.doorReport().bank.missing_env, ['GMM_RAIL_SUPPORTED_DESTINATIONS']);
   const venmo = buildVenmoDeliveryDoor(
-    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' }, { fetchImpl: fakeFetch });
+    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
+    { fetchImpl: fakeFetch, adapterKinds: ['venmo'] });
   assert.equal(venmo.ready, true);
 });
 
@@ -90,10 +112,16 @@ test('host adapters readiness reports every door, venmo first-class', async () =
   assert.equal(r.architecturesTotal, 31);
   const open = buildFailClosedHostAdapters({ pool, env: envAll });
   r = await open.getReadiness();
-  assert.equal(r.venmoDirectReady, true);
+  // Gateway wired/configured, no outside adapter registered: not activated.
+  assert.equal(r.gatewayWired, true);
+  assert.deepEqual([...r.registeredAdapterKinds], []);
+  assert.equal(r.venmoDirectReady, false);
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
-    assert.equal(r.destinations[kind].direct_ready, true, kind);
+    assert.equal(r.destinations[kind].direct_ready, false, kind);
     assert.equal(r.deliveryDoors[kind].configured, true, kind);
+    assert.equal(r.deliveryDoors[kind].activated, false, kind);
   }
-  assert.equal(r.directReady, true);
+  assert.equal(r.directReady, false);
+  assert.equal(typeof open.gmmGateway.handleDeliver, 'function');
+  assert.deepEqual([...open.gmmGateway.registeredKinds], []);
 });

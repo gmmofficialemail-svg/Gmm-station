@@ -5,38 +5,34 @@
  * execution/gateway, 11 delivery lifecycle, 12 reconciliation,
  * 13 delivery endpoint, 31 Growth Mastery Minds).
  *
- * Lilith: open all the doors that deliver to the destination from
- * her GMM balance. Every RECIPIENT_KIND in code gets a door:
+ * Every RECIPIENT_KIND in code gets a door:
  * card, bank, venmo, western_union, moneygram, cash_app, onepay,
  * plus gmm_account (journal-posted inside GMM, internal-transfers.js).
  * GMM straight shot to the chosen destination: no outside-app
  * manual submit, no record-proof step, no third-party processor
  * named or keyed in code.
  *
- * Doors are the GMM-controlled funded rail gateway already coded at
- * the station (server.js submitToRail): an HTTPS endpoint Lilith
- * controls, HMAC-signed with a secret she sets in the environment.
- * Env NAMES only live in code; values are hers, set by her, never
- * in chat:
- *   GMM_RAIL_WEBHOOK_URL           public HTTPS gateway endpoint
- *   GMM_RAIL_WEBHOOK_SECRET        HMAC secret, != workload identity
- *   GMM_WORKLOAD_IDENTITY          workload identity (architecture 03)
+ * Architecture 03 No Static Keys is configured into every door:
+ * dynamic workload identity with short-lived signed assertions
+ * (no-static-keys.js). Lilith needs no static credentials/keys for
+ * GMM's side. Non-secret door configuration only:
+ *   GMM_RAIL_WEBHOOK_URL           GMM gateway HTTPS endpoint
  *   GMM_RAIL_SUPPORTED_DESTINATIONS comma list of kinds the gateway
- *                                  actually delivers to, e.g.
- *                                  "venmo,bank,card" — a door opens
+ *                                  actually delivers to — a door opens
  *                                  only for a listed kind, never by
  *                                  assumption
  *   GMM_RAIL_STATUS_URL            optional status template {reference}
- * Without them every external door stays closed and sends fail
- * before any debit/reserve. Delivered is reported only with bound
+ * Without a recognized gateway/destination door every external door
+ * stays closed and sends fail before any debit/reserve. Delivered
+ * is reported only with bound
  * evidence: provider reference + transfer id + exact amount + USD
  * + destination kind + recipient reference, verified in
  * verifyStatusEvidence. Never fabricated.
  */
-import { createHmac } from 'node:crypto';
 import {
   DESTINATION_KINDS, missingCapability, normalizeDestinationKind,
 } from './direct-straight-shot.js';
+import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
 const SETTLED = ['delivered', 'paid', 'credited', 'completed', 'received', 'settled'];
 const FAILED = ['failed', 'rejected', 'declined', 'returned', 'reversed', 'cancelled', 'canceled'];
@@ -55,20 +51,18 @@ function isPublicHttpsUrl(value) {
 
 export function deliveryDoorConfig(env = {}) {
   const url = typeof env.GMM_RAIL_WEBHOOK_URL === 'string' ? env.GMM_RAIL_WEBHOOK_URL.trim() : '';
-  const secret = typeof env.GMM_RAIL_WEBHOOK_SECRET === 'string' ? env.GMM_RAIL_WEBHOOK_SECRET : '';
-  const workload = typeof env.GMM_WORKLOAD_IDENTITY === 'string' ? env.GMM_WORKLOAD_IDENTITY : '';
   const statusUrl = typeof env.GMM_RAIL_STATUS_URL === 'string' ? env.GMM_RAIL_STATUS_URL.trim() : '';
   const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
     .split(',').map(s => normalizeDestinationKind(s)).filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
   const missing = [
     !isPublicHttpsUrl(url) && 'GMM_RAIL_WEBHOOK_URL',
-    (!secret || secret === workload) && 'GMM_RAIL_WEBHOOK_SECRET',
-    !workload && 'GMM_WORKLOAD_IDENTITY',
     supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
   ].filter(Boolean);
   return Object.freeze({
-    gatewayReady: missing.length === 0, missing, url, secret, statusUrl,
+    gatewayReady: missing.length === 0, missing, url, statusUrl,
     supported: Object.freeze([...supported]),
+    authentication: 'dynamic_workload_identity_no_static_keys',
+    architecture: 3, staticCredentialsRequired: false,
   });
 }
 
@@ -92,34 +86,65 @@ function boundEvidence(j, expected) {
   });
 }
 
-export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch } = {}) {
+export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
+  identity = createDynamicWorkloadIdentity(), adapterKinds = [] } = {}) {
+  const registeredAdapters = new Set([...adapterKinds]
+    .map(k => normalizeDestinationKind(k))
+    .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
   const config = deliveryDoorConfig(env);
-  const sign = payload => createHmac('sha256', config.secret).update(payload).digest('hex');
-  const doorReady = kind => {
+  const assertionHeaders = (payload, kind, transferId, idempotencyKey) => {
+    const a = identity.signAssertion({ destinationKind: kind,
+      transferId, idempotencyKey, payload });
+    return { 'X-GMM-Assertion': a.assertion,
+      'X-GMM-Workload-Public-Key': a.publicKey,
+      'X-GMM-Workload-Fingerprint': a.fingerprint };
+  };
+  const doorConfigured = kind => {
     const k = normalizeDestinationKind(kind);
     return k === 'gmm_account' ||
       (config.gatewayReady && config.supported.includes(k));
+  };
+  // Activation requires a registered destination adapter (outside
+  // recognition) in the gateway. Gateway URL + destination list alone
+  // configure the door; they never activate it.
+  const doorReady = kind => {
+    const k = normalizeDestinationKind(kind);
+    return k === 'gmm_account' ||
+      (doorConfigured(k) && registeredAdapters.has(k));
   };
   const doors = {
     railType: 'institution',
     providerId: 'direct_gmm_straight_shot',
     gatewayReady: config.gatewayReady,
+    authentication: config.authentication,
+    architecture: 3, staticCredentialsRequired: false,
+    workloadFingerprint: identity.fingerprint,
     missingEnv: config.missing,
     supportedDestinations: config.supported,
+    registeredAdapterKinds: Object.freeze([...registeredAdapters]),
+    gatewayWired: config.gatewayReady,
     readyKinds: Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))),
     directDeliveryReady: doorReady,
     doorReport() {
       const out = {};
       for (const kind of DESTINATION_KINDS) {
         const ready = doorReady(kind);
+        const configured = doorConfigured(kind);
         out[kind] = Object.freeze({
           destination_kind: kind,
           endpoint_status: `direct_gmm_to_${kind}`,
-          code_open: true,
-          configured: ready,
+          code_open: true, architecture: 3,
+          authentication: 'dynamic_workload_identity_no_static_keys',
+          static_credentials_required: false,
+          configured,
+          gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
+          adapter_registered: kind === 'gmm_account' ? true : registeredAdapters.has(kind),
+          activated: ready,
           direct_ready: ready,
-          missing: ready ? [] : [missingCapability(kind)],
-          missing_env: ready || kind === 'gmm_account' ? [] :
+          missing: ready ? [] : [configured
+            ? `${kind}_outside_recognition_or_evidence_missing`
+            : missingCapability(kind)],
+          missing_env: configured || kind === 'gmm_account' ? [] :
             [...config.missing,
               ...(config.gatewayReady && !config.supported.includes(kind)
                 ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])],
@@ -153,7 +178,8 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch } = 
       try {
         res = await fetchImpl(config.url, { method: 'POST',
           headers: { 'Content-Type': 'application/json',
-            'Idempotency-Key': idempotencyKey, 'X-GMM-Signature': sign(payload) },
+            'Idempotency-Key': idempotencyKey,
+            ...assertionHeaders(payload, kind, transferId, idempotencyKey) },
           body: payload });
       } catch {
         return Object.freeze({ accepted: false, providerReference: null,
@@ -198,14 +224,14 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch } = 
       }
       const url = config.statusUrl
         ? config.statusUrl.replace('{reference}', encodeURIComponent(providerReference))
-        : `${config.url.replace(/\/$/, '')}/status/${encodeURIComponent(providerReference)}`;
+        : `${config.url.replace(/\/$/, '').replace(/\/deliver$/, '')}/status/${encodeURIComponent(providerReference)}`;
       if (!isPublicHttpsUrl(url)) throw new Error('DELIVERY_DOOR_STATUS_URL_INVALID');
       const payload = JSON.stringify({ provider_reference: providerReference,
         transfer_id: expected.transferId, amount_minor: expected.amountMinor,
         currency: 'USD', destination_kind: kind,
         recipient_reference: expected.recipientReference ?? null });
       const res = await fetchImpl(url, { method: 'GET',
-        headers: { 'X-GMM-Signature': sign(payload),
+        headers: { ...assertionHeaders(payload, kind, expected.transferId, null),
           'X-GMM-Transfer-Id': expected.transferId,
           'X-GMM-Destination-Kind': kind } });
       const j = await res.json().catch(() => ({}));
