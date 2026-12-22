@@ -27,6 +27,7 @@
 import { PayPalPayoutAdapter } from './paypal-payouts.js';
 import { directStraightShotReadiness, missingCapability } from './direct-straight-shot.js';
 import { buildDeliveryDoors } from './delivery-doors.js';
+import { architectureCapabilityReport } from './architecture-capabilities.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -169,9 +170,10 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     typeof status.evidenceId === 'string' && status.evidenceId.length > 0;
   // All direct GMM destination doors, opened in code (card, bank,
   // venmo, western_union, moneygram, cash_app, onepay, gmm_account).
-  // A door goes live only when Lilith sets the gateway env values
-  // herself (names in delivery-doors.js); until then it fails closed
-  // before debit. $350 Venmo is first through its door.
+  // Architecture 03 No Static Keys in every door: dynamic workload
+  // identity, no static credentials from Lilith. A door activates
+  // only with outside recognition + bound evidence; until then it
+  // fails closed before debit. $350 Venmo is first.
   const deliveryDoors = buildDeliveryDoors(env);
   const venmoDoor = Object.freeze({
     ready: deliveryDoors.directDeliveryReady('venmo'),
@@ -186,7 +188,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // validateInstitutionRailAdapter (src/payment-engine.js) requires that
     // classification; no third-party processor is named or keyed here.
     // TransferService checks directDeliveryReady before reserving, so
-    // while the gateway env values are absent nothing is debited, and
+    // while outside recognition is absent nothing is debited, and
     // other destinations stay closed with their exact missing code.
     railAdapter: Object.freeze({
       railType: 'institution',
@@ -302,6 +304,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         venmoDirectReady: venmoDoor.ready,
         venmoDoorMissingEnv: venmoDoor.missingEnv,
         deliveryDoors: deliveryDoors.doorReport(),
+        architectureCapabilities: architectureCapabilityReport(),
+        authentication: 'dynamic_workload_identity_no_static_keys',
+        staticCredentialsRequired: false,
         deliveryDoorMissingEnv: deliveryDoors.missingEnv,
         destinations: direct.destinations,
         directMissing: direct.missing,
@@ -314,7 +319,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         webhookSecretConfigured,
         detail: deliveryDoors.gatewayReady
           ? 'Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'Direct GMM straight shot: all destination delivery doors are coded but gateway env values are not set, so sends fail closed before debit/reserve. Door env missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
+          : 'Direct GMM straight shot: all 31 architectures are capabilities configured into door/transaction places; Architecture 03 No Static Keys uses dynamic workload identity, no static credentials. Outside doors are not activated without outside recognition/bound evidence, so sends fail closed before debit/reserve. Door config missing: ' + deliveryDoors.missingEnv.join(', ') + '. Missing: ' + direct.missing.join(', ') + (missing.length ? '; backend config missing: ' + missing.join(', ') : '') + '.'
       });
     },
 

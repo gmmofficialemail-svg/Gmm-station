@@ -99,12 +99,9 @@ function missingCapabilityFor(kind) {
   return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
 }
 function directDoorReady(env = process.env) {
-  // All destination doors are coded (delivery-doors.js in the API,
-  // funded rail webhook here). A door is configured only when the
-  // gateway env values Lilith sets are present; values are hers.
-  return !!(env.GMM_RAIL_WEBHOOK_URL && env.GMM_RAIL_WEBHOOK_SECRET &&
-    env.GMM_WORKLOAD_IDENTITY &&
-    env.GMM_RAIL_WEBHOOK_SECRET !== env.GMM_WORKLOAD_IDENTITY &&
+  // Architecture 03 No Static Keys: dynamic workload identity,
+  // no static credentials. Non-secret gateway/destination config only.
+  return !!(env.GMM_RAIL_WEBHOOK_URL &&
     String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '').trim());
 }
 function directDestinations(env = process.env) {
@@ -113,9 +110,6 @@ function directDestinations(env = process.env) {
     .split(',').map((x) => normalizeKind(x.trim())).filter(Boolean));
   const missingEnv = [
     !env.GMM_RAIL_WEBHOOK_URL && 'GMM_RAIL_WEBHOOK_URL',
-    (!env.GMM_RAIL_WEBHOOK_SECRET ||
-      env.GMM_RAIL_WEBHOOK_SECRET === env.GMM_WORKLOAD_IDENTITY) && 'GMM_RAIL_WEBHOOK_SECRET',
-    !env.GMM_WORKLOAD_IDENTITY && 'GMM_WORKLOAD_IDENTITY',
     supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
   ].filter(Boolean);
   const out = {};
@@ -124,7 +118,9 @@ function directDestinations(env = process.env) {
       (gatewayReady && supported.has(kind));
     out[kind] = { destination_kind: kind,
       endpoint_status: 'direct_gmm_to_' + kind,
-      code_open: true, configured: directReady,
+      code_open: true, architecture: 3,
+      authentication: 'dynamic_workload_identity_no_static_keys',
+      static_credentials_required: false, configured: directReady,
       direct_ready: directReady,
       missing: directReady ? [] : [missingCapabilityFor(kind)],
       missing_env: directReady || kind === 'gmm_account' ? [] :

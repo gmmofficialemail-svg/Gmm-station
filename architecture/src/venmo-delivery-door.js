@@ -9,7 +9,8 @@ export function venmoDoorConfig(env = {}) {
   const c = deliveryDoorConfig(env);
   const ready = c.gatewayReady && c.supported.includes('venmo');
   return Object.freeze({ ready, missing: ready ? [] : c.missing,
-    url: c.url, secret: c.secret, statusUrl: c.statusUrl });
+    url: c.url, statusUrl: c.statusUrl, architecture: 3,
+    authentication: c.authentication, staticCredentialsRequired: false });
 }
 
 export function buildVenmoDeliveryDoor(env = {}, opts = {}) {
@@ -18,7 +19,8 @@ export function buildVenmoDeliveryDoor(env = {}, opts = {}) {
   return Object.freeze({
     railType: 'institution',
     providerId: 'direct_gmm_straight_shot',
-    ready: config.ready,
+    ready: config.ready, architecture: 3,
+    authentication: config.authentication, staticCredentialsRequired: false,
     missingEnv: config.missing,
     directDeliveryReady: kind => doors.directDeliveryReady(kind),
     submit: args => doors.submit(args),

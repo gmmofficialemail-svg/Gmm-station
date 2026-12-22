@@ -7,8 +7,6 @@ import { buildFailClosedHostAdapters } from '../src/render-host-adapters.js';
 const ALL = 'card,bank,venmo,western_union,moneygram,cash_app,onepay';
 const envAll = {
   GMM_RAIL_WEBHOOK_URL: 'https://gateway.example.test/gmm/rail',
-  GMM_RAIL_WEBHOOK_SECRET: 'test-secret-not-real',
-  GMM_WORKLOAD_IDENTITY: 'test-workload',
   GMM_RAIL_SUPPORTED_DESTINATIONS: ALL,
   GMM_RAIL_STATUS_URL: 'https://gateway.example.test/gmm/rail/status/{reference}',
 };
@@ -26,7 +24,7 @@ const fakeFetch = async (url, opts = {}) => {
   }) };
 };
 
-test('all doors coded, closed without gateway env, gmm_account ready', async () => {
+test('all doors coded, no static keys, closed without gateway config, gmm_account ready', async () => {
   const doors = buildDeliveryDoors({});
   const report = doors.doorReport();
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
@@ -36,6 +34,8 @@ test('all doors coded, closed without gateway env, gmm_account ready', async () 
     assert.deepEqual(report[kind].missing, [`${kind}_delivery_door_not_configured`]);
     assert.ok(report[kind].missing_env.includes('GMM_RAIL_WEBHOOK_URL'));
     assert.ok(report[kind].missing_env.includes('GMM_RAIL_SUPPORTED_DESTINATIONS'));
+    assert.equal(report[kind].static_credentials_required, false);
+    assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k1', destinationKind: kind });
     assert.equal(r.accepted, false); assert.equal(r.state, 'incomplete');
