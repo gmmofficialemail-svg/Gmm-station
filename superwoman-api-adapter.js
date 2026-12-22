@@ -100,7 +100,7 @@ export function createSuperwomanApiAdapter({
   }
 
   async function request(path, options = {}, allowSafeAuthRetry = true) {
-    if (!Object.values(API_PATHS).includes(path) && path !== API_PATHS.settlementTransfers) {
+    if (!Object.values(API_PATHS).includes(path) &&\n        !path.startsWith(API_PATHS.settlementTransfers + '?')) {
       throw new Error('SUPERWOMAN_API_PATH_NOT_ALLOWED');
     }
     const token = await getAccessToken();
