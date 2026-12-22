@@ -29,7 +29,7 @@ function safeTtlSeconds(body) {
     Number.isFinite(ttl) && ttl > 0 ? ttl : 900));
 }
 
-export function createSuperwomanApiAdapter({
+function createSuperwomanApiAdapter({
   baseUrl,
   ownerId,
   password,
@@ -58,7 +58,7 @@ export function createSuperwomanApiAdapter({
   }
 
   async function getAccessToken(forceRefresh = false) {
-    if (!forceRefresh && validToken(cachedToken) && expiresAt > clock() + 30000) {
+    const effectiveOwnerId = ownerId ?? env.GMM_OWNER_ID;\n    const effectivePassword = password ?? env.GMM_OWNER_PASSWORD;\n    if (!effectiveOwnerId || !effectivePassword) throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED');\n    if (!forceRefresh && validToken(cachedToken) && expiresAt > clock() + 30000) {
       return cachedToken;
     }
     if (loginInFlight) return loginInFlight;
@@ -71,7 +71,7 @@ export function createSuperwomanApiAdapter({
           const response = await fetchTimed(base + API_PATHS.login, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ owner_id: ownerId, password }),
+            body: JSON.stringify({ owner_id: effectiveOwnerId, password: effectivePassword }),
           });
           if (!response.ok) {
             const error = new Error('GMM_API_LOGIN_FAILED_' + response.status);
@@ -146,4 +146,4 @@ export function createSuperwomanApiAdapter({
   });
 }
 
-export { API_PATHS as SUPERWOMAN_API_PATHS };
+module.exports = { createSuperwomanApiAdapter, SUPERWOMAN_API_PATHS: API_PATHS };
