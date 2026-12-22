@@ -18,7 +18,7 @@ const normalizeKind = value => {
 };
 export function maskTransferDestination(destination) {
   if (!destination || typeof destination !== 'object' || Array.isArray(destination)) return null;
-  // Payout-provider destinations (e.g. PayPal receiver + consent reference)
+  // Payout-provider destinations (receiver + consent reference)
   // are a different contract from bank/card recipients; preserve that shape
   // while stripping any secret-shaped fields. Bank/card/Venmo recipients
   // below are masked to kind + last4 only.
@@ -167,7 +167,7 @@ export class TransferService {
   async reconcileFromProvider(transferId) {
     if (!this.rail || typeof this.rail.status !== 'function') throw new Error('RAIL_STATUS_RECONCILIATION_NOT_CONFIGURED');
     let transfer = await this.get(transferId);
-    // PayPal's stable sender_batch_id makes an ambiguous POST safely
+    // A stable sender batch id makes an ambiguous POST safely
     // recoverable: a duplicate response links to the original payout batch.
     // This is a provider-idempotent lookup, not a new payment instruction.
     if (transfer.state === 'ambiguous' && !transfer.providerReference && typeof this.rail.recoverAmbiguous === 'function') {

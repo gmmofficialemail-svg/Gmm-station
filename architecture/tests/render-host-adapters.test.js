@@ -147,7 +147,7 @@ test('GMM self-sponsorship cannot certify an external institution account link',
     account_id:'account', account_number:'1234567890', internal_routing_code:'GMM00000001',
     mandate_reference:'mandate', approval_reference:'approval' };
   const adapters = buildFailClosedHostAdapters({ pool:fakePool(), env:{GMM_SPONSORSHIP_JSON:JSON.stringify(cfg)} });
-  assert.equal(await adapters.verifyInstitutionLink({ ownerId:'owner', institutionId:'gmm', verificationEvidence:{id:'approval'} }), true);
+  assert.equal(await adapters.verifyInstitutionLink({ ownerId:'owner', institutionId:'gmm', verificationEvidence:{id:'approval'} }), false); // self-attested sponsorship is not institution evidence
   assert.equal((await adapters.recipientVerifier({ ownerId:'owner', destinationToken:'arbitrary-token' })).verified, true);
 });
 
@@ -233,8 +233,8 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
   assert.equal(railResult.outgoingMode, 'direct_gmm_straight_shot');
   assert.equal(railResult.externalProviderInCode, false);
   await assert.rejects(() => a.railAdapter.status('SW-t1', { transferId: 't1' }), /EXTERNAL_RAIL_NOT_PROVISIONED/);
-  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), true);
-  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), true);
+  assert.equal(await a.verifyInstitutionLink({ ownerId:cfg.owner_id, institutionId:'gmm', verificationEvidence:{ id:cfg.approval_reference } }), false);
+  assert.equal(await a.verifyStatement({ source:'gmm-ledger', accountId:cfg.account_id, entries:[] }, { accountId:cfg.account_id }), false); // internal ledger is not a settlement feed
   assert.equal(await a.verifyStatusEvidence({ source:'direct_gmm_straight_shot', evidenceId:'BANK-REF-1' }), false);
   assert.equal(await a.verifyStatusEvidence({ source:'direct_gmm_straight_shot', evidenceId:'SW-t1' }), false);
   const r = await a.getReadiness();

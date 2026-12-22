@@ -24,7 +24,9 @@
  * require node_modules to be installed.
  */
 
-import { PayPalPayoutAdapter } from './paypal-payouts.js';
+import { parseTrustedFingerprints, createInboundEvidenceVerifier,
+  createSettlementFeed, createBankingRailGate, createCardEvidenceVerifiers,
+  createOutsideDoorAdapterRegistry, parseEvidenceEnv } from './evidence-gates.js';
 import { directStraightShotReadiness, missingCapability } from './direct-straight-shot.js';
 import { buildDeliveryDoors } from './delivery-doors.js';
 import { architectureCapabilityReport } from './architecture-capabilities.js';
@@ -153,34 +155,40 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     (typeof env.GMM_SETTLEMENT_ACCOUNT_ID === 'string' && env.GMM_SETTLEMENT_ACCOUNT_ID.trim()) ||     
         (typeof env.GMM_INBOUND_CLEARING_ACCOUNT_ID === 'string' && env.GMM_INBOUND_CLEARING_ACCOUNT_ID.trim()) ||
     null;
-  // PayPal is configured independently from the institution rail. All four
-  // values are required before the payout channel is exposed; sandbox is the
-  // default and live mode must be selected explicitly.
-  const paypalConfigured = Boolean(env.PAYPAL_CLIENT_ID && env.PAYPAL_CLIENT_SECRET && env.PAYPAL_WEBHOOK_ID && env.PAYPAL_SETTLEMENT_ACCOUNT_ID);
-  const paypalPayoutAdapter = paypalConfigured ? new PayPalPayoutAdapter({
-    clientId:env.PAYPAL_CLIENT_ID,
-    clientSecret:env.PAYPAL_CLIENT_SECRET,
-    environment:env.PAYPAL_ENVIRONMENT || 'sandbox',
-    webhookId:env.PAYPAL_WEBHOOK_ID
-  }) : null;
-  const paypalRecipientVerifier = paypalPayoutAdapter
-    ? PayPalPayoutAdapter.recipientVerifier
-    : async () => Object.freeze({ verified:false });
-  const verifyPayPalStatusEvidence = async status =>
-    status?.source === 'paypal-payouts' && status?.providerVerified === true &&
-    typeof status.evidenceId === 'string' && status.evidenceId.length > 0;
+  // Bound-evidence gates (evidence-gates.js): code-open, fail-closed.
+  // Trusted fingerprints are a non-secret recognition registry; no
+  // static keys. Without registered recognition + signed bound
+  // evidence every gate below stays closed and nothing activates.
+  const trustedFingerprints = parseTrustedFingerprints(env);
+  const inboundClearingAccountId =
+    (typeof env.GMM_INBOUND_CLEARING_ACCOUNT_ID === 'string' && env.GMM_INBOUND_CLEARING_ACCOUNT_ID.trim()) || null;
+  const inboundEvidenceReady = Boolean(inboundClearingAccountId && trustedFingerprints.length);
+  const verifyInboundEvidence = inboundEvidenceReady
+    ? createInboundEvidenceVerifier({ trustedFingerprints, clearingAccountId: inboundClearingAccountId })
+    : undefined;
+  const settlementFeed = createSettlementFeed({ env, trustedFingerprints });
+  const bankingRailGate = createBankingRailGate({ trustedFingerprints });
+  const bankingRailReport = bankingRailGate.report(
+    parseEvidenceEnv(env, 'GMM_BANKING_RAIL_EVIDENCE_JSON'));
+  const cardEvidence = createCardEvidenceVerifiers({ trustedFingerprints });
   // All direct GMM destination doors, opened in code (card, bank,
   // venmo, western_union, moneygram, cash_app, onepay, gmm_account).
   // Architecture 03 No Static Keys in every door: dynamic workload
   // identity, no static credentials from Lilith. A door activates
   // only with outside recognition + bound evidence; until then it
   // fails closed before debit. $350 Venmo is first.
-  const gatewayAdapters = Object.freeze({});
+  // Outside-door adapter registry: no destination adapter code is
+  // registered in this host, so no outside door activates. A future
+  // recognized adapter enters only through this registry with signed
+  // recognition evidence (GMM_DOOR_RECOGNITION_EVIDENCE_JSON map).
+  const doorRegistry = createOutsideDoorAdapterRegistry({
+    trustedFingerprints, adapters: {},
+    recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {} });
   const deliveryDoors = buildDeliveryDoors(env, {
-    adapterKinds: Object.keys(gatewayAdapters) });
+    adapterKinds: doorRegistry.registeredKinds });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
-    adapters: gatewayAdapters });
+    adapters: doorRegistry.adapters });
   const venmoDoor = Object.freeze({
     ready: deliveryDoors.directDeliveryReady('venmo'),
     missingEnv: deliveryDoors.doorReport().venmo.missing_env,
@@ -224,9 +232,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     // GMM's internal sponsorship record is not an external institution
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
-    verifyInstitutionLink: async () => !!sponsor,
+    verifyInstitutionLink: async () => false, // sponsorship JSON is not institution-link evidence
     // No external statement verifier is configured in this host.
-    verifyStatement: async () => !!sponsor,
+    verifyStatement: (statement, range) => settlementFeed.verifyStatement(statement, range),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
       if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
@@ -281,16 +289,28 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     // The internal ledger is not an independent provider statement.
     // Reconciliation remains unavailable until a trusted statement feed exists.
-    providerStatement: Object.freeze({
-      fetch: async () => { throw notProvisioned('direct delivery door not configured: no provider statement feed'); }
-    }),
+    providerStatement: settlementFeed.providerStatement,
 
     settlementAccountId,
     gmmGateway,
-    paypalPayoutAdapter,
-    paypalRecipientVerifier,
-    paypalSettlementAccountId: paypalConfigured ? env.PAYPAL_SETTLEMENT_ACCOUNT_ID : null,
-    verifyPayPalStatusEvidence,
+    inboundClearingAccountId: inboundEvidenceReady ? inboundClearingAccountId : undefined,
+    verifyInboundEvidence,
+    evidenceGates: Object.freeze({
+      trustedFingerprintCount: trustedFingerprints.length,
+      settlementFeed: settlementFeed.report(),
+      bankingRail: bankingRailReport,
+      cardsGooglePay: cardEvidence.report(),
+      outsideDoors: doorRegistry.doorReport(),
+      inbound: Object.freeze({ code_open: true, verifier_wired: inboundEvidenceReady,
+        missing: inboundEvidenceReady ? ['funded_clearing_evidence_per_payment']
+          : [...(!inboundClearingAccountId ? ['GMM_INBOUND_CLEARING_ACCOUNT_ID'] : []),
+             ...(trustedFingerprints.length ? [] : ['GMM_EVIDENCE_TRUSTED_FINGERPRINTS'])] }),
+    }),
+    increaseCapabilityConfig: Object.freeze({ cards: Object.freeze({
+      verifyCardIssuance: cardEvidence.verifyCardIssuance,
+      verifyAuthorizationRequest: cardEvidence.verifyAuthorizationRequest,
+      verifySettlementEvidence: cardEvidence.verifySettlementEvidence,
+      settlementAccountId }) }),
 
     getReadiness: async () => {
       const webhookSecretConfigured = !!(env.GMM_WEBHOOK_SECRET || env.GMM_RAIL_WEBHOOK_SECRET) &&
@@ -324,8 +344,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         directMissing: direct.missing,
         externalProviderInCode: false,
         architecturesTotal: 31,
-        bankingRailAuthorized: false,
+        bankingRailAuthorized: bankingRailReport.authorized === true,
+        bankingRailGate: bankingRailReport,
         settlementFeedAvailable: false,
+        settlementFeed: settlementFeed.report(),
+        cardsGooglePayGate: cardEvidence.report(),
+        outsideDoorRegistry: doorRegistry.doorReport(),
         sponsorApprovalActive: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,

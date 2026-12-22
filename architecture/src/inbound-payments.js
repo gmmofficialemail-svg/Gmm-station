@@ -42,6 +42,14 @@ export class GmmInboundPaymentService {
     const payment=await this.get(paymentId);
     const verified=await this.verifyInboundEvidence(evidence,payment);
     if (!verified?.verified || typeof verified.evidenceReference!=='string' || !verified.evidenceReference || verified.evidenceReference.length>256 || verified.sourceReference!==payment.sourceReference || verified.amountMinor!==payment.amountMinor || verified.currency!==payment.currency) throw new Error('GMM_INBOUND_EVIDENCE_INVALID');
+    // Bound-evidence fields, when the verifier supplies them (the
+    // production evidence-gates verifier always does), must match the
+    // payment and this clearing account, with funded clearing proven.
+    if ((verified.accountId!==undefined && verified.accountId!==payment.accountId) ||
+        (verified.ownerId!==undefined && verified.ownerId!==payment.ownerId) ||
+        (verified.clearingAccountId!==undefined && verified.clearingAccountId!==this.clearingAccountId) ||
+        (verified.fundedClearing!==undefined && (verified.fundedClearing!==true ||
+          !Number.isSafeInteger(verified.fundedAmountMinor) || verified.fundedAmountMinor<payment.amountMinor))) throw new Error('GMM_INBOUND_EVIDENCE_INVALID');
     return this.store.transact(async tx=>{
       const current=tx.inboundPayments.get(paymentId);
       if (!current) throw new Error('GMM_INBOUND_PAYMENT_NOT_FOUND');

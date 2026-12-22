@@ -1,6 +1,5 @@
 import { GMM_ARCHITECTURES, VIDEO_ARCHITECTURES, GMM_SUPPLEMENTAL_ARCHITECTURES, STEEL_ARCHITECTURES, GMM_IMPLEMENTATION_ARCHITECTURE, ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
-import { PAYPAL_PAYOUT_PURPOSES, PayPalPayoutAdapter } from './paypal-payouts.js';
 import { displayStatus, endpointStatus, directStraightShotReadiness } from './direct-straight-shot.js';
 import { verifyGatewayAssertion } from './gmm-gateway.js';
 
@@ -26,9 +25,6 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   balance: '/v1/superwoman/balance',
   ledger: '/v1/superwoman/ledger/entries',
   institutionWebhook: '/v1/superwoman/webhooks/institution',
-  paypalWebhook: '/v1/superwoman/webhooks/paypal',
-  paypalPayouts: '/v1/superwoman/paypal-payouts',
-  paypalPayoutDeliver: '/v1/superwoman/paypal-payouts/deliver',
   authLogin: '/v1/superwoman/auth/login',
   authLogout: '/v1/superwoman/auth/logout',
   authSession: '/v1/superwoman/auth/session',
@@ -45,7 +41,7 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   gatewayStatus: '/v1/gmm/gateway/status'
 });
 
-export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, paypalWebhookHandler = null, gmmGateway = null }) {
+export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null }) {
   if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function' || typeof gmm.getTransfer !== 'function') {
     throw new Error('GMM_ROUTE_FACADE_REQUIRED');
   }
@@ -106,26 +102,17 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
       }
     }
 
-    if (route === SUPERWOMAN_ROUTE_PATHS.paypalWebhook && verb === 'POST') {
-      if (typeof paypalWebhookHandler !== 'function') return response(503, { error:'PAYPAL_WEBHOOK_NOT_CONFIGURED' });
-      try {
-        const accepted = await paypalWebhookHandler({ headers, event:body, rawBody });
-        return response(accepted.duplicate ? 200 : 202, { accepted:true, duplicate:accepted.duplicate === true });
-      } catch (error) {
-        const code = String(error?.message ?? 'PAYPAL_WEBHOOK_REJECTED');
-        const status = code.includes('SIGNATURE') || code.includes('HEADERS') ? 401
-          : code.includes('NOT_FOUND') || code.includes('REFERENCE_MISSING') ? 503 : 400;
-        return response(status, { error:code });
-      }
-    }
-
     if (route === SUPERWOMAN_ROUTE_PATHS.readiness && verb === 'GET') {
       if (typeof getReadiness !== 'function') return response(503, { api_reachable: true, banking_rail_authorized: false, settlement_feed_available: false, detail: 'Readiness provider is not configured.' });
       const readiness = await getReadiness();
       return response(readiness?.ready ? 200 : 503, {
         api_reachable: true,
         banking_rail_authorized: readiness?.bankingRailAuthorized === true,
+        banking_rail_gate: readiness?.bankingRailGate ?? null,
         settlement_feed_available: readiness?.settlementFeedAvailable === true,
+        settlement_feed: readiness?.settlementFeed ?? null,
+        cards_google_pay_gate: readiness?.cardsGooglePayGate ?? null,
+        outside_door_registry: readiness?.outsideDoorRegistry ?? null,
         settlement_account_configured: readiness?.settlementAccountConfigured === true,
         webhook_secret_configured: readiness?.webhookSecretConfigured === true,
         outgoing_mode: 'direct_gmm_straight_shot',
@@ -173,59 +160,6 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         const idempotencyKey=header(headers,'idempotency-key');
         const transfer=await gmm.createInternalTransfer({ownerId:owner.ownerId,sourceAccountId:body.source_account_id,destinationAccountId:body.destination_account_id,amountMinor:body.amount_minor,currency:body.currency??'USD',idempotencyKey});
         return response(200,{transfer_id:transfer.transferId,status:transfer.status,endpoint_status:'direct_gmm_to_gmm_account',outgoing_mode:'direct_gmm_straight_shot',source_account_id:transfer.sourceAccountId,destination_account_id:transfer.destinationAccountId,amount_minor:transfer.amountMinor,currency:transfer.currency,journal_reference:transfer.journalReference});
-      }
-
-      if (route === SUPERWOMAN_ROUTE_PATHS.paypalPayouts && verb === 'POST') {
-        if (typeof gmm.createPayPalPayout !== 'function') return response(503,{error:'PAYPAL_PAYOUTS_NOT_CONFIGURED'});
-        const idempotencyKey=header(headers,'idempotency-key');
-        if (!idempotencyKey || idempotencyKey.length < 16) return response(400,{error:'IDEMPOTENCY_KEY_REQUIRED'});
-        const sourceAccountId=body.source_account_id;
-        const sourceBinding=typeof resolveSourceAccount==='function' ? await resolveSourceAccount({ownerId:owner.ownerId,sourceAccountId,provider:'paypal'}) : null;
-        if (!sourceBinding?.verified || sourceBinding.ownerId!==owner.ownerId || sourceBinding.gmmAccountId!==sourceAccountId) {
-          return response(403,{error:'VERIFIED_GMM_SOURCE_ACCOUNT_REQUIRED'});
-        }
-        const recipientType=String(body.recipient_type ?? '').trim().toUpperCase();
-        const receiver=String(body.receiver ?? '').trim();
-        const purpose=String(body.purpose ?? '').trim().toUpperCase();
-        const recipientConsentReference=String(body.recipient_consent_reference ?? '').trim();
-        const destination={recipientType,receiver,purpose,recipientConsentReference};
-        if (!['EMAIL','PHONE'].includes(recipientType) || !PAYPAL_PAYOUT_PURPOSES.includes(purpose) ||
-            !PayPalPayoutAdapter.recipientVerifier({destinationToken:receiver,destination}).accepted) {
-          return response(400,{error:'PAYPAL_RECIPIENT_PURPOSE_OR_CONSENT_REFERENCE_INVALID'});
-        }
-        const transfer=await gmm.createPayPalPayout({
-          ownerId:owner.ownerId, entityId:sourceBinding.entityId ?? owner.entityId,
-          sponsorId:sourceBinding.sponsorId ?? owner.sponsorId,
-          programId:sourceBinding.programId ?? owner.programId,
-          mandateReference:sourceBinding.mandateReference ?? owner.mandateReference,
-          sourceAccountId, destinationToken:receiver,
-          destination, amountMinor:body.amount_minor,
-          currency:body.currency ?? 'USD', idempotencyKey
-        });
-        return response(202,{payout_id:transfer.id,status:transfer.state,provider:'paypal-payouts',amount_minor:transfer.amountMinor,currency:transfer.currency});
-      }
-      if (route === SUPERWOMAN_ROUTE_PATHS.paypalPayouts && verb === 'GET') {
-        if (!query.transfer_id || typeof gmm.getPayPalPayout!=='function') return response(400,{error:'TRANSFER_ID_REQUIRED'});
-        const transfer=await gmm.getPayPalPayout(query.transfer_id);
-        if (transfer.ownerId!==owner.ownerId) return response(404,{error:'PAYOUT_NOT_FOUND'});
-        return response(200,publicTransfer(transfer));
-      }
-      if (route === SUPERWOMAN_ROUTE_PATHS.paypalPayoutDeliver && verb === 'POST') {
-        if (!body.transfer_id || typeof gmm.getPayPalPayout!=='function' || typeof gmm.executePayPalPayout!=='function') return response(400,{error:'TRANSFER_ID_REQUIRED'});
-        const existing=await gmm.getPayPalPayout(body.transfer_id);
-        if (existing.ownerId!==owner.ownerId) return response(404,{error:'PAYOUT_NOT_FOUND'});
-        let transfer=await gmm.executePayPalPayout(body.transfer_id);
-        if (['submitted','processing','ambiguous'].includes(transfer.state)) {
-          try { transfer=await gmm.reconcilePayPalPayout(body.transfer_id); }
-          catch (error) {
-            if (transfer.state==='ambiguous' && !transfer.providerReference &&
-                /PAYPAL_PAYOUT_OUTCOME_AMBIGUOUS|PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION|PAYPAL_AMBIGUOUS_RECOVERY_WINDOW_EXPIRED/.test(String(error?.message ?? ''))) {
-              return response(202,{payout_id:transfer.id,status:'ambiguous',provider:'paypal-payouts',provider_reference:null});
-            }
-            throw error;
-          }
-        }
-        return response(transfer.state==='settled' ? 200 : 202,{payout_id:transfer.id,status:transfer.state,provider:'paypal-payouts',provider_reference:transfer.providerReference ?? null});
       }
 
       if (route === SUPERWOMAN_ROUTE_PATHS.inboundPayments && verb === 'POST') {

@@ -33,7 +33,7 @@ test('bad assertion rejected before adapter', async () => {
 });
 test('bound adapter evidence delivers; idempotent replay', async () => {
   let calls=0;
-  const gw = createGmmGateway(gwOpts({ venmo:{ submit:async()=>{calls++;return{
+  const gw = createGmmGateway(gwOpts({ venmo:{ recognitionVerified:true, recognitionReference:'rec-venmo-test', submit:async()=>{calls++;return{
     provider_reference:'VENMO-REF-1',transfer_id:'t1',amount_minor:35000,
     currency:'USD',destination_kind:'venmo',recipient_reference:'venmo:••1234',
     status:'SUCCESS',evidence_id:'ev1'};} } }));
@@ -43,7 +43,7 @@ test('bound adapter evidence delivers; idempotent replay', async () => {
   assert.equal(r2.body.provider_reference,'VENMO-REF-1'); assert.equal(calls,1);
 });
 test('unbound adapter evidence ambiguous, never delivered', async () => {
-  const gw=createGmmGateway(gwOpts({venmo:{submit:async()=>({
+  const gw=createGmmGateway(gwOpts({venmo:{recognitionVerified:true,recognitionReference:'rec-venmo-test',submit:async()=>({
     provider_reference:'X',transfer_id:'other',amount_minor:1,currency:'USD',
     destination_kind:'venmo',recipient_reference:'venmo:••1234',status:'SUCCESS'})}}));
   const r=await gw.handleDeliver(payload,a.assertion,a.publicKey);
