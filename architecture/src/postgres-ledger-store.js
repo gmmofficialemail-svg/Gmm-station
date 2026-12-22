@@ -135,10 +135,10 @@ function mapTransfer(x) {
   const ev = x.status_evidence ?? {};
   return { externalReference:x.provider_reference ?? null, externalChannel:ev.channel ?? null,
     externalSubmittedAt:ev.submittedAt ?? null,
-    externalConfirmedAt:ev.source === 'manual_external_submit' && x.state === 'settled' ? ev.observedAt ?? null : null,
+    externalConfirmedAt:x.state === 'settled' ? ev.observedAt ?? null : null,
     destinationKind:x.destination?.kind ?? ev.destinationKind ?? null,
     destinationLast4:x.destination?.card_last4 ?? x.destination?.bank_last4 ?? x.destination?.handle_last4 ?? ev.destinationLast4 ?? null,
-    manualExternalSubmit:['prepared_for_external_submit','submitted_externally'].includes(x.state) || ev.source === 'manual_external_submit',
+    legacyInProgressInGmm:['prepared_for_external_submit','submitted_externally'].includes(x.state),
     id:x.transfer_id, ownerId:x.owner_id, entityId:x.entity_id, sponsorId:x.sponsor_id, programId:x.program_id, mandateReference:x.mandate_reference, sourceAccountId:x.source_account_id, institutionSourceAccountId:x.institution_source_account_id, destinationToken:x.destination_token, destination:x.destination ?? null, amountMinor:Number(x.amount_minor), currency:x.currency, state:x.state, idempotencyHash:x.idempotency_hash, requestFingerprint:x.request_fingerprint, providerName:x.provider_name, providerReference:x.provider_reference, authorizationReference:x.authorization_reference, recipientVerificationReference:x.recipient_verification_reference, providerRecipientReference:x.provider_recipient_reference, lastErrorCode:x.last_error_code, statusEvidence:x.status_evidence, history:x.history ?? [], createdAt:new Date(x.created_at).toISOString() };
 }
 

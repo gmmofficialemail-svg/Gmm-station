@@ -1,4 +1,5 @@
 import { validateInstitutionRailAdapter } from './payment-engine.js';
+import { missingCapability, normalizeDestinationKind, endpointStatus, displayStatus } from './direct-straight-shot.js';
 import { randomUUID, createHash } from 'node:crypto';
 const TRANSITIONS = {
   created: ['authorizing','failed','cancelled'], authorizing: ['verified','failed','cancelled'], verified: ['authorized','failed','cancelled'],
@@ -111,6 +112,13 @@ export class TransferService {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');
         this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = authorization.mandateReference; current.recipientVerificationReference = this.payoutProvider ? verified.consentReference : recipientReference;
       });
+      // Direct GMM straight shot: fail closed BEFORE any debit/reserve
+      // when this destination has no configured delivery door in code.
+      const destKind = normalizeDestinationKind(t.destination?.kind) || null;
+      const doorReady = !this.rail || typeof this.rail.directDeliveryReady !== 'function'
+        ? this.rail?.directDeliveryReady !== false
+        : this.rail.directDeliveryReady(destKind) === true;
+      if (!doorReady) throw new Error(missingCapability(destKind));
       // Reserve funds and advance the transfer in one serializable store
       // transaction. A crash cannot leave a hold without a matching state.
       if (typeof this.ledger.reserveInTransaction !== 'function') throw new Error('ATOMIC_RESERVATION_NOT_CONFIGURED');
@@ -123,18 +131,13 @@ export class TransferService {
       const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, idempotencyKey:t.idempotencyHash, destinationKind:normalizeKind(t.destination?.kind) || null, destinationLast4:destinationLast4(t.destination), destination:t.destination, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
-        if (result?.accepted && result?.state === 'prepared_for_external_submit') {
-          // Manual external submit: GMM authorized and reserved; no money
-          // has left GMM and no provider reference exists yet. Lilith
-          // submits through her outside bank/Venmo and records outside
-          // proof before this can settle.
-          current.manualExternalSubmit = true;
-          current.providerName = 'manual_external_submit';
-          current.providerReference = null;
-          current.providerRecipientReference = recipientReference;
-          current.destinationKind = normalizeKind(result.destinationKind ?? current.destination?.kind) || null;
-          current.destinationLast4 = result.destinationLast4 ?? destinationLast4(current.destination);
-          this.#transition(current,'prepared_for_external_submit');
+        if (result?.state === 'prepared_for_external_submit' || result?.state === 'submitted_externally') {
+          // No manual outside submit exists. A door that cannot dispatch
+          // directly has not sent anything: release the reservation.
+          this.#transition(current,'failed');
+          current.lastErrorCode = missingCapability(current.destination?.kind);
+          current.endpointStatus = endpointStatus({ kind: current.destination?.kind, state: 'failed' });
+          this.ledger.releaseInTransaction(tx, { transferId });
           return;
         }
         if (!result?.accepted || !result?.providerReference) {
@@ -185,8 +188,7 @@ export class TransferService {
       transfer = await this.get(transferId);
       if (transfer.state === 'failed') return transfer;
     }
-    if (transfer.state === 'prepared_for_external_submit') throw new Error('MANUAL_EXTERNAL_SUBMIT_PENDING');
-    if (transfer.state === 'submitted_externally') throw new Error('MANUAL_EXTERNAL_CONFIRMATION_PENDING');
+    if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) throw new Error('IN_PROGRESS_IN_GMM_NOT_DELIVERED');
     if (!transfer.providerReference) throw new Error('PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION');
     if (!['submitted','processing','ambiguous'].includes(transfer.state)) throw new Error('TRANSFER_STATE_NOT_RECONCILABLE');
     if (!transfer.providerRecipientReference) throw new Error('PROVIDER_RECIPIENT_BINDING_MISSING');
@@ -234,92 +236,6 @@ export class TransferService {
     });
   }
 
-  async markExternalSubmitted(transferId, { externalReference, channel, submittedAt } = {}) {
-    const ref = validExternalReference(externalReference);
-    if (!ref) throw new Error('EXTERNAL_REFERENCE_INVALID');
-    if (!['bank','venmo','card'].includes(String(channel ?? '').toLowerCase())) throw new Error('EXTERNAL_CHANNEL_INVALID');
-    const when = submittedAt ? new Date(submittedAt) : new Date();
-    if (!Number.isFinite(when.getTime())) throw new Error('EXTERNAL_SUBMITTED_AT_INVALID');
-    return this.store.transact(async tx => {
-      const current = tx.transfers.get(transferId);
-      if (!current) throw new Error('TRANSFER_NOT_FOUND');
-      if (current.state === 'submitted_externally' && current.providerReference === ref) return structuredClone(current);
-      if (current.state !== 'prepared_for_external_submit') throw new Error('TRANSFER_NOT_PREPARED_FOR_EXTERNAL_SUBMIT');
-      const duplicate = [...tx.transfers.values()].some(t => t.id !== transferId && t.providerReference === ref && ['submitted_externally','settled'].includes(t.state));
-      if (duplicate) throw new Error('EXTERNAL_REFERENCE_ALREADY_USED');
-      current.providerReference = ref;
-      current.externalReference = ref;
-      current.externalChannel = String(channel).toLowerCase();
-      current.externalSubmittedAt = when.toISOString();
-      current.statusEvidence = { source:'manual_external_submit', evidenceId:ref, observedAt:new Date().toISOString(), channel:current.externalChannel, submittedAt:current.externalSubmittedAt };
-      this.#transition(current, 'submitted_externally');
-      return structuredClone(current);
-    });
-  }
-  async confirmExternal(transferId, proof = {}) {
-    const ref = validExternalReference(proof.externalReference ?? proof.providerReference);
-    if (!ref) throw new Error('EXTERNAL_REFERENCE_INVALID');
-    return this.store.transact(async tx => {
-      const current = tx.transfers.get(transferId);
-      if (!current) throw new Error('TRANSFER_NOT_FOUND');
-      if (current.state === 'settled' && current.providerReference === ref) return structuredClone(current);
-      if (current.state !== 'submitted_externally') throw new Error('TRANSFER_NOT_SUBMITTED_EXTERNALLY');
-      if (current.providerReference !== ref) throw new Error('EXTERNAL_REFERENCE_MISMATCH');
-      const expectedKind = normalizeKind(current.destinationKind ?? current.destination?.kind);
-      let gotKind = normalizeKind(proof.destinationKind ?? proof.destination_kind);
-      if (['venmo_card','venmo_debit_card'].includes(gotKind)) gotKind = 'card';
-      const expectedLast4 = current.destinationLast4 ?? destinationLast4(current.destination);
-      const gotLast4 = String(proof.destinationLast4 ?? proof.destination_last4 ?? '').trim();
-      if (proof.amountMinor !== current.amountMinor && proof.amount_minor !== current.amountMinor) throw new Error('EXTERNAL_PROOF_AMOUNT_MISMATCH');
-      if (String(proof.currency ?? '').toUpperCase() !== 'USD' || current.currency !== 'USD') throw new Error('EXTERNAL_PROOF_CURRENCY_MISMATCH');
-      if (!expectedKind || gotKind !== expectedKind) throw new Error('EXTERNAL_PROOF_DESTINATION_KIND_MISMATCH');
-      if (!expectedLast4 || gotLast4 !== expectedLast4) throw new Error('EXTERNAL_PROOF_DESTINATION_LAST4_MISMATCH');
-      const settlementAccountId = this.settlementAccountId && this.settlementAccountId !== current.sourceAccountId
-        ? this.settlementAccountId : null;
-      if (!settlementAccountId) throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
-      this.ledger.settleReservationInTransaction(tx, {
-        transferId, settlementAccountId,
-        journalReference:`manual-external-settlement:${current.id}:${ref}`
-      });
-      current.externalConfirmedAt = new Date().toISOString();
-      current.statusEvidence = { source:'manual_external_submit', evidenceId:ref, observedAt:current.externalConfirmedAt,
-        channel:current.externalChannel ?? null, amountMinor:current.amountMinor, currency:'USD',
-        destinationKind:expectedKind, destinationLast4:expectedLast4 };
-      this.#transition(current, 'settled');
-      return structuredClone(current);
-    });
-  }
-  async failExternal(transferId, { externalReference, status, reason } = {}) {
-    const next = String(status ?? '').toLowerCase();
-    if (!['failed','returned','reversed'].includes(next)) throw new Error('EXTERNAL_FAILURE_STATUS_INVALID');
-    const ref = externalReference ? validExternalReference(externalReference) : null;
-    if (externalReference && !ref) throw new Error('EXTERNAL_REFERENCE_INVALID');
-    return this.store.transact(async tx => {
-      const current = tx.transfers.get(transferId);
-      if (!current) throw new Error('TRANSFER_NOT_FOUND');
-      if (current.state === next && (!ref || current.providerReference === ref)) return structuredClone(current);
-      if (ref && current.providerReference && ref !== current.providerReference) throw new Error('EXTERNAL_REFERENCE_MISMATCH');
-      if (['prepared_for_external_submit','submitted_externally'].includes(current.state)) {
-        if (current.state === 'submitted_externally' && !ref) throw new Error('EXTERNAL_REFERENCE_REQUIRED');
-        this.ledger.releaseInTransaction(tx, { transferId });
-      } else if (current.state === 'settled' && ['returned','reversed'].includes(next)) {
-        if (!ref) throw new Error('EXTERNAL_REFERENCE_REQUIRED');
-        if (typeof this.ledger.reverseSettlementInTransaction !== 'function') throw new Error('SETTLEMENT_REVERSAL_NOT_CONFIGURED');
-        this.ledger.reverseSettlementInTransaction(tx, {
-          transferId, journalReference:`manual-external-reversal:${current.id}:${ref}`
-        });
-      } else {
-        throw new Error('TRANSFER_STATE_NOT_EXTERNAL_FAILABLE');
-      }
-      if (ref) { current.providerReference = ref; current.externalReference = ref; }
-      current.lastErrorCode = String(reason ?? `EXTERNAL_${next.toUpperCase()}`).replace(/[^\w:.-]/g,'_').slice(0,120);
-      current.externalFailedAt = new Date().toISOString();
-      current.statusEvidence = { source:'manual_external_submit', evidenceId:ref ?? current.id,
-        observedAt:current.externalFailedAt, status:next };
-      this.#transition(current, next);
-      return structuredClone(current);
-    });
-  }
   async cancelPrepared(transferId) {
     return this.store.transact(async tx => {
       const current = tx.transfers.get(transferId);

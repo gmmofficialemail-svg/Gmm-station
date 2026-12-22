@@ -84,9 +84,6 @@ export function createPostgresSuperwomanRuntime({
     reconcileTransfer: transferId => transfers.reconcileFromProvider(transferId),
     findTransferByProviderReference: providerReference => store.findTransferByProviderReference(providerReference),
     getTransfer: transferId => transfers.get(transferId),
-    markExternalSubmitted: (transferId, proof) => transfers.markExternalSubmitted(transferId, proof),
-    confirmExternal: (transferId, proof) => transfers.confirmExternal(transferId, proof),
-    failExternal: (transferId, proof) => transfers.failExternal(transferId, proof),
     cancelPreparedTransfer: transferId => transfers.cancelPrepared(transferId),
     applyVerifiedTransferEvidence: (transferId, evidence) => transfers.applyAuthoritativeStatus(transferId, evidence),
     createPayPalPayout: async request => {
@@ -145,14 +142,18 @@ export function createPostgresSuperwomanRuntime({
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
     return {
-      // Manual external submit readiness: DB + sponsorship + settlement
-      // account + webhook secret. No banking rail / settlement feed is
-      // claimed; Lilith submits outside GMM and records outside proof.
-      ready: db.rows?.[0]?.ok === 1 && checks?.manualExternalSubmitReady === true && checks?.sponsorApprovalActive === true && checks?.settlementAccountConfigured === true && checks?.webhookSecretConfigured === true,
-      outgoingMode: 'manual_external_submit',
+      // Direct GMM straight shot readiness. No destination delivery
+      // door is configured in production wiring, so ready stays false
+      // and sends fail closed before debit/reserve.
+      ready: false,
+      outgoingMode: 'direct_gmm_straight_shot',
+      endpointStatus: checks?.endpointStatus ?? 'direct_gmm_straight_shot',
+      directReady: checks?.directReady === true,
+      venmoDirectReady: checks?.venmoDirectReady === true,
+      destinations: checks?.destinations ?? null,
+      directMissing: checks?.directMissing ?? [],
       externalProviderInCode: false,
       architecturesTotal: 31,
-      manualExternalSubmitReady: checks?.manualExternalSubmitReady === true,
       bankingRailAuthorized: false,
       settlementFeedAvailable: false,
       settlementAccountConfigured: checks?.settlementAccountConfigured === true,

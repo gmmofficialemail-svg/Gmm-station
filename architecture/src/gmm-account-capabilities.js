@@ -133,13 +133,13 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
   {
     key: 'send_money_and_payouts',
     name: 'Send money and payouts capability',
-    capability: 'Idempotent payment intents, authorization and reservation before dispatch, GMM-controlled outbound execution, manual external submit with bound outside proof',
+    capability: 'Idempotent payment intents, Superwoman authorization, GMM-controlled direct straight-shot outbound execution to the chosen destination, bound delivery evidence before settlement',
     architecture_ids: ['02', '08', '09', '10', '13', '29'],
     places: ALL_PLACES,
-    code_status: 'configured_in_code_manual_external_submit',
+    code_status: 'modeled_in_code_direct_straight_shot_door_not_configured',
     observed_status: 'send_money_present_payouts_unavailable_pending_approval',
     external_recognition: 'pending_funded_external_door_or_network_access',
-    evidence_required: 'funded external door in GMM name or network access for automatic outside movement; until then outside delivery requires owner manual submit plus bound outside proof, never self-certified settlement',
+    evidence_required: 'configured direct delivery door per destination (per chosen destination kind) plus bound delivery evidence; until then sends fail closed before debit/reserve, never self-certified settlement',
     structure: {
       send_money_entry_point: 'present',
       payouts: {
@@ -147,8 +147,10 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
         status: 'unavailable_pending_approval',
         distinct_from_own_balance_withdrawal: true
       },
-      outgoing_mode: 'manual_external_submit',
-      bound_outside_proof_required: true,
+      outgoing_mode: 'direct_gmm_straight_shot',
+      endpoint_status: 'direct_gmm_straight_shot',
+      direct_ready: false,
+      bound_delivery_evidence_required: true,
       self_certified_settlement: false
     }
   },
@@ -246,7 +248,7 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
     code_status: 'configured_in_code_bound_proof',
     observed_status: 'activity_search_and_statement_shapes_present',
     external_recognition: 'pending_external_statement_feed',
-    evidence_required: 'external statement/settlement feed from a GMM-named account or sponsor bank; manual bound proof is the statement evidence until then',
+    evidence_required: 'external statement/settlement feed from a GMM-named account or sponsor bank; bound delivery evidence is required before settlement until then',
     structure: {
       tools: ['search', 'accounting_sync', 'download', 'filters', 'date_range', 'type_filter'],
       status_tabs: ['in_progress', 'paid', 'unpaid', 'archived'],
@@ -425,8 +427,10 @@ export function gmmAccountCapabilities() {
     architectures_total: ALL_GMM_ARCHITECTURES.length,
     banking_rail_authorized: false,
     external_provider_in_code: false,
-    outgoing_mode: 'manual_external_submit',
-    bound_outside_proof_required: true,
+    outgoing_mode: 'direct_gmm_straight_shot',
+    endpoint_status: 'direct_gmm_straight_shot',
+    direct_ready: false,
+    bound_delivery_evidence_required: true,
     self_certified_settlement: false,
     verification_label_visible: false,
     payouts_enabled: false,

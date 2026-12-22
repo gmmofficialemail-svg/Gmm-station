@@ -28,9 +28,6 @@ export class SuperwomanMasterControl {
   executeTransfer(transferId) { return this.gmm.executeTransfer(transferId); }
   reconcileTransfer(transferId) { return this.gmm.reconcileTransfer(transferId); }
   getTransfer(transferId) { return this.gmm.getTransfer(transferId); }
-  markExternalSubmitted(transferId, proof) { return this.gmm.markExternalSubmitted(transferId, proof); }
-  confirmExternal(transferId, proof) { return this.gmm.confirmExternal(transferId, proof); }
-  failExternal(transferId, proof) { return this.gmm.failExternal(transferId, proof); }
   cancelPreparedTransfer(transferId) { return this.gmm.cancelPreparedTransfer(transferId); }
   getBalance(accountId) { return this.ledger.balance(accountId); }
   listOwnerAccounts(ownerId) { return this.accountInfrastructure.listOwnerAccounts(ownerId); }
@@ -74,11 +71,11 @@ export class SuperwomanMasterControl {
       capabilityArchitecture: this.capabilityArchitecture.inspect(),
       paymentProcessor: 'none_gmm_owned',
       staticKeyPolicy: 'forbidden_workload_identity_required',
-      externalMoneyMovement: readiness.manualExternalSubmitReady ? 'manual_external_submit' : 'blocked',
-      outgoingMode: 'manual_external_submit', externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
+      externalMoneyMovement: readiness.directReady ? 'direct_gmm_straight_shot' : 'blocked_direct_delivery_door_not_configured',
+      outgoingMode: 'direct_gmm_straight_shot', endpointStatus: readiness.endpointStatus ?? 'direct_gmm_straight_shot', directReady: readiness.directReady === true, destinations: readiness.destinations ?? null, directMissing: readiness.directMissing ?? [], externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
       architecturePlacement: architecturePlacement(),
       accountCapabilities: gmmAccountCapabilities(),
-      settlementAndRecovery: 'manual_outside_proof_then_reconcile_receipt_last',
+      settlementAndRecovery: 'direct_delivery_bound_evidence_then_reconcile_receipt_last',
       ready: readiness.ready === true,
       detail: readiness.detail
     });
