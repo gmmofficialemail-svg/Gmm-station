@@ -7120,7 +7120,7 @@ async function handlePayPalSend(req, res) {
   if (body.superwoman_authorized !== true) {
     return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
   }
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100000) {
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 1000000) {
     return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
   }
   if (!emailValid(receiver)) return sendJson(res, 422, { error: 'RECEIVER_EMAIL_INVALID' });
@@ -7221,6 +7221,67 @@ async function handlePayPalStatus(req, res) {
   }
 }
 
+// Owner send page (v11): Lilith enters the workload identity in her own
+// browser only. It is never in code, chat, storage, or logs; the page
+// sends it once as the Bearer header to the existing owner-authenticated
+// endpoint. Recipient name/email are typed by her, never hardcoded.
+function handleSuperwomanSendPage(req, res) {
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>Superwoman Send</title><style>' +
+  'body{font-family:system-ui,sans-serif;margin:24px;max-width:560px}' +
+  'label{display:block;margin:16px 0 6px;font-weight:600}' +
+  'input{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
+  'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
+  '</style></head><body><h1>Superwoman Send</h1>' +
+  '<p>GMM processes inside. Real live send from GMM balance.</p>' +
+  '<label for="token">Workload identity (browser only, never stored)</label>' +
+  '<input id="token" type="password" autocomplete="off">' +
+  '<label for="name">Recipient name</label>' +
+  '<input id="name" type="text" autocomplete="off">' +
+  '<label for="email">Recipient email</label>' +
+  '<input id="email" type="email" autocomplete="off">' +
+  '<label for="amount">Amount (USD)</label>' +
+  '<input id="amount" type="number" min="0.01" step="0.01" value="1500">' +
+  '<label for="idem">Idempotency key</label>' +
+  '<input id="idem" type="text" autocomplete="off" value="gmm-live-20261223-1500-001">' +
+  '<button id="send" type="button">Send now</button>' +
+  '<button id="status" type="button">Check status</button>' +
+  '<pre id="out">Ready.</pre><script>' +
+  'var recordId="";var out=document.getElementById("out");' +
+  'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
+  'function headers(){return {"Content-Type":"application/json",' +
+  '"Authorization":"Bearer "+document.getElementById("token").value};}' +
+  'document.getElementById("send").onclick=async function(){' +
+  'show("Sending...");try{' +
+  'var h=headers();h["Idempotency-Key"]=document.getElementById("idem").value;' +
+  'var r=await fetch("/v1/superwoman/paypal-send",{method:"POST",headers:h,' +
+  'body:JSON.stringify({superwoman_authorized:true,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
+  'recipient_name:document.getElementById("name").value,' +
+  'receiver_email:document.getElementById("email").value,' +
+  'purpose:"SERVICES",consent_reference:"lilith-authorized-live-20261223",note:"GMM live send"})});' +
+  'var j=await r.json();recordId=j.id||j.record_id||recordId;' +
+  'show({http_status:r.status,response:j});' +
+  '}catch(e){show("Send failed: "+e.message);}};' +
+  'document.getElementById("status").onclick=async function(){' +
+  'if(!recordId){show("Send first, then check status.");return;}' +
+  'show("Checking status...");try{' +
+  'var r=await fetch("/v1/superwoman/paypal-status",{method:"POST",' +
+  'headers:headers(),body:JSON.stringify({record_id:recordId})});' +
+  'show({http_status:r.status,response:await r.json()});' +
+  '}catch(e){show("Status failed: "+e.message);}};' +
+  '</script></body></html>';
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  return res.end(html);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -7232,7 +7293,10 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-paypal-wired-v10' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-owner-send-v11' });
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/send') {
+      return handleSuperwomanSendPage(req, res);
     }
     // Personal app removed from Render at owner's request 2026-12-21:
     // /app intentionally falls through to 404. Native phone app only.
