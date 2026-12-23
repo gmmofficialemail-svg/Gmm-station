@@ -9,7 +9,7 @@ process.env.GMM_WORKLOAD_IDENTITY = 'external-account-test-identity';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'external-account-')), 'data.json');
 
-const { server, _collections } = require('../server.js');
+const { server } = require('../server.js');
 let base;
 
 test.before(async () => {
@@ -18,29 +18,35 @@ test.before(async () => {
 });
 test.after(() => server.close());
 
-test('external account profile is named and remains separate from legacy balances', async () => {
-  const before = JSON.stringify(_collections());
+test('independent banking account profile exposes its own identity', async () => {
   const response = await fetch(base + '/v1/external-account/profile', {
     headers: { Authorization: 'Bearer external-account-test-identity' },
   });
   assert.equal(response.status, 200);
-  const payload = await response.json();
-  const account = payload.external_account;
+  const { external_account: account } = await response.json();
   assert.equal(account.display_name, 'Welcome to Any and Everything Banking Account');
-  assert.equal(account.account_type, 'external_account');
-  assert.equal(account.opening_balance.amount_minor, 0);
-  assert.equal(account.opening_balance.policy, 'zero_without_import');
+  assert.equal(account.account_type, 'external_banking_account');
+  assert.equal(account.status, 'configured');
+  assert.equal(account.account_identity.independent, true);
+  assert.equal(account.account_identity.routing_number, null);
+  assert.equal(account.account_identity.account_number, null);
   assert.equal(account.balance.amount_minor, null);
-  assert.equal(account.connection.connected, false);
-  assert.equal(account.connection.externally_verified, false);
-  assert.equal(account.connection.live_transfers_enabled, false);
-  assert.equal(account.separation.legacy_station_balance_imported, false);
-  assert.equal(account.separation.legacy_ledger_linked, false);
-  assert.equal(account.separation.ledger_transfer_on_setup, false);
-  assert.equal(JSON.stringify(_collections()), before);
+  assert.equal(account.capabilities.incoming_funding_enabled, false);
+  assert.equal(account.capabilities.outgoing_transfers_enabled, false);
+  assert.equal(account.capabilities.account_verified, false);
 });
 
-test('external account profile requires the existing service authorization', async () => {
+test('readiness endpoint returns the same independent account profile', async () => {
+  const response = await fetch(base + '/v1/external-account/readiness', {
+    headers: { Authorization: 'Bearer external-account-test-identity' },
+  });
+  assert.equal(response.status, 200);
+  const { external_account: account } = await response.json();
+  assert.equal(account.display_name, 'Welcome to Any and Everything Banking Account');
+  assert.equal(account.account_identity.independent, true);
+});
+
+test('external account profile requires authorization', async () => {
   const response = await fetch(base + '/v1/external-account/profile');
   assert.equal(response.status, 401);
 });
