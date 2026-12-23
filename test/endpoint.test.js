@@ -2534,14 +2534,80 @@ test('owner send page: editable amount default 1500, blank recipient, token neve
   assert.ok(!html.includes('@gmail.com'));
 });
 
+test('v13 balance mapping: seeded null checking maps recorded app-ledger balance once', async () => {
+  const { _collections, seededAccounts } = require('../server.js');
+  const coll = _collections();
+  assert.equal(coll.accounts.some((a) => a.id === 'checking'), false);
+  assert.equal(seededAccounts()[0].balance_minor, null);
+  const res = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v13-seeded-null-1500-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
+      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      route: 'gmm_account' }) });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.internal_settled, true);
+  assert.equal(j.source_balance_after_minor, 672534011 - 150000);
+  assert.equal(j.recipient_balance_after_minor, 150000);
+  const checking = coll.accounts.filter((a) => a.id === 'checking');
+  assert.equal(checking.length, 1);
+  assert.equal(checking[0].balance_minor, 672534011 - 150000);
+  assert.equal(checking[0].balance_mapping.idempotency_key,
+    'balance-map:recorded_app_ledger');
+  assert.equal(checking[0].balance_mapping.amount_minor, 672534011);
+  assert.equal(checking[0].balance_mapping.balanced, true);
+  assert.equal(checking[0].balance_mapping.journal[0].debit_minor, 672534011);
+  assert.equal(checking[0].balance_mapping.journal[1].credit_minor, 672534011);
+  assert.equal(seededAccounts()[0].balance_minor, 672534011 - 150000);
+  // Replay moves nothing and never re-credits the mapped balance.
+  const again = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v13-seeded-null-1500-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
+      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      route: 'gmm_account' }) });
+  assert.equal((await again.json()).source_balance_after_minor, 672534011 - 150000);
+  assert.equal(coll.accounts.filter((a) => a.id === 'checking').length, 1);
+  assert.equal(checking[0].balance_minor, 672534011 - 150000);
+  const ready = await (await fetch(base + '/v1/internal-processor/readiness',
+    { headers: auth })).json();
+  assert.equal(ready.build, 'gmm-internal-processor-v13');
+  assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
+  assert.equal(ready.internal_processor.balance_source, 'funded_checking');
+  assert.equal(ready.internal_processor.balance_mapped, false);
+  // Available deposits/funding are recognized before the recorded balance,
+  // mapped once, and insufficient sends still refuse truthfully.
+  coll.accounts = coll.accounts.filter((a) => a.id !== 'checking');
+  coll.funding.push({ id: 'fund-v13-test', amount_minor: 500000,
+    available: true, currency: 'USD' });
+  const ready2 = await (await fetch(base + '/v1/internal-processor/readiness',
+    { headers: auth })).json();
+  assert.equal(ready2.internal_processor.source_balance_minor, 500000);
+  assert.equal(ready2.internal_processor.balance_source,
+    'available_deposits_funding');
+  assert.equal(ready2.internal_processor.balance_mapped, true);
+  const ready3 = await (await fetch(base + '/v1/internal-processor/readiness',
+    { headers: auth })).json();
+  assert.equal(ready3.internal_processor.source_balance_minor, 500000);
+  assert.equal(ready3.internal_processor.balance_mapped, false);
+  const over = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v13-over-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 999999,
+      receiver_email: 'recipient@example.com', route: 'gmm_account' }) });
+  assert.equal(over.status, 409);
+  assert.equal((await over.json()).error, 'GMM_BALANCE_INSUFFICIENT');
+  coll.funding = coll.funding.filter((f) => f.id !== 'fund-v13-test');
+});
+
 test('v12 internal processor: GMM balance to recipient GMM account, balanced, receipt last', async () => {
   const { _collections } = require('../server.js');
-  _collections().accounts.push({ id: 'checking', type: 'checking',
+  const existing = _collections().accounts.find((a) => a.id === 'checking');
+  if (existing) existing.balance_minor = 200000;
+  else _collections().accounts.push({ id: 'checking', type: 'checking',
     balance_minor: 200000, currency: 'USD' });
   const res = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v12-internal-1500-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
-      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      recipient_name: 'Test Recipient', receiver_email: 'v12-recipient@example.com',
       route: 'gmm_account' }) });
   assert.equal(res.status, 200);
   const j = await res.json();
@@ -2560,7 +2626,7 @@ test('v12 internal processor: GMM balance to recipient GMM account, balanced, re
   const again = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v12-internal-1500-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
-      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      recipient_name: 'Test Recipient', receiver_email: 'v12-recipient@example.com',
       route: 'gmm_account' }) });
   assert.equal((await again.json()).source_balance_after_minor, 50000);
   const st = await fetch(base + '/v1/superwoman/internal-status', { method: 'POST',
@@ -2573,7 +2639,7 @@ test('v12 out door: reserves to clearing, never fake delivered; insufficient ref
   const res = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v12-outdoor-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
-      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      recipient_name: 'Test Recipient', receiver_email: 'v12-recipient@example.com',
       route: 'out_door' }) });
   assert.equal(res.status, 202);
   const j = await res.json();
@@ -2584,12 +2650,12 @@ test('v12 out door: reserves to clearing, never fake delivered; insufficient ref
   const over = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v12-over-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 999999,
-      receiver_email: 'recipient@example.com', route: 'gmm_account' }) });
+      receiver_email: 'v12-recipient@example.com', route: 'gmm_account' }) });
   assert.equal(over.status, 409);
   assert.equal((await over.json()).error, 'GMM_BALANCE_INSUFFICIENT');
   const noauth = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'v12-noauth-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 100,
-      receiver_email: 'recipient@example.com' }) });
+      receiver_email: 'v12-recipient@example.com' }) });
   assert.equal(noauth.status, 401);
 });
