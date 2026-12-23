@@ -7351,7 +7351,7 @@ async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const ensured = ensureGmmCheckingBalance('checking');
   const source = ensured ? ensured.account : null;
-  return sendJson(res, 200, { build: 'gmm-internal-processor-v13',
+  return sendJson(res, 200, { build: 'gmm-external-out-door-v15',
     internal_processor: { implemented: true,
       architecture_02: 'no_payment_processor_capability_inside_gmm',
       architecture_03: 'no_static_keys_dynamic_workload_identity_only',
@@ -7475,6 +7475,585 @@ async function handleInternalStatus(req, res) {
   return sendJson(res, 200, internalProcessorRecord(record));
 }
 
+
+// --- External Out door (v15): GMM -> PayPal email / Venmo handle ---
+// Lilith's Payment Processor + Static Keys architectures PDF, extracted
+// 2026-12-23, applied to the external slots: processor capabilities
+// (initiation, provider routing, authorization, outbound payment,
+// idempotency, lifecycle, webhook/status, settlement, reconciliation,
+// error handling, reporting) are performed INSIDE GMM/Superwoman.
+// Static-keys architecture corrected by architecture 03: no static keys
+// in code/chat/app; provider credentials stay server-side in secret
+// retrieval and are released short-lived only to GMM dynamic workload
+// identity. The PDF's own boundaries are kept truthfully: provider /
+// sponsor adapters are unconfigured until the institution approves them,
+// explicit approval is required per capability, and a payment is settled
+// only after authoritative provider confirmation bound to the intent.
+// PayPal is a destination pathway executing a bound GMM decision and
+// returning evidence; it does not decide, orchestrate, hold balance
+// truth, or settle alone. Venmo has no configured delivery pathway in
+// the extracted code, so a valid Venmo handle is validated and refused
+// with the exact blocker before any reserve -- never fake-delivered.
+const GMM_EXTERNAL_PROCESSOR_CAPABILITIES = Object.freeze([
+  'payment_initiation','provider_routing','authorization','outbound_payment',
+  'idempotency','transaction_lifecycle','webhook_and_status_processing',
+  'settlement_after_dispatch','reconciliation','error_handling','reporting']);
+
+// --- Bank Sponsorship & External Banking Architecture (same PDF) ---
+// Identifier GMM_BANK_SPONSORSHIP_ARCHITECTURE; all 30 components below
+// are one architecture. Capabilities are performed inside GMM as the
+// sponsor-authorization and external-banking routing gate: program
+// lifecycle, requested vs approved vs effective capabilities, agreement
+// and evidence binding, compliance/risk/oversight/reconciliation/audit
+// state, and ACH/wire/clearing route selection. PDF boundaries kept:
+// recording a sponsor decision does not grant bank access; effective
+// capabilities exist only for an ACTIVE program with an executed
+// agreement reference, distinct (non-self) sponsor approver, and bound
+// sponsor evidence reference. GMM/Superwoman can never approve its own
+// sponsorship. Sponsor-bank adapters remain unconfigured until the
+// institution contract/API permission exists; settlement is claimed
+// only on authoritative evidence bound to intent, amount and reference.
+const GMM_BANK_SPONSORSHIP_COMPONENTS = Object.freeze([
+  'bank_sponsorship','bank_onboarding','banking_authorization',
+  'external_bank_connectivity','account_sponsorship','deposit_services',
+  'ach_sponsorship','wire_sponsorship','card_sponsorship','bin_sponsorship',
+  'settlement_sponsorship','liquidity_management','compliance_oversight',
+  'risk_management','transaction_oversight','reconciliation',
+  'dispute_management','regulatory_reporting','audit_management',
+  'program_management','service_monitoring','termination_management',
+  'sponsor_bank_api_connection','external_bank_account_access',
+  'bank_clearing_settlement','banking_network_connectivity',
+  'sponsor_authorization_permission','banking_compliance_oversight',
+  'external_bank_reconciliation','banking_partnership_management']);
+const GMM_SPONSOR_PROGRAM_STATUSES = Object.freeze([
+  'draft','due_diligence','contracted','sandbox','approved_for_launch',
+  'active','suspended','terminating','terminated']);
+const GMM_SPONSOR_SELF_APPROVERS = new Set([
+  'gmm','superwoman','gmm_superwoman','lilith','self','owner',
+  'growth_mastery_minds','gmm_station','internal']);
+function sponsorCapabilityList(value) {
+  return [...new Set(String(value || '').split(',')
+    .map((x) => x.trim().toLowerCase()).filter(Boolean)
+    .filter((x) => GMM_BANK_SPONSORSHIP_COMPONENTS.includes(x)))];
+}
+function sponsorProgramEvaluation(env = process.env) {
+  const names = {
+    status: 'GMM_SPONSOR_PROGRAM_STATUS',
+    agreement: 'GMM_SPONSOR_AGREEMENT_REF',
+    requested: 'GMM_SPONSOR_REQUESTED_CAPABILITIES',
+    approved: 'GMM_SPONSOR_APPROVED_CAPABILITIES',
+    approver: 'GMM_SPONSOR_APPROVER_REF',
+    evidence: 'GMM_SPONSOR_EVIDENCE_REF',
+    sponsor_bank: 'GMM_SPONSOR_BANK_REF',
+    pathway: 'GMM_EXTERNAL_BANK_PATHWAY_REF',
+  };
+  const present = {};
+  for (const [k, name] of Object.entries(names)) {
+    present[k] = typeof env[name] === 'string' && env[name].trim().length > 0;
+  }
+  const statusRaw = String(env[names.status] || '').trim().toLowerCase();
+  const status = GMM_SPONSOR_PROGRAM_STATUSES.includes(statusRaw)
+    ? statusRaw : (present.status ? 'invalid' : 'not_configured');
+  const requested = sponsorCapabilityList(env[names.requested]);
+  const approvedRaw = sponsorCapabilityList(env[names.approved]);
+  const approver = String(env[names.approver] || '').trim().toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const selfApproval = !!approver && GMM_SPONSOR_SELF_APPROVERS.has(approver);
+  const blockers = [];
+  if (!present.sponsor_bank) blockers.push('SPONSOR_BANK_NOT_CONFIGURED');
+  if (!present.agreement) blockers.push('SPONSOR_AGREEMENT_REQUIRED');
+  if (status !== 'active') blockers.push('SPONSOR_PROGRAM_NOT_ACTIVE');
+  if (!requested.length) blockers.push('SPONSOR_CAPABILITIES_NOT_REQUESTED');
+  if (approvedRaw.some((c) => !requested.includes(c))) {
+    blockers.push('SPONSOR_APPROVED_UNREQUESTED_CAPABILITY');
+  }
+  if (!present.approver) blockers.push('SPONSOR_APPROVER_REQUIRED');
+  if (selfApproval) blockers.push('SPONSOR_SELF_APPROVAL_REJECTED');
+  if (!present.evidence) blockers.push('SPONSOR_EVIDENCE_REQUIRED');
+  if (!present.pathway) blockers.push('EXTERNAL_BANK_PATHWAY_NOT_CONFIGURED');
+  const approved = selfApproval ? []
+    : approvedRaw.filter((c) => requested.includes(c));
+  const effective = blockers.length === 0 ? approved : [];
+  return {
+    architecture: 'GMM_BANK_SPONSORSHIP_ARCHITECTURE',
+    components: GMM_BANK_SPONSORSHIP_COMPONENTS,
+    component_count: GMM_BANK_SPONSORSHIP_COMPONENTS.length,
+    program_status: status,
+    requested_capabilities: requested,
+    approved_capabilities: approved,
+    effective_capabilities: effective,
+    sponsor_authorization: effective.length
+      ? 'bound_sponsor_evidence_effective' : 'pending_external_sponsor_approval',
+    no_self_approval: true,
+    self_approval_rejected: selfApproval,
+    agreement_present: present.agreement,
+    sponsor_bank_present: present.sponsor_bank,
+    approver_present: present.approver,
+    evidence_present: present.evidence,
+    pathway_present: present.pathway,
+    config_env_names: Object.values(names),
+    blockers,
+    values_exposed: false,
+    boundary: 'sponsor_decision_records_approval_only_does_not_grant_bank_access_until_active_agreement_evidence_and_pathway',
+  };
+}
+function externalBankingRoute(kind, rail, sponsor) {
+  const bankRail = rail === 'wire' ? 'wire' : 'ach';
+  const required = kind === 'external_bank_account'
+    ? ['banking_authorization','external_bank_connectivity',
+       bankRail + '_sponsorship','settlement_sponsorship',
+       'sponsor_bank_api_connection','external_bank_account_access',
+       'bank_clearing_settlement','banking_network_connectivity',
+       'sponsor_authorization_permission','external_bank_reconciliation']
+    : [];
+  const missing = required.filter(
+    (c) => !sponsor.effective_capabilities.includes(c));
+  return {
+    destination_kind: kind,
+    rail: kind === 'external_bank_account' ? bankRail : kind,
+    routing: 'inside_gmm_external_banking_architecture',
+    required_sponsor_capabilities: required,
+    missing_sponsor_capabilities: missing,
+    sponsor_gate: kind === 'external_bank_account'
+      ? (missing.length ? 'blocked_pending_sponsor_authorization'
+         : 'bound_sponsor_authorization_effective')
+      : 'pathway_approval_separate_sponsorship_does_not_grant_paypal_or_venmo',
+    settlement_rule: 'authoritative_bound_evidence_only_receipt_last',
+  };
+}
+function abaRoutingValid(value) {
+  const d = String(value || '').trim();
+  if (!/^\d{9}$/.test(d)) return false;
+  const n = [...d].map(Number);
+  return (3 * (n[0] + n[3] + n[6]) + 7 * (n[1] + n[4] + n[7]) +
+    (n[2] + n[5] + n[8])) % 10 === 0;
+}
+
+let externalPathwayTestDouble = null; // tests only; never env-controlled
+function _setExternalPathwayForTest(adapter) {
+  externalPathwayTestDouble = adapter || null;
+}
+function validateVenmoHandle(value) {
+  const raw = String(value || '').trim();
+  const handle = raw.startsWith('@') ? raw.slice(1) : raw;
+  const valid = /^[A-Za-z0-9][A-Za-z0-9_-]{4,29}$/.test(handle);
+  return { valid, handle: valid ? '@' + handle : null,
+    masked: valid ? '@' + handle.slice(0, 2) + '***' : null };
+}
+function classifyPayPalDispatchError(e) {
+  const code = String((e && e.message) || 'PAYPAL_SEND_FAILED');
+  const body = (e && e.providerBody) || {};
+  const text = [code, body.name, body.message, body.debug_id,
+    ...(Array.isArray(body.details) ? body.details.map((d) =>
+      [d && d.issue, d && d.description, d && d.field].join(' ')) : [])]
+    .join(' ').toLowerCase();
+  const http = /paypal_http_(\d{3})/.exec(code);
+  const status = http ? Number(http[1]) : null;
+  if (/payouts?.*(not|n't).*(approv|enabl|authoriz)|not.*approv.*payout|authorization_error|not_authorized|permission_denied|insufficient.*permission/.test(text)
+      || status === 401 || status === 403) {
+    return { blocker: 'PAYPAL_PAYOUTS_NOT_APPROVED',
+      state: 'pending_external_approval', definite_non_acceptance: true,
+      message: 'PayPal Payouts is not approved for the Growth Mastery Minds account (PayPal diagnosis 2026-12-23: application not approved). GMM reserved the funds in out-door clearing; nothing was delivered or settled externally.' };
+  }
+  if (status && status >= 400 && status < 500) {
+    return { blocker: code.split(':')[0], state: 'failed',
+      definite_non_acceptance: true,
+      message: 'PayPal pathway definitively did not accept the bound GMM decision; reservation released back to GMM balance.' };
+  }
+  return { blocker: code.split(':')[0], state: 'processing',
+    definite_non_acceptance: false,
+    message: 'Dispatch outcome ambiguous; funds stay reserved in GMM out-door clearing pending bound evidence. Not delivered, not settled.' };
+}
+function externalRecordView(record) {
+  return { ...internalProcessorRecord(record),
+    destination_kind: record.destination && record.destination.kind,
+    external_settled: !!record.external_settled,
+    external_blocker: record.external_blocker || null,
+    reservation_state: record.reservation_state || null,
+    pathway: record.pathway || null,
+    sponsorship: record.sponsorship || null,
+    external_banking_route: record.external_banking_route || null };
+}
+async function externalPayPalAdapter() {
+  if (externalPathwayTestDouble) {
+    return { adapter: externalPathwayTestDouble, test_double: true,
+      config: { configured: true, environment: 'test_double',
+        missing_env_names: [], invalid: [] } };
+  }
+  const mod = await paypalModule();
+  const config = mod.validatePayPalConfig(process.env);
+  return { mod, config, test_double: false,
+    adapter: config.configured
+      ? new mod.PayPalPayoutsAdapter({ env: process.env }) : null };
+}
+async function handleExternalOutDoorReadiness(req, res) {
+  if (!authorize(req, res)) return;
+  const { config, test_double } = await externalPayPalAdapter();
+  const sponsor = sponsorProgramEvaluation();
+  const bankRoute = externalBankingRoute('external_bank_account', 'ach', sponsor);
+  return sendJson(res, 200, { build: 'gmm-external-out-door-v15',
+    external_out_door: {
+      implemented: true, controls: 'superwoman',
+      processor: 'inside_gmm_payment_processor_architecture',
+      processor_capabilities: GMM_EXTERNAL_PROCESSOR_CAPABILITIES,
+      architecture_03: 'no_static_keys_dynamic_workload_identity_short_lived_secret_retrieval',
+      static_keys: false, money_source: 'gmm_balance',
+      sponsorship: sponsor,
+      external_banking: { implemented: true,
+        configured: sponsor.pathway_present,
+        activated: bankRoute.missing_sponsor_capabilities.length === 0,
+        route: bankRoute,
+        blocker: bankRoute.missing_sponsor_capabilities.length
+          ? 'SPONSOR_AUTHORIZATION_REQUIRED' : null }, 
+      send_endpoint: 'POST /v1/superwoman/external-send',
+      status_endpoint: 'POST /v1/superwoman/external-status',
+      destinations: {
+        paypal_email: { implemented: true,
+          configured: !!config.configured, activated: false,
+          environment: config.environment,
+          missing_env_names: config.missing_env_names || [],
+          invalid: config.invalid || [], test_double: !!test_double,
+          known_blocker: 'PAYPAL_PAYOUTS_NOT_APPROVED',
+          known_blocker_detail: 'PayPal Payouts application not approved for Growth Mastery Minds account per 2026-12-23 diagnosis; rechecked by bound dispatch evidence, never assumed delivered.',
+          pathway_role: 'execute_bound_gmm_decision_return_evidence_only' },
+        external_bank_account: { implemented: true, validation: true,
+          configured: sponsor.pathway_present,
+          activated: bankRoute.missing_sponsor_capabilities.length === 0,
+          blocker: bankRoute.missing_sponsor_capabilities.length
+            ? 'SPONSOR_AUTHORIZATION_REQUIRED'
+            : 'EXTERNAL_BANK_PATHWAY_NOT_CONFIGURED',
+          missing_sponsor_capabilities: bankRoute.missing_sponsor_capabilities,
+          raw_account_numbers_accepted: false,
+          pathway_role: 'execute_bound_gmm_decision_return_evidence_only' },
+        venmo_handle: { implemented: true, validation: true,
+          configured: false, activated: false,
+          blocker: 'VENMO_PATHWAY_NOT_CONFIGURED',
+          blocker_detail: 'No Venmo delivery pathway/adapter is configured in the extracted code; handle is validated and refused before reserve. No fake delivery.' },
+      },
+      settlement_rule: 'settled_only_after_authoritative_provider_confirmation_bound_to_intent_amount_and_reference_receipt_last',
+      values_exposed: false } });
+}
+async function handleExternalSend(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  const amountMinor = body.amount_minor;
+  const recipientName = String(body.recipient_name || '').trim().slice(0, 120);
+  const kindRaw = String(body.destination_kind || body.route || '').trim().toLowerCase();
+  const kind = ['paypal_email','paypal','external_paypal'].includes(kindRaw)
+    ? 'paypal_email'
+    : ['venmo_handle','venmo','external_venmo'].includes(kindRaw)
+      ? 'venmo_handle'
+      : ['external_bank_account','external_bank','bank_account','ach','wire']
+          .includes(kindRaw) ? 'external_bank_account' : null;
+  const consentReference = String(body.consent_reference || '').trim();
+  const purpose = String(body.purpose || 'SERVICES').trim().toUpperCase();
+  const idempotencyKey = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  if (!kind) return sendJson(res, 422, { error: 'INVALID_DESTINATION_KIND',
+    allowed: ['paypal_email', 'venmo_handle', 'external_bank_account'] });
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 1000000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  if (!consentReference) {
+    return sendJson(res, 422, { error: 'CONSENT_REFERENCE_REQUIRED' });
+  }
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey)) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  const receiverEmail = String(body.receiver_email || body.receiver || '').trim();
+  const venmo = validateVenmoHandle(body.venmo_handle || body.receiver_handle ||
+    (kind === 'venmo_handle' ? body.receiver : ''));
+  if (kind === 'paypal_email' && !emailValid(receiverEmail)) {
+    return sendJson(res, 422, { error: 'RECEIVER_EMAIL_INVALID' });
+  }
+  if (kind === 'venmo_handle' && !venmo.valid) {
+    return sendJson(res, 422, { error: 'VENMO_HANDLE_INVALID',
+      message: 'Venmo handle must be 5-30 letters, numbers, - or _, optional leading @.' });
+  }
+  const bankRail = String(body.external_bank_rail ||
+    (kindRaw === 'wire' ? 'wire' : 'ach')).trim().toLowerCase();
+  const routingNumber = String(body.routing_number || '').trim();
+  const externalAccountToken = String(body.external_account_token || '').trim();
+  const accountLast4 = String(body.account_last4 || '').trim();
+  if (kind === 'external_bank_account') {
+    if (body.external_account_number || body.account_number) {
+      return sendJson(res, 422, { error: 'RAW_ACCOUNT_NUMBER_NOT_ACCEPTED',
+        message: 'Use an external account token and last4 only; raw account numbers are never accepted or stored.' });
+    }
+    if (!['ach','wire'].includes(bankRail)) {
+      return sendJson(res, 422, { error: 'INVALID_EXTERNAL_BANK_RAIL',
+        allowed: ['ach','wire'] });
+    }
+    if (!abaRoutingValid(routingNumber)) {
+      return sendJson(res, 422, { error: 'ROUTING_NUMBER_INVALID' });
+    }
+    if (!externalAccountToken && !/^\d{4}$/.test(accountLast4)) {
+      return sendJson(res, 422, { error: 'EXTERNAL_ACCOUNT_TOKEN_OR_LAST4_REQUIRED' });
+    }
+  }
+  const sponsor = sponsorProgramEvaluation();
+  const bankingRoute = externalBankingRoute(kind, bankRail, sponsor);
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('external-send:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing) return sendJson(res, 200, externalRecordView(existing));
+  if (kind === 'venmo_handle') {
+    return sendJson(res, 409, { error: 'VENMO_PATHWAY_NOT_CONFIGURED',
+      destination_kind: kind, venmo_handle_masked: venmo.masked,
+      message: 'Venmo handle valid, but no Venmo delivery pathway is configured. Nothing reserved, nothing moved, nothing faked.',
+      sponsorship: sponsor, external_banking_route: bankingRoute,
+      next_action: 'configure_approved_venmo_delivery_pathway_or_use_paypal_email' });
+  }
+  const { adapter, config, test_double } = await externalPayPalAdapter();
+  if (kind === 'external_bank_account' &&
+      bankingRoute.missing_sponsor_capabilities.length) {
+    return sendJson(res, 409, { error: 'SPONSOR_AUTHORIZATION_REQUIRED',
+      destination_kind: kind, sponsorship: sponsor,
+      external_banking_route: bankingRoute,
+      message: 'External banking route is built inside GMM, but sponsor authorization is not effective: active program, executed agreement, distinct sponsor approver, bound evidence, approved capabilities and pathway are required. GMM cannot self-approve. Nothing reserved, nothing moved, nothing faked.' });
+  }
+  if (kind === 'external_bank_account' && !test_double) {
+    return sendJson(res, 409, { error: 'EXTERNAL_BANK_PATHWAY_NOT_CONFIGURED',
+      destination_kind: kind, sponsorship: sponsor,
+      external_banking_route: bankingRoute,
+      message: 'Sponsor authorization effective, but no sponsor-bank adapter/pathway is configured in code. Nothing reserved, nothing moved.' });
+  }
+  if (kind === 'paypal_email' && (!config.configured || !adapter)) {
+    return sendJson(res, 409, { error: 'PAYPAL_NOT_CONFIGURED',
+      missing_env_names: config.missing_env_names || [],
+      invalid: config.invalid || [],
+      message: 'PayPal pathway not configured. Nothing reserved, nothing moved.' });
+  }
+  const ensured = ensureGmmCheckingBalance(
+    String(body.source_account_id || 'checking').trim());
+  const source = ensured ? ensured.account : null;
+  if (!source || !Number.isSafeInteger(source.balance_minor)) {
+    return sendJson(res, 409, { error: 'GMM_BALANCE_NOT_IN_LEDGER',
+      message: 'No funded GMM balance account in the ledger yet. Nothing moved, nothing faked.' });
+  }
+  if (source.balance_minor < amountMinor) {
+    return sendJson(res, 409, { error: 'GMM_BALANCE_INSUFFICIENT',
+      balance_minor: source.balance_minor, amount_minor: amountMinor });
+  }
+  // GMM processor inside: intent -> authorize -> reserve (balanced
+  // journal GMM balance -> out-door clearing) -> orchestrate/route ->
+  // dispatch bound decision -> evidence after dispatch -> reconcile ->
+  // receipt last. Pathway cannot authorize or settle alone.
+  const now = new Date().toISOString();
+  const clearing = gmmClearingAccount();
+  if (!Number.isSafeInteger(clearing.balance_minor)) clearing.balance_minor = 0;
+  source.balance_minor -= amountMinor;
+  clearing.balance_minor += amountMinor;
+  const journal = [
+    { account_id: source.id, debit_minor: amountMinor, credit_minor: 0,
+      leg: 'reserve_from_gmm_balance' },
+    { account_id: clearing.id, debit_minor: 0, credit_minor: amountMinor,
+      leg: 'reserve_to_out_door_clearing' },
+  ];
+  const decision = { decidedBy: 'gmm_superwoman',
+    orchestration: 'inside_gmm', intentId, amountMinor,
+    authorizationState: 'authorized_reserved', money_source: 'gmm_balance',
+    destination_kind: kind, sponsorship: sponsor.sponsor_authorization,
+    external_banking_route: bankingRoute };
+  const record = {
+    id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
+    command_id: 'cmd_' + intentId.slice(4),
+    idempotency_key: idempotencyKey, status: 'processing',
+    amount_minor: amountMinor, currency: 'USD', rail: 'gmm_external_out_door',
+    destination: { kind, name: recipientName || null,
+      email_masked: kind === 'paypal_email'
+        ? receiverEmail.replace(/^(.{2})[^@]*(@.*)$/, '$1***$2') : null,
+      routing_last4: kind === 'external_bank_account'
+        ? routingNumber.slice(-4) : null,
+      account_last4: kind === 'external_bank_account'
+        ? (accountLast4 || null) : null,
+      external_account_token_present: kind === 'external_bank_account'
+        ? !!externalAccountToken : false },
+    sponsorship: sponsor, external_banking_route: bankingRoute,
+    reference: 'GMM-EXT-' + intentId.slice(4, 20).toUpperCase(),
+    provider_reference: null, settled_at: null, internal_settled: false,
+    external_settled: false, external_receipt_verified: false,
+    external_recognition: 'pending_bound_provider_evidence_not_claimed',
+    external_blocker: null, reservation_state: 'reserved_in_out_door_clearing',
+    attempts: 1, fee_minor: 0, provider: kind === 'external_bank_account' ? 'sponsor_bank_pathway' : 'paypal_business_account_pathway',
+    rail_selected: kind === 'external_bank_account' ? 'external_bank_' + bankRail : 'external_paypal_email',
+    pathway: { kind: kind === 'external_bank_account'
+        ? 'sponsor_bank_external_banking' : 'paypal_business_account',
+      role: 'execute_bound_gmm_decision_return_evidence_only',
+      test_double: !!test_double },
+    processor: { architecture: 'payment_processor_capabilities_inside_gmm',
+      architecture_02: 'no_payment_processor_inside_gmm',
+      architecture_03: 'no_static_keys_dynamic_identity',
+      external_processor: null, controls: 'superwoman',
+      money_source: 'gmm_balance', route: 'out_door', destination_kind: kind,
+      capabilities: GMM_EXTERNAL_PROCESSOR_CAPABILITIES,
+      orchestration: 'inside_gmm', balance_truth: 'gmm_ledger',
+      steps: { intent: { at: now, by: 'gmm_inside' },
+        authorize: { at: now, by: 'superwoman' },
+        reserve: { at: now, by: 'gmm_ledger' },
+        orchestrate: { at: now, by: 'gmm_inside' },
+        route: { at: now, by: 'gmm_inside', destination_kind: kind },
+        dispatch: { at: now, by: 'gmm_bound_decision' },
+        evidence: { at: null, by: 'bound_provider_evidence_after_dispatch' },
+        reconcile: { at: null, by: 'gmm_inside_after_evidence' },
+        receipt: { at: null, by: 'gmm_inside_last' } } },
+    gmm_decision: decision, journal, reconciled_at: null, receipt: null,
+    receipt_stamped_at: null, source_balance_after_minor: source.balance_minor,
+    recipient_balance_after_minor: clearing.balance_minor,
+    message: 'GMM authorized and reserved from GMM balance; dispatching bound decision through PayPal pathway. Settlement pending bound evidence.',
+    created_at: now, updated_at: now,
+  };
+  records.push(record); saveRecords();
+  try {
+    const submitted = await adapter.submitPayout({
+      intentId, amountMinor, currency: 'USD',
+      recipientType: kind === 'external_bank_account'
+        ? 'EXTERNAL_BANK_ACCOUNT' : 'EMAIL',
+      receiver: kind === 'external_bank_account'
+        ? externalAccountToken : receiverEmail,
+      routingNumber: kind === 'external_bank_account' ? routingNumber : null,
+      accountLast4: kind === 'external_bank_account' ? accountLast4 : null,
+      externalBankRail: kind === 'external_bank_account' ? bankRail : null,
+      sponsorship: sponsor, externalBankingRoute: bankingRoute,
+      purpose, consentReference,
+      note: String(body.note || 'GMM external send').slice(0, 100), decision });
+    record.provider_reference = submitted.providerReference;
+    record.delivery_status = submitted.batchStatus || 'PENDING';
+    record.stage_rail_submitted = true;
+    record.status = 'processing';
+    record.message = 'Dispatched by GMM through external pathway; external settlement pending bound SUCCESS evidence. Not delivered yet.';
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return sendJson(res, 202, externalRecordView(record));
+  } catch (e) {
+    const classified = classifyPayPalDispatchError(e);
+    record.external_blocker = classified.blocker;
+    record.last_error = redactSensitive(String((e && e.message) || classified.blocker));
+    record.message = classified.message;
+    if (classified.state === 'pending_external_approval') {
+      record.status = 'processing';
+      record.delivery_status = 'pending_external_approval';
+      record.external_recognition = 'pending_external_approval_not_claimed';
+      // Funds stay reserved in clearing: Superwoman can release/retry
+      // after approval; never stamped delivered/settled.
+    } else if (classified.definite_non_acceptance) {
+      clearing.balance_minor -= amountMinor;
+      source.balance_minor += amountMinor;
+      record.journal.push(
+        { account_id: clearing.id, debit_minor: amountMinor, credit_minor: 0,
+          leg: 'release_reservation_definite_non_acceptance' },
+        { account_id: source.id, debit_minor: 0, credit_minor: amountMinor,
+          leg: 'release_reservation_to_gmm_balance' });
+      record.reservation_state = 'released_to_gmm_balance';
+      record.source_balance_after_minor = source.balance_minor;
+      record.recipient_balance_after_minor = clearing.balance_minor;
+      record.status = 'failed'; record.delivery_status = 'failed';
+    } else {
+      record.delivery_status = 'dispatch_outcome_ambiguous_pending_evidence';
+    }
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return sendJson(res, classified.state === 'failed' ? 502 : 202,
+      externalRecordView(record));
+  }
+}
+async function handleExternalStatus(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const record = findRecord(String(body.record_id || body.intent_id || ''));
+  if (!record || !record.processor ||
+      record.rail !== 'gmm_external_out_door') {
+    return sendJson(res, 404, { error: 'EXTERNAL_RECORD_NOT_FOUND' });
+  }
+  if (record.external_settled || record.status === 'failed' ||
+      !record.provider_reference) {
+    return sendJson(res, 200, externalRecordView(record));
+  }
+  const { adapter, mod } = await externalPayPalAdapter();
+  if (!adapter) return sendJson(res, 200, externalRecordView(record));
+  try {
+    const batch = await adapter.getPayoutBatch(record.provider_reference);
+    const item = (batch.items || []).find((i) => i.senderItemId === record.id)
+      || (batch.items || [])[0] || null;
+    const bind = mod && mod.bindPayPalSettlementEvidence
+      ? mod.bindPayPalSettlementEvidence({ intentId: record.id,
+          payoutBatchId: record.provider_reference,
+          amountMinor: record.amount_minor, item })
+      : { verified: !!(item && item.senderItemId === record.id &&
+            item.amountMinor === record.amount_minor &&
+            String(item.transactionStatus).toUpperCase() === 'SUCCESS'),
+          status: item && ['FAILED','BLOCKED','CANCELED','RETURNED','REFUNDED']
+            .includes(String(item.transactionStatus).toUpperCase())
+            ? 'failed' : 'processing' };
+    if (bind.verified) {
+      const clearing = gmmClearingAccount();
+      const source = gmmAccountById('checking') || gmmAccountById('gmm-checking');
+      if (Number.isSafeInteger(clearing.balance_minor) &&
+          clearing.balance_minor >= record.amount_minor &&
+          record.reservation_state === 'reserved_in_out_door_clearing') {
+        clearing.balance_minor -= record.amount_minor;
+        record.journal.push(
+          { account_id: clearing.id, debit_minor: record.amount_minor,
+            credit_minor: 0, leg: 'external_settlement_from_clearing' },
+          { account_id: 'external-' + (record.destination.kind || 'destination') + '-destination',
+            debit_minor: 0, credit_minor: record.amount_minor,
+            leg: 'external_settlement_bound_evidence' });
+        record.reservation_state = 'settled_externally_bound_evidence';
+        record.recipient_balance_after_minor = clearing.balance_minor;
+        if (source) record.source_balance_after_minor = source.balance_minor;
+      }
+      const now = new Date().toISOString();
+      record.status = 'settled'; record.external_settled = true;
+      record.external_receipt_verified = true;
+      record.external_recognition = 'bound_provider_evidence_verified';
+      record.bound_evidence = bind; record.settled_at = now;
+      record.reconciled_at = now;
+      record.processor.steps.evidence.at = now;
+      record.processor.steps.reconcile.at = now;
+      record.receipt = { reference: record.reference,
+        stamped: 'last_after_reconciliation_and_bound_evidence',
+        external: true };
+      record.receipt_stamped_at = now;
+      record.processor.steps.receipt.at = now;
+      record.message = 'External settlement confirmed by bound authoritative SUCCESS evidence, reconciled in GMM ledger, receipt last.';
+    } else if (bind.status === 'failed' &&
+        record.reservation_state === 'reserved_in_out_door_clearing') {
+      const clearing = gmmClearingAccount();
+      const source = gmmAccountById('checking') || gmmAccountById('gmm-checking');
+      if (source && Number.isSafeInteger(clearing.balance_minor) &&
+          clearing.balance_minor >= record.amount_minor) {
+        clearing.balance_minor -= record.amount_minor;
+        source.balance_minor += record.amount_minor;
+        record.journal.push(
+          { account_id: clearing.id, debit_minor: record.amount_minor,
+            credit_minor: 0, leg: 'release_failed_external_item' },
+          { account_id: source.id, debit_minor: 0,
+            credit_minor: record.amount_minor,
+            leg: 'release_failed_external_item_to_gmm_balance' });
+        record.source_balance_after_minor = source.balance_minor;
+        record.recipient_balance_after_minor = clearing.balance_minor;
+      }
+      record.reservation_state = 'released_to_gmm_balance';
+      record.status = 'failed'; record.delivery_status = 'failed';
+      record.message = 'Bound external evidence failed; reservation released back to GMM balance. Nothing delivered.';
+    } else {
+      record.message = 'External settlement still pending bound authoritative SUCCESS evidence. Not delivered, not settled.';
+    }
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return sendJson(res, 200, externalRecordView(record));
+  } catch (e) {
+    record.last_error = redactSensitive(String((e && e.message) || 'PAYPAL_STATUS_FAILED'));
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return sendJson(res, 200, externalRecordView(record));
+  }
+}
+
 // Owner send page (v12, internal processor): Lilith enters the workload identity in her own
 // browser only. It is never in code, chat, storage, or logs; the page
 // sends it once as the Bearer header to the existing owner-authenticated
@@ -7489,17 +8068,24 @@ function handleSuperwomanSendPage(req, res) {
   'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
   'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
   '</style></head><body><h1>Superwoman Send</h1>' +
-  '<p>GMM payment processor inside (02), no static keys (03). Send from GMM balance to recipient GMM account, or reserve to out door.</p>' +
+  '<p>GMM payment processor inside (02), no static keys (03). Send from GMM balance to recipient GMM account, or out the external door to PayPal email / Venmo handle / external bank account (sponsor authorization required).</p>' +
   '<label for="token">Workload identity (browser only, never stored)</label>' +
   '<input id="token" type="password" autocomplete="off">' +
   '<label for="name">Recipient name</label>' +
   '<input id="name" type="text" autocomplete="off">' +
-  '<label for="email">Recipient email</label>' +
+  '<label for="email">Recipient email (PayPal/GMM) or Venmo handle</label>' +
   '<input id="email" type="email" autocomplete="off">' +
   '<label for="route">Route</label>' +
   '<select id="route" style="width:100%;padding:12px;font-size:16px">' +
   '<option value="gmm_account">Recipient GMM account</option>' +
-  '<option value="out_door">Out door (reserve, external recognition separate)</option></select>' +
+  '<option value="paypal_email">Out door: PayPal email</option>' +
+  '<option value="venmo_handle">Out door: Venmo handle</option>' +
+  '<option value="external_bank_account">Out door: External bank account</option>' +
+  '<option value="out_door">Out door reserve only (external recognition separate)</option></select>' +
+  '<label for="routing">Routing number (external bank only)</label>' +
+  '<input id="routing" type="text" inputmode="numeric" autocomplete="off">' +
+  '<label for="acctoken">External account token (never raw account number)</label>' +
+  '<input id="acctoken" type="text" autocomplete="off">' +
   '<label for="amount">Amount (USD)</label>' +
   '<input id="amount" type="number" min="0.01" step="0.01" value="1500">' +
   '<label for="idem">Idempotency key</label>' +
@@ -7514,18 +8100,25 @@ function handleSuperwomanSendPage(req, res) {
   'document.getElementById("send").onclick=async function(){' +
   'show("Sending...");try{' +
   'var h=headers();h["Idempotency-Key"]=document.getElementById("idem").value;' +
-  'var r=await fetch("/v1/superwoman/internal-send",{method:"POST",headers:h,' +
+  'var route=document.getElementById("route").value;' +
+  'var external=(route==="paypal_email"||route==="venmo_handle"||route==="external_bank_account");' +
+  'var r=await fetch(external?"/v1/superwoman/external-send":"/v1/superwoman/internal-send",{method:"POST",headers:h,' +
   'body:JSON.stringify({superwoman_authorized:true,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'recipient_name:document.getElementById("name").value,' +
   'receiver_email:document.getElementById("email").value,' +
-  'route:document.getElementById("route").value,consent_reference:"lilith-authorized-live-20261223",note:"GMM internal send"})});' +
+  'venmo_handle:document.getElementById("email").value,' +
+  'routing_number:document.getElementById("routing").value,' +
+  'external_account_token:document.getElementById("acctoken").value,' +
+  'destination_kind:route,route:route,consent_reference:"lilith-authorized-live-20261223",note:"GMM send"})});' +
   'var j=await r.json();recordId=j.id||j.record_id||recordId;' +
   'show({http_status:r.status,response:j});' +
   '}catch(e){show("Send failed: "+e.message);}};' +
   'document.getElementById("status").onclick=async function(){' +
   'if(!recordId){show("Send first, then check status.");return;}' +
   'show("Checking status...");try{' +
-  'var r=await fetch("/v1/superwoman/internal-status",{method:"POST",' +
+  'var route=document.getElementById("route").value;' +
+  'var external=(route==="paypal_email"||route==="venmo_handle"||route==="external_bank_account");' +
+  'var r=await fetch(external?"/v1/superwoman/external-status":"/v1/superwoman/internal-status",{method:"POST",' +
   'headers:headers(),body:JSON.stringify({record_id:recordId})});' +
   'show({http_status:r.status,response:await r.json()});' +
   '}catch(e){show("Status failed: "+e.message);}};' +
@@ -7551,7 +8144,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-internal-processor-v13' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-external-out-door-v15' });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -7592,6 +8185,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/v1/paypal/readiness') {
       return await handlePayPalReadiness(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/v1/external-out-door/readiness') {
+      return await handleExternalOutDoorReadiness(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/external-send') {
+      return await handleExternalSend(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/external-status') {
+      return await handleExternalStatus(req, res);
     }
     if (req.method === 'POST' && pathname === '/v1/superwoman/paypal-send') {
       return await handlePayPalSend(req, res);
@@ -7960,6 +8562,7 @@ if (require.main === module) {
   });
 }
 module.exports = { server, _records: () => records, _collections: () => collections,
+  _setExternalPathwayForTest, validateVenmoHandle, classifyPayPalDispatchError,
   creditCardReadiness, walletReadiness, realCardIssuanceConfig,
   realCardIssuanceBlocker, realCardIssuanceReadiness, createRealCardIssuer,
   SuperwomanCardIssuance, sanitizeIssuedCard, sanitizeSecureCredentialSession,
