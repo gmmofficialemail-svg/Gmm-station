@@ -80,23 +80,24 @@ test('cards/Google Pay gates: issuance, tokenization, tap-to-pay separately evid
   assert.equal(certified.tapToPayEnabled, true);
 });
 
-test('outside door registry: configured adapter activates, recognition after activation', () => {
+test('outside door registry: configured adapter registers; activation needs recognition', () => {
   const kinds = ['venmo', 'bank', 'card', 'western_union', 'moneygram', 'cash_app', 'onepay'];
   const empty = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted });
   for (const kind of kinds) {
     assert.equal(empty.doorReport()[kind].activated, false);
     assert.ok(empty.doorReport()[kind].missing.includes(`${kind}_adapter_code_missing`));
-    assert.equal(empty.doorReport()[kind].recognition_status, 'not_activated');
+    assert.equal(empty.doorReport()[kind].recognition_status, 'not_registered');
   }
-  // Configured adapter code activates first; recognition is pending
-  // post-activation evidence, not a precondition.
+  // Configured adapter code registers for dispatch; activation waits
+  // for recognition evidence.
   const bare = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', submit: async () => ({}) } } });
   assert.deepEqual(bare.registeredKinds, ['venmo']);
-  assert.equal(bare.doorReport().venmo.activated, true);
+  assert.equal(bare.doorReport().venmo.activated, false);
+  assert.equal(bare.doorReport().venmo.adapter_registered, true);
   assert.equal(bare.doorReport().venmo.recognition_verified, false);
-  assert.equal(bare.doorReport().venmo.recognition_status, 'pending_after_activation');
-  assert.deepEqual(bare.doorReport().venmo.missing, []);
+  assert.equal(bare.doorReport().venmo.recognition_status, 'pending_recognition_evidence');
+  assert.deepEqual(bare.doorReport().venmo.missing, ['venmo_outside_recognition_evidence_missing']);
   // Unconfigured adapter never activates.
   const unconfigured = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', configured: false,

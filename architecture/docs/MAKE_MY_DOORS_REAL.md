@@ -16,9 +16,10 @@ same idempotency key, never a duplicate.
   gmm-gateway.js (GMM-controlled gateway server: dynamic assertion auth,
   idempotency, adapter registry, bound-evidence check, fail-closed),
   direct-straight-shot.js endpoint status GMM -> chosen destination.
-- Live backend direct_gmm_straight_shot, architectures_total 31,
-  supported destinations configured on both Render services.
-- Tests: architecture 182/182, root 78/78 (this workspace run).
+- Backend code direct_gmm_straight_shot, architectures_total 31.
+  Live Render configuration is not proven by this document.
+- Test counts belong in the dated proof pack for the exact commit;
+  stale counts are not carried here as current proof.
 - GMM-to-GMM door: ACTIVATED (journal-posted inside GMM).
 - Every outside door: coded, NOT activated. Activation = real
   outside recognition below + bound evidence + a small test
@@ -93,9 +94,9 @@ coded-not-activated. Do not fake it.
 ## GMM account
 Activated now. Proof: journal-posted internal transfer receipt.
 
-## What Muse does next, on her word
-Wire the first recognized adapter (Venmo) into gmm-gateway.js, sandbox
-test, PR/merge/deploy, verify readiness flips venmo direct_ready
-only with outside recognition + bound evidence, resume $350 same idempotency,
-report bound evidence or exact failure. No door is called made or
-activated without that evidence.
+## Stop point
+No builder merges, deploys, or sends money on this document's say-so.
+Work stops at a draft PR with before/after proof; Lilith decides.
+Readiness flips venmo direct_ready only with outside recognition +
+bound evidence. No door is called made or activated without that
+evidence, and no held amount resumes without her explicit go.

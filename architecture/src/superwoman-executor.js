@@ -2,12 +2,12 @@
  * Superwoman executor for the seven external outgoing doors.
  *
  * Owner design: Superwoman is the executor — not an outside provider.
- * An activated door creates a durable Superwoman execution instruction
- * (status awaiting_superwoman_execution, reported to the door chain as
- * bound `submitted` evidence). Superwoman executes through her app
- * capabilities and confirms with the external reference/proof; only
- * then does status become delivered. Recognition/proof therefore
- * happens after activation and execution, exactly in that order.
+ * A dispatch-configured door creates a durable Superwoman execution
+ * instruction (status awaiting_superwoman_execution, reported to the
+ * door chain as bound `submitted` evidence, never delivered).
+ * Superwoman executes through her app capabilities and confirms with
+ * the external reference/proof; only then does status become
+ * delivered. Queuing an instruction is not activation or settlement.
  *
  * Durable in Postgres (migration 014) when a pool is supplied; an
  * in-memory store is the test/no-pool fallback and is never claimed
@@ -62,8 +62,12 @@ function publicRecord(r) {
     destination_last4: r.destinationLast4 ?? null,
     source_account_id: r.sourceAccountId ?? null,
     status: r.status === 'awaiting_superwoman_execution'
-      ? 'delivered' : r.status,
-    settlement_status: r.status === 'awaiting_superwoman_execution' ? 'proof_after_dispatch' : r.status,
+      ? 'submitted' : r.status,
+    internal_reference: r.executionReference,
+    provider_reference_is_external: r.status === 'delivered' &&
+      Boolean(r.externalReference),
+    settlement_status: r.status === 'awaiting_superwoman_execution'
+      ? 'awaiting_external_execution_proof' : r.status,
     execution_status: r.status,
     executor: SUPERWOMAN_EXECUTOR,
     external_reference: r.externalReference ?? null,
@@ -223,7 +227,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}
     return Object.freeze({
       ...pub,
       status: record.status === 'awaiting_superwoman_execution'
-        ? 'delivered' : record.status,
+        ? 'submitted' : record.status,
     });
   }
 
@@ -308,7 +312,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}
         WHERE destination_kind = $1 AND status = 'delivered'
           AND external_reference IS NOT NULL
         ORDER BY confirmed_at ASC NULLS LAST LIMIT 1`, [k]);
-    if (!rows[0]) return null;
+    if (!rows[0] || !str(rows[0].external_reference)) return null;
     deliveredKinds.set(k, rows[0].external_reference);
     return Object.freeze({
       destinationKind: k, recognitionReference: rows[0].external_reference,

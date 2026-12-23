@@ -1,6 +1,7 @@
 import { listGmmStations } from './station-imports.js';
 import { ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
+import { architectureSlotReport } from './architecture-slots.js';
 /**
  * Superwoman master-control boundary. It is the single application-facing
  * orchestrator for the five GMM systems: control, authorization, ledger,
@@ -70,6 +71,7 @@ export class SuperwomanMasterControl {
       externalMoneyMovement: readiness.directReady ? 'direct_gmm_straight_shot' : 'blocked_direct_delivery_door_not_configured',
       outgoingMode: 'direct_gmm_straight_shot', endpointStatus: readiness.endpointStatus ?? 'direct_gmm_straight_shot', directReady: readiness.directReady === true, destinations: readiness.destinations ?? null, directMissing: readiness.directMissing ?? [], externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
       architecturePlacement: architecturePlacement(),
+      architectureSlots: architectureSlotReport(),
       accountCapabilities: gmmAccountCapabilities(),
       settlementAndRecovery: 'direct_delivery_bound_evidence_then_reconcile_receipt_last',
       ready: readiness.ready === true,

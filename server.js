@@ -115,14 +115,22 @@ function missingCapabilityFor(kind) {
   const k = normalizeKind(kind) || 'destination';
   return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
 }
-function directDoorReady(env = process.env) {
+function directDoorConfigured(env = process.env) {
   // Architecture 03 No Static Keys: dynamic workload identity,
   // no static credentials. Non-secret gateway/destination config only.
+  // Configuration alone is not readiness or activation.
   return !!(env.GMM_RAIL_WEBHOOK_URL &&
     String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '').trim());
 }
+function directDoorReady(env = process.env) {
+  // Ready requires outside recognition evidence in addition to
+  // configuration. Settlement evidence is post-dispatch and is never
+  // required here.
+  return directDoorConfigured(env) &&
+    validEvidenceRef(envText(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_REF'));
+}
 function directDestinations(env = process.env) {
-  const gatewayReady = directDoorReady(env);
+  const gatewayReady = directDoorConfigured(env);
   const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '')
     .split(',').map((x) => normalizeKind(x.trim())).filter(Boolean));
   const missingEnv = [
@@ -2310,10 +2318,9 @@ function fundingRailVerification(env = process.env) {
   // owner credentials, API base, source account/routing code, and workload
   // identity already configured on the station (or a funded rail webhook).
   // Provider confirmation is obtained from the API/rail response at
-  // execution time; operator-typed evidence-ref env flags are NOT a
-  // requirement in her architectures and must never block her own source.
-  // Optional evidence refs, if ever configured, are recognized as extra
-  // evidence only. Delivered requires bound provider settlement + ledger
+  // execution time; configuration presence is reported as configured, never as
+  // funding verification; a funding evidence reference is required
+  // before funding_verified can read true. Delivered requires bound provider settlement + ledger
   // reconciliation; the receipt is then stamped last, never awaited.
   const apiConnected = !!(env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD);
   const sourceConfigured = !!(envText(env, 'GMM_ACCOUNT_ID') ||
@@ -2351,7 +2358,14 @@ function fundingRailVerification(env = process.env) {
   }
   const gateList = gates.map(([id, met]) => ({ id, met: !!met }));
   const unmet = gateList.filter((g) => !g.met).map((g) => g.id);
-  const verified = mode !== 'none' && unmet.length === 0;
+  // Presence of owner/rail configuration is configuration, not funding
+  // verification. Verified additionally requires a funding evidence
+  // reference; externally_verified stays false until bound provider
+  // evidence exists. This is a pre-dispatch funding gate only —
+  // settlement evidence remains post-dispatch.
+  const configured = mode !== 'none' && unmet.length === 0;
+  const verified = configured && optionalEvidenceRefs.length > 0;
+  if (configured && !verified) unmet.push('funding_evidence_ref');
   return {
     architecture: 'Sponsorship Integration',
     architectures: ['SPONSORSHIP_INTEGRATION',
@@ -2364,7 +2378,7 @@ function fundingRailVerification(env = process.env) {
     direct_ready: directDoorReady(env),
     destinations: directDestinations(env),
     external_provider_in_code: false, architectures_total: 31,
-    configured: mode !== 'none', verified,
+    configured, verified,
     connected: verified,
     funding_verified: verified,
     source: mode === 'superwoman_api'
@@ -2373,18 +2387,20 @@ function fundingRailVerification(env = process.env) {
     provider_confirmation: 'obtained_from_api_or_rail_response_at_execution',
     optional_evidence_refs_configured: optionalEvidenceRefs.length,
     status: verified
-      ? 'source_connected_sponsorship_wired_provider_confirmation_at_execution'
+      ? 'source_configured_with_funding_evidence_ref_provider_confirmation_at_execution'
+      : configured ? 'source_configured_funding_evidence_missing'
       : mode === 'none' ? 'not_configured'
       : 'configured_source_incomplete',
     gates: gateList, unmet_requirements: unmet,
     ...evidenceBasis(verified),
     note: verified
-      ? 'Her own source is connected and Sponsorship Integration is wired; provider confirmation comes from the API/rail response at execution, and delivery is proven by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
-      : 'Her source connection is incomplete; the unmet gates name exactly which of her own connections is absent. Nothing settles in-ledger.',
+      ? 'Source is configured with a funding evidence reference; provider confirmation still comes from the API/rail response at execution, and delivery is proven only by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
+      : 'Source configuration or funding evidence is incomplete; unmet_requirements names exactly what is absent. Configuration alone is not funding verification, and nothing settles in-ledger.',
   };
 }
 function outgoingConfigured(env = process.env) {
-  return fundingRailVerification(env).verified;
+  // Configured is not verified: see fundingRailVerification.
+  return fundingRailVerification(env).configured;
 }
 function architectureRegistry(env = process.env) {
   const outgoing = outgoingConfigured(env);
@@ -3308,9 +3324,9 @@ function exerciseFeedbackLoops(env = process.env) {
 
 // ---------- whole-machine architecture activation sweep ----------
 // Every counted architecture (31) and every layer component under Growth
-// Mastery Minds is implemented, configured from her own connections,
-// connected/wired into a real path, activated where internal, and exercised
-// here. Architectures are multiplied where a piece is missing (credit,
+// Mastery Minds is represented in code and mapped to paths here.
+// Representation/mapping is not configuration, wiring, activation, or
+// exercise proof; those read false without runtime evidence. Architectures are multiplied where a piece is missing (credit,
 // wallet, outgoing, ledger, stations, recovery all name their pieces).
 // Blockers are only genuine external evidence; no invented gates.
 const ARCHITECTURE_PATH_USAGE = {
@@ -3343,16 +3359,17 @@ function architectureActivationReport(env = process.env) {
   const execution = executionCommandReport(env);
   const functionOperation = functionOperationReport(env);
   const transparency = builderTransparencyReport(env);
-  const configured = funding.verified;
+  const configured = funding.configured;
   const architectures = architectureRegistry(env).map((a) => {
     const steel = a.group !== 'existing_17';
     const blockers = [...(a.blockers || []), ...(a.external_dependencies || [])];
     return { id: a.id, name: a.name, number: a.number, group: a.group,
       implemented: true,
-      configured_from_her_connections: configured || steel,
-      connected_wired: true,
-      activated_internal: true,
-      exercised: true,
+      configured_from_her_connections: configured,
+      // Mapped to paths in code is not runtime wiring/activation proof.
+      connected_wired: false,
+      activated_internal: false,
+      exercised: false,
       used_in_paths: ARCHITECTURE_PATH_USAGE[a.id] || a.components || a.interfaces || [],
       status: blockers.length
         ? 'internal_active_external_evidence_pending'
@@ -3381,7 +3398,7 @@ function architectureActivationReport(env = process.env) {
     id: d.id, name: d.name || d.id, layer: d.layer,
     counted_as_architecture: false,
     implemented: true, configured_from_her_connections: configured,
-    connected_wired: true, activated_internal: true, exercised: true,
+    connected_wired: false, activated_internal: false, exercised: false,
     used_in_paths: d.mapped_existing_machinery || [d.layer],
     exact_blockers: (d.report && (d.report.exact_blockers || d.report.blockers)) || [],
     externally_verified: false }));
@@ -3400,6 +3417,8 @@ function architectureActivationReport(env = process.env) {
     credit_next_required_gate: credit.next_required_gate,
     credit_sponsor_gates_met: credit.sponsor_gates_met,
     wallet_everything_active: wallet.everything_active,
+    // Internal feedback loops are actually run above with separated
+    // test data; this claims no external exercise.
     feedback_loops_exercised: true,
     feedback_loops_total_duration_ms: feedback.total_duration_ms,
     architectures, layers,
@@ -4308,11 +4327,12 @@ const BLOCKER_SCAN_ARCHITECTURES = [
   'SUPERWOMAN_IMMUNITY_AND_INTEGRITY_ENFORCER',
   'GMM_EXACT_BLOCKER_IDENTIFICATION',
   'GMM_FUNCTION_OPERATION_MAPPING'];
+// Only placeholder/mock labels and unmapped-mapping labels are
+// invented-blocker candidates. Evidence, funding, sponsor, rail, and
+// recipient-receipt blockers are genuine missing dependencies and are
+// never scanned away.
 const INVENTED_BLOCKER_PATTERNS = [
-  /evidence_ref/i, /funding_verified_flag/i, /sponsor_facility_ref/i,
-  /distinct_evidence_secret/i, /rail_provider_ref/i,
-  /registry_completion/i, /placeholder/i, /mock/i,
-  /recipient_receipt/i, /receipt_(not_confirmed|evidence|per_send)/i,
+  /placeholder/i, /mock/i,
   /^SOURCE_NOT_CONNECTED$/, /^unmapped_(function|operation)/i];
 const GENUINE_MISSING_DEPENDENCIES = [
   'owner_credentials', 'public_https_api_base', 'source_account_routing',
@@ -4433,7 +4453,7 @@ function blockerRemovalScan(env = process.env, candidateBlockers = null) {
     counted_as_architecture: false,
     blocker_sources_scanned: candidateBlockers ? ['caller'] :
       sourceReports.map(([source]) => source),
-    her_connections_present: funding.verified,
+    her_connections_present: funding.configured,
     invented_blockers_found: invented,
     removed_or_flagged_for_removal: invented,
     genuine_missing_dependencies: genuine,
@@ -4593,9 +4613,9 @@ function builderTransparencyRequirements() {
       ['station tests', 'app transparency tests in package']),
     builderRequirement('outgoing_no_invented_blockers',
       'No invented blockers preventing outgoing money', 'TESTED',
-      'Funding gates are her own connections; evidence-ref flags ' +
-        'optional; blocker-removal scan; money blockers empty with ' +
-        'her connections.',
+      'Funding configuration and funding verification are reported ' +
+        'separately; evidence blockers are genuine and are never ' +
+        'scanned away; money blockers name what is missing.',
       'Live send proof.',
       'Provider response and bound settlement evidence per send; receipt stamped last, never awaited.',
       'Those are per-send proof steps that have not occurred yet.',
@@ -4675,8 +4695,7 @@ function builderChangeManifest() {
       'app docs: BUILD_1040.md, CERTIFICATION_EVIDENCE.md, ' +
         'EVIDENCE_MAP.md, VERIFICATION_REGISTRY.md',
       'station: server.js (builder transparency machinery, endpoint, ' +
-        'readiness/verification inclusion; stale funding-gate comment ' +
-        'corrected to her own connections)',
+        'readiness/verification inclusion)',
       'station: test/endpoint.test.js (transparency tests)',
       'station docs: README.md, DEPLOY.md, VERIFICATION_REGISTRY.md'],
     added_files: [
@@ -5250,8 +5269,10 @@ function verificationRegistry(env = process.env) {
     id, area, architecture: packParents[architecture] || architecture,
     ...(packParents[architecture] ? { upgrade_component: architecture } : {}),
     status,
-    verified: status === 'verified_internal' ||
-      status === 'configured_self_attested_pending_external_verification',
+    // Self-attested configuration is not verification.
+    verified: status === 'verified_internal',
+    self_attested: status ===
+      'configured_self_attested_pending_external_verification',
     prevents, unmet_requirements: unmet,
     external_evidence_needed: needed,
     evidence_basis: status === 'verified_internal' ? 'internal_machinery'
@@ -6645,7 +6666,7 @@ function outgoingPreflight(body, preset = {}) {
     blockers.push('funding_rail_unverified:' + gate);
   }
   const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
-  if (!directDoorReady() && RECIPIENT_KINDS.includes(destKind)) {
+  if (!directDoorConfigured() && RECIPIENT_KINDS.includes(destKind)) {
     blockers.push(missingCapabilityFor(destKind));
   }
   const facilityLimit = envMinor(process.env, 'GMM_SPONSOR_FUNDING_LIMIT_MINOR');
@@ -7474,7 +7495,7 @@ module.exports = { server, _records: () => records, _collections: () => collecti
   builderChangeManifest, builderCompletion, builderTransparencyReport,
   requestCompensation, ensureExecutionCommandId, validExecutionCommandId,
   captureBoundSettlement, stampDelivered, publicRecord, outgoingMode,
-  directDestinations, directDoorReady, endpointStatusFor, displayStatusFor,
+  directDestinations, directDoorReady, directDoorConfigured, endpointStatusFor, displayStatusFor,
   missingCapabilityFor, directPayoutInfo, wakeSuperwomanApi,
   _verifyAfterDelivery: verifyAfterDelivery,
   _accountIdentity: () => accountIdentityRegistry };

@@ -72,3 +72,10 @@ export { GmmLockboxService } from './lockboxes.js';
 export { GmmEntityOnboardingService } from './entities.js';
 export { PostgresCapabilityRecordStore, CAPABILITY_TABLES, isDurableCapabilityStore } from './postgres-capability-record-store.js';
 export { buildIncreaseCapabilityModules } from './production-factory.js';
+export { BUILDER_TRANSPARENCY_LAYER, ARCHITECTURE_SLOT_MAP,
+  assertAllArchitecturesPlaced, isBoundVerifiedEvidence,
+  evaluateFundingSource, separateBalances, evaluateSponsorAuthorization,
+  RecipientEnrollment, DestinationAdapterRegistry, dispatchThroughHostAdapter,
+  ingestSettlementEvidence, evaluateCardIssuerSlot,
+  fifteenStationConnectionState, RENDER_ENV_NAMES, renderEnvPresence,
+  architectureSlotReport } from './architecture-slots.js';

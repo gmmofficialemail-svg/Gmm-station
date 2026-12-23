@@ -55,7 +55,14 @@ const header = (headers, name) => {
 function boundBody(record, status) {
   return {
     accepted: status === 'delivered' || status === 'submitted',
+    // Binding reference for this record. When no outside executor has
+    // confirmed delivery it is an internal GMM reference, never
+    // presented as an outside provider/settlement reference.
     provider_reference: record.providerReference,
+    internal_reference: record.providerReference,
+    provider_reference_is_external: status === 'delivered' &&
+      !String(record.providerReference).startsWith('GMM-DOOR-') &&
+      !String(record.providerReference).startsWith('GMM-EXEC-'),
     transfer_id: record.transferId,
     amount_minor: record.amountMinor,
     currency: 'USD',
@@ -100,15 +107,17 @@ export function createDestinationEndpoints({
         executor: executorFor(kind)
           ? (executor?.executor ?? 'configured_executor') : null,
         recognition_provider_present: typeof recognitionProvider === 'function',
-        recognition_status: !configured ? 'not_activated'
-          : (proofKinds().has(kind) ? 'verified'
-              : 'pending_after_activation'),
-        activated: configured,
+        recognition_status: proofKinds().has(kind) ? 'verified'
+          : (configured ? 'pending_recognition_evidence' : 'not_configured'),
+        recognition_verified: proofKinds().has(kind),
+        dispatch_configured: configured,
+        activated: configured && proofKinds().has(kind),
+        direct_ready: configured && proofKinds().has(kind),
         authentication: 'dynamic_workload_identity_no_static_keys',
         static_credentials_required: false,
-        missing: configured ? [] : [
-          `${kind}_destination_endpoint_not_configured`,
-        ],
+        missing: configured && proofKinds().has(kind) ? []
+          : configured ? [`${kind}_outside_recognition_evidence_missing`]
+          : [`${kind}_destination_endpoint_not_configured`],
       })];
     })));
 
@@ -263,16 +272,17 @@ export function createDestinationEndpoints({
       const evidence = await recognitionProvider(kind, Object.freeze({ ...body }));
       if (evidence) return response(200, evidence);
     }
-    // Recognition/proof follows activation: pending is a status,
-    // not a blocker. No self-certification is issued here.
+    // No self-certification is issued here: without an outside
+    // recognition provider this door is not recognized or activated.
     return response(202, {
       recognized: false,
-      recognition_status: 'pending_after_activation',
-      activated: true,
+      recognition_status: 'pending_recognition_evidence',
+      activated: false,
+      direct_ready: false,
       destination_kind: kind,
       adapter_id: paths.adapter_id,
       endpoint_url: body.endpoint_url,
-      missing: [],
+      missing: [`${kind}_outside_recognition_evidence_missing`],
     });
   }
 

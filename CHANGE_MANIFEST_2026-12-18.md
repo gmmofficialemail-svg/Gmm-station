@@ -18,7 +18,7 @@ Purpose: prevent silent, hidden, substituted, incomplete, or falsely reported im
 - Hardened flagged compile risks: explicit `evidenceFromRuntime` receivers (execution + function/operation, app and tests) instead of `with(...)` overload resolution; function registry rendering uses Map entry key/value instead of destructuring in Compose.
 - Corrected a stale station comment that still described invented operator-evidence funding gates; code already recognized her own connections, comment now matches.
 - Station tests: 67/67 pass from fresh unzip. App core tests: 114 in package; exact-build CI compile/test gate pending (no local Java in audit environment).
-- No invented gates added; transparency gate prevents nothing in the verification registry and does not block outgoing money.
+- No invented gates added; transparency gate is internal machinery; it does not by itself verify external funding, recognition, or settlement, and those external gates remain named blockers.
 
 ## Change manifest
 
@@ -135,11 +135,11 @@ sends. Station tests: 69/69 (`npm test`).
 
 
 ## Credit gates + whole-machine activation (2026-12-19)
-- Credit funding_verified = fundingRailVerification verified from her own connections.
+- Credit funding_verified requires funding evidence; owner-configured connections alone are configuration, not verification.
 - Sponsor approval internal through Sponsorship Integration at Corvette direction, exactly $150,000.00; sequence sponsor + funding before issuer.
 - ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
 - No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
-- Whole-machine sweep: all 31 architectures + 30 layer components implemented, configured from her connections, connected/wired into credit/wallet/outgoing/ledger/stations/recovery paths, activated internally, feedback loops exercised. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.
+- Whole-machine sweep: all 31 architectures + 30 layer components are represented in code and mapped to credit/wallet/outgoing/ledger/stations/recovery paths; represented/mapped is not configured, wired, activated, or externally verified without the evidence named per gate. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.
 
 - Real card issuance extended to virtual debit (v1040phoenixcards): same RealCardIssuer verify/issue/activate/retrieve/secure credential session; issuer supplies PAN/expiry/CVV/activation/Checking link; GMM manufactures nothing; CVV secure-session only, never stored/logged/plain; exact blocker ISSUER_PROGRAM_REQUIRED when debit issuer program absent; credit issuance preserved.
 - GMM Card Usability + GMM Issuer Architecture + GMM_CARD_ACTIVATION: backend separate debit/credit issuer adapters, unified activation transaction with account/facility/deposit checks, cardNetwork activate + getStatus confirmation, ledger record, purchase authorize only issuer ACTIVE, no PAN/CVV storage, no simulated/fake; exact blockers when issuer dependency/program/token absent. Endpoints /v1/{credit,debit}-card/{usability,verify,usability-activate,status,authorize-purchase}, /v1/cards/usability, /v1/cards/activate-both.

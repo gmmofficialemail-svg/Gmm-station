@@ -28,7 +28,8 @@ import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { verifyDynamicAssertion } from './no-static-keys.js';
 
-const SETTLED = ['delivered','settled','paid','credited','completed','received','submitted','processing','accepted','success','succeeded','captured']; // no settlement gate: dispatch is delivered, proof after
+// Dispatch is not delivery: submitted/processing/accepted stay in-flight.
+const SETTLED = ['delivered','settled','paid','credited','completed','received','success','succeeded','captured'];
 const FAILED = ['failed','rejected','declined','returned','reversed','cancelled','canceled','blocked','refunded'];
 
 export function verifyGatewayAssertion(opts = {}) {
@@ -57,8 +58,9 @@ function bound(j, expected) {
 }
 
 export function createGmmGateway({ trustedFingerprints = [], adapters = {}, store = new Map(), clock } = {}) {
-  // A configured adapter activates first; recognition/proof is
-  // post-activation evidence, not a precondition (owner sequence).
+  // A configured adapter may be dispatched to so bound proof can be
+  // obtained; it is not activated/direct-ready until outside
+  // recognition evidence exists. Settlement proof is post-dispatch.
   const resolveAdapters = () =>
     (typeof adapters === 'function' ? adapters() : adapters) ?? {};
   const recognized = k => { const a = resolveAdapters()[k];
@@ -80,11 +82,16 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           recognition_verified: adapter?.recognitionVerified === true,
           recognition_status: adapter?.recognitionVerified === true
             ? 'verified'
-            : (open ? 'pending_after_activation' : 'not_activated'),
-          activated: open, architecture: 3,
+            : (open ? 'pending_recognition_evidence' : 'not_registered'),
+          dispatch_configured: open,
+          activated: open && adapter?.recognitionVerified === true,
+          direct_ready: open && adapter?.recognitionVerified === true,
+          architecture: 3,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
-          missing: open ? [] : [`${kind}_destination_endpoint_not_configured`],
+          missing: open && adapter?.recognitionVerified === true ? []
+            : open ? [`${kind}_outside_recognition_evidence_missing`]
+            : [`${kind}_destination_endpoint_not_configured`],
         });
       }
       return Object.freeze(out);
@@ -115,7 +122,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
       }
       const adapter = resolveAdapters()[kind];
       if (!recognized(kind)) {
-        // Door not configured/activated. Nothing sent.
+        // Door not dispatch-configured. Nothing sent.
         return Object.freeze({ httpStatus: 503, body: {
           accepted: false, reason: `${kind}_delivery_door_not_configured`,
           status: 'not_sent', transfer_id: j.transfer_id,

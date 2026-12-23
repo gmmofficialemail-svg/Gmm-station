@@ -302,14 +302,12 @@ export function createCardEvidenceVerifiers({ trustedFingerprints = [], clock } 
  * Outside-door adapter registry for venmo, bank, card, western_union,
  * moneygram, cash_app, onepay.
  *
- * Sequence (owner design): a configured adapter activates first;
- * recognition/proof happens after activation, from the outside result
- * bound to a transfer or a signed recognition handshake. Requiring
- * recognition before activation is an impossible loop — no activation,
- * no proof; no proof, no activation — so recognition is tracked as
- * post-activation evidence (recognition_verified / recognition_status),
- * never as a precondition for a configured door to open. Delivery is
- * still only ever marked delivered on bound outside evidence.
+ * A configured adapter is registered and may be dispatched to so bound
+ * proof can be obtained. Registration/configuration is not activation:
+ * activated requires outside recognition evidence (signed handshake or
+ * bound delivered proof). Settlement evidence remains post-dispatch and
+ * is never required before dispatch. Delivery is only ever marked
+ * delivered on bound outside evidence.
  */
 export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], adapters = {},
   recognitionEvidence = {}, clock, recognitionVerifier = null,
@@ -340,9 +338,10 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
     if (adapter && typeof adapter.submit === 'function' &&
         adapter.configured !== false) {
       registered[kind] = Object.freeze({ ...adapter,
-        activated: true,
+        activated: Boolean(validRec),
+        dispatchConfigured: true,
         recognitionVerified: Boolean(validRec),
-        recognitionStatus: validRec ? 'verified' : 'pending_after_activation',
+        recognitionStatus: validRec ? 'verified' : 'pending_recognition_evidence',
         recognitionReference: validRec?.recognitionReference ?? null });
       return true;
     }
@@ -383,22 +382,27 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
       for (const kind of EXTERNAL_DESTINATION_KINDS) {
         const hasAdapter = typeof adapters[kind]?.submit === 'function';
         const rec = recognition[kind];
-        const activated = registeredKinds().includes(kind);
+        const registeredAdapter = registeredKinds().includes(kind);
+        const activated = registeredAdapter && !!rec;
         out[kind] = Object.freeze({
           destination_kind: kind, code_open: true,
-          adapter_registered: activated,
+          adapter_registered: registeredAdapter,
+          dispatch_configured: registeredAdapter,
           adapter_code_present: hasAdapter,
           recognition_verified: !!rec,
           recognition_status: rec ? 'verified'
-            : (activated ? 'pending_after_activation' : 'not_activated'),
+            : (registeredAdapter ? 'pending_recognition_evidence' : 'not_registered'),
           recognition_reference: rec?.recognitionReference ?? null,
           activated,
+          direct_ready: activated,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
           missing: activated ? [] : [
             ...(!hasAdapter ? [`${kind}_adapter_code_missing`] : []),
             ...(hasAdapter && adapters[kind].configured === false
               ? [`${kind}_destination_endpoint_not_configured`] : []),
+            ...(registeredAdapter && !rec
+              ? [`${kind}_outside_recognition_evidence_missing`] : []),
           ],
         });
       }

@@ -35,8 +35,10 @@ export function bankCapabilityReport({ doors = {}, gatewayWired = false, cardsVe
   const doorOpen = k => k === 'gmm_account' || doors?.[k]?.activated === true || doors?.[k]?.direct_ready === true;
   const anyOutside = Object.keys(DEST).some(id => DEST[id] !== 'gmm_account' && doorOpen(DEST[id]));
   const caps = GMM_BANK_CAPABILITIES.map(c => {
-    let configured = true, activated = true, missing = [];
-    if (c.id === 29) { configured = true; activated = false; missing = ['superseded_by_direct_gmm_straight_shot']; }
+    // Coded/represented is not configured or activated. Without
+    // capability-specific evidence inputs below, both stay false.
+    let configured = false, activated = false, missing = ['capability_evidence_not_supplied'];
+    if (c.id === 29) { configured = false; activated = false; missing = ['superseded_by_direct_gmm_straight_shot']; }
     else if (c.destination_kind) { activated = doorOpen(c.destination_kind);
       configured = c.destination_kind === 'gmm_account' || doors?.[c.destination_kind]?.configured === true || gatewayWired;
       if (!activated) missing = doors?.[c.destination_kind]?.missing ?? [`${c.destination_kind}_outside_recognition_evidence_missing`]; }

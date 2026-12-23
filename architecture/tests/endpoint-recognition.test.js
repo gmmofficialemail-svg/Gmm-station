@@ -64,7 +64,7 @@ test('unconfigured endpoint adapter never registers', () => {
     .includes('venmo_destination_endpoint_not_configured'));
 });
 
-test('configured door activates first, recognition handshake verifies after', async () => {
+test('configured door is dispatch-configured only; recognition handshake activates', async () => {
   const { buildDeliveryDoors } = await import('../src/delivery-doors.js');
   const { createGmmGateway } = await import('../src/gmm-gateway.js');
   const adapters = buildDestinationAdapters(env, {
@@ -82,7 +82,7 @@ test('configured door activates first, recognition handshake verifies after', as
         json: async () => envelope(payload) }) }) });
   assert.deepEqual(registry.registeredKinds, ['venmo']);
   assert.equal(registry.doorReport().venmo.recognition_status,
-    'pending_after_activation');
+    'pending_recognition_evidence');
   const doors = buildDeliveryDoors({
     GMM_RAIL_WEBHOOK_URL: 'https://gateway.example.test/v1/gmm/gateway/deliver',
     GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo,bank' },
@@ -97,11 +97,12 @@ test('configured door activates first, recognition handshake verifies after', as
   assert.equal(doors.directDeliveryReady('venmo'), true);
   assert.equal(doors.directDeliveryReady('bank'), false);
   assert.deepEqual(gateway.registeredKinds, ['venmo']);
-  assert.equal(gateway.doorReport().venmo.activated, true);
+  assert.equal(gateway.doorReport().venmo.activated, true); // recognition verified above
+  assert.equal(gateway.doorReport().venmo.dispatch_configured, true);
   assert.equal(gateway.doorReport().bank.activated, false);
 });
 
-test('unbound recognition evidence never verifies, door stays activated pending proof', () => {
+test('unbound recognition evidence never verifies or activates', () => {
   const adapters = buildDestinationAdapters(env);
   const registry = createOutsideDoorAdapterRegistry({
     trustedFingerprints: [signer.fingerprint], adapters,
@@ -110,8 +111,8 @@ test('unbound recognition evidence never verifies, door stays activated pending 
     recognitionVerifier: (kind, evidence) =>
       verifyEndpointRecognition(kind, evidence, { env }) });
   assert.deepEqual(registry.registeredKinds, ['venmo']);
-  assert.equal(registry.doorReport().venmo.activated, true);
+  assert.equal(registry.doorReport().venmo.activated, false);
   assert.equal(registry.doorReport().venmo.recognition_verified, false);
   assert.equal(registry.doorReport().venmo.recognition_status,
-    'pending_after_activation');
+    'pending_recognition_evidence');
 });

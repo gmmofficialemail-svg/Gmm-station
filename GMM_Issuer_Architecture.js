@@ -57,6 +57,15 @@ class GMMIssuerArchitecture {
       }
 
       if (card.status === CARD_STATUS.ACTIVE) {
+        // A stored ACTIVE flag is not issuer proof: confirm with the
+        // card network before reporting verified.
+        const confirmation = await this.cardNetwork.getStatus(
+          card.processorToken
+        );
+        if (!confirmation ||
+            confirmation.status !== CARD_STATUS.ACTIVE) {
+          throw new Error('ISSUER_STATUS_VERIFICATION_FAILED');
+        }
         return {
           cardId,
           type: card.type,
