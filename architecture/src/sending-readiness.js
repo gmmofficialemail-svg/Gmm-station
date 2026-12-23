@@ -1,6 +1,9 @@
 /**
  * Sending / payout capability, ready to activate (2026-12-23).
- * Architectures placed: 01 host adapter, 03 no static keys, 04 sponsorship,
+ * Architectures placed: 01 capability source pathway, 02 no payment
+ * processor (GMM decides/orchestrates inside; source executes bound
+ * instruction and returns evidence only), 03 no static keys
+ * (dynamic workload identity, short-lived sessions), 04 sponsorship,
  * 05 ownership, 07 ledger, 08 idempotency, 09 authorization/holds,
  * 10 outbound execution, 11 lifecycle/webhooks, 12 reconciliation,
  * 13 endpoint security, 29 delivery assurance, 30 integrate/activate,
@@ -25,7 +28,7 @@ import {
 } from './architecture-slots.js';
 
 export const SENDING_ARCHITECTURES = Object.freeze(
-  ['01', '03', '04', '05', '07', '08', '09', '10', '11', '12', '13', '29', '30', '31']);
+  ['01', '02', '03', '04', '05', '07', '08', '09', '10', '11', '12', '13', '29', '30', '31']);
 
 /** Env NAMES only. Each names the external thing Lilith/provider must supply. */
 export const SENDING_ENV_REQUIREMENTS = Object.freeze([
@@ -41,7 +44,7 @@ export const SENDING_ENV_REQUIREMENTS = Object.freeze([
   { name: 'GMM_RECIPIENT_ENROLLMENT_PATH', external: 'Provider path that enrolls/verifies an external recipient account.' },
 ]);
 
-const FORBIDDEN_STATIC = ['RAIL_API_KEY', 'GMM_API_KEY', 'PAYMENT_PROCESSOR_API_KEY', 'INCREASE_API_KEY'];
+const FORBIDDEN_STATIC = ['RAIL_API_KEY', 'GMM_API_KEY', 'PAYMENT_PROCESSOR_API_KEY', 'INCREASE_API_KEY', 'PAYPAL_CLIENT_SECRET'];
 const present = (env, name) => typeof env?.[name] === 'string' && env[name].trim().length > 0;
 
 export function validateSendingConfig(env = {}) {
@@ -256,7 +259,7 @@ export class SendingCapability {
 export const SENDING_ACTIVATION_CHECKLIST = Object.freeze([
   'Open/fund the institution source account (outside code); put its reference in GMM_FUNDING_SOURCE_ACCOUNT_REF on Render.',
   'Sign the authorized rail/gateway agreement (e.g. Increase ACH or sponsor gateway); set GMM_STATION_API_BASE_URL, GMM_STATION_VERIFY_PATH, GMM_STATION_TRANSFER_PATH, GMM_STATION_STATUS_PATH, GMM_RECIPIENT_ENROLLMENT_PATH, SETTLEMENT_RAIL_BASE_URL, RAIL_GATEWAY_URL from that agreement.',
-  'Confirm the workload-identity contract with the provider; set RAIL_WORKLOAD_IDENTITY. No static API key.',
+  'Confirm workload identity + secret-retrieval session (GMM_SECRET_RETRIEVAL_ENDPOINT/IDENTITY names only); short-lived credentials only, static keys rejected (03). GMM orchestrates; source is a pathway, not a processor (02).',
   'Obtain sponsor bank / BaaS authorization; set GMM_SPONSOR_AUTHORIZATION_REF and supply bound sponsor evidence.',
   'Enroll one external recipient through the provider; keep its bound verification evidence.',
   'Obtain destination recognition evidence for the first destination kind.',

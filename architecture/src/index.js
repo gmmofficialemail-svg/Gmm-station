@@ -11,7 +11,10 @@ export { buildDestinationAdapters, destinationAdapterConfig } from './destinatio
 export { endpointRecognitionConfig, verifyEndpointRecognition, fetchEndpointRecognition } from './endpoint-recognition.js';
 export { architectureCapabilities, architectureCapabilityReport, GMM_SUPERWOMAN_MODEL } from './architecture-capabilities.js';
 export { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage, bankCapabilityReport } from './bank-capabilities.js';
-export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE } from './no-static-keys.js';
+export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE,
+  STATIC_CREDENTIAL_ENV_NAMES, SECRET_RETRIEVAL_ENV_REQUIREMENTS,
+  staticCredentialEnvNamesPresent, validateNoStaticKeysConfig,
+  WorkloadSecretSession, noStaticKeysReport, MAX_CREDENTIAL_TTL_SECONDS } from './no-static-keys.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
 
 /** Superwoman remains the facade/orchestrator; architecture modules are dependencies it calls. */
@@ -83,3 +86,16 @@ export { SENDING_ARCHITECTURES, SENDING_ENV_REQUIREMENTS, SENDING_ACTIVATION_CHE
   validateSendingConfig, HttpSendingProviderAdapter, SendingCapability } from './sending-readiness.js';
 export { CARD_ARCHITECTURES, CARD_ENV_REQUIREMENTS, CARD_ACTIVATION_CHECKLIST,
   validateCardConfig, HttpCardIssuerAdapter, CardCapability } from './card-readiness.js';
+export { GmmCapabilityEngine, CAPABILITY_MAP, capabilityMapReport } from './capability-engine.js';
+export { NO_PAYMENT_PROCESSOR, assertGmmDecision,
+  PAYPAL_ARCHITECTURES, PAYPAL_ENV_REQUIREMENTS, PAYPAL_PURPOSES,
+  validatePayPalConfig, validatePayPalRecipient, PayPalPayoutsAdapter,
+  PayPalCapability, bindPayPalSettlementEvidence,
+  INCREASE_ARCHITECTURES, INCREASE_CARD_ARCHITECTURES, INCREASE_ENV_REQUIREMENTS,
+  validateIncreaseConfig, IncreaseCapabilityAdapter, IncreaseCapability,
+  bindIncreaseSettlementEvidence, capabilitySourcesReport,
+  reconcileAndStampReceipt } from './capability-sources.js';
+export { CAPABILITY_120_MAP, assertCapability120Coverage,
+  capability120Report } from './capability-map-120.js';
+export { PASSIVE_INCOME_CYCLE, EMPTY_SLOT_ARCHITECTURES, stationCycleState,
+  allStationCycles, configureUsedOnly, simpleModelReport } from './simple-model.js';

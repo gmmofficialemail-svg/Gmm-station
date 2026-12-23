@@ -4,6 +4,9 @@ import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { architectureSlotReport } from './architecture-slots.js';
 import { SendingCapability } from './sending-readiness.js';
 import { CardCapability } from './card-readiness.js';
+import { capabilityMapReport } from './capability-engine.js';
+import { capabilitySourcesReport } from './capability-sources.js';
+import { capability120Report } from './capability-map-120.js';
 /**
  * Superwoman master-control boundary. It is the single application-facing
  * orchestrator for the five GMM systems: control, authorization, ledger,
@@ -23,7 +26,7 @@ export class SuperwomanMasterControl {
     if (typeof readiness !== 'function') throw new Error('MASTER_CONTROL_READINESS_REQUIRED');
     Object.assign(this, { gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness,
       sendingCapability: sendingCapability ?? new SendingCapability({ env }),
-      cardCapability: cardCapability ?? new CardCapability({ env }) });
+      cardCapability: cardCapability ?? new CardCapability({ env }), env });
     Object.freeze(this);
   }
 
@@ -78,6 +81,9 @@ export class SuperwomanMasterControl {
       architectureSlots: architectureSlotReport(),
       sendingReadiness: this.sendingCapability.readiness(),
       cardReadiness: this.cardCapability.readiness(),
+      capabilityEngine: capabilityMapReport(),
+      capabilitySources: capabilitySourcesReport({ env: this.env ?? process.env }),
+      capabilities120: (() => { const r = capability120Report({ env: this.env ?? process.env }); const { capabilities, ...summary } = r; return summary; })(),
       accountCapabilities: gmmAccountCapabilities(),
       settlementAndRecovery: 'direct_delivery_bound_evidence_then_reconcile_receipt_last',
       ready: readiness.ready === true,

@@ -5,13 +5,13 @@
  * defense, 25 integrity guard, 29 delivery assurance, 30 integrate/
  * activate, 31 GMM implementation + builder-transparency layer.
  *
- * A card is real only when an issuer/BIN sponsor + processor issue it and
+ * A card is real only when the owned issuer pathway issues it and
  * the card network confirms it. Phone-generated numbers are never usable.
  * GMM stores issuer card token + last4 only; a full PAN/CVV is rejected in
  * requests and responses. Implemented != configured != activated.
  * Authorization approves only against externally verified funds, within
  * limits, when active and not frozen, on a verified network request.
- * Nothing here invents an issuer, BIN, processor, or funds, and no card
+ * Nothing here invents an issuer, BIN, pathway, or funds, and no card
  * is issued by this code without the external issuer program.
  */
 import { evaluateCardIssuerSlot, isBoundVerifiedEvidence, separateBalances } from './architecture-slots.js';
@@ -20,17 +20,17 @@ export const CARD_ARCHITECTURES = Object.freeze(
   ['03', '07', '09', '12', '13', '20', '25', '29', '30', '31']);
 
 export const CARD_ENV_REQUIREMENTS = Object.freeze([
-  { name: 'GMM_CARD_ISSUER_BASE_URL', external: 'Card issuer/processor HTTPS base URL from the issuer program agreement.' },
+  { name: 'GMM_CARD_ISSUER_BASE_URL', external: 'Owned card pathway HTTPS base URL (capability source, not a processor deciding for GMM; architecture 02).' },
   { name: 'GMM_CARD_ISSUER_CREATE_PATH', external: 'Issuer path that creates a card under the approved BIN/program.' },
   { name: 'GMM_CARD_ISSUER_ACTIVATE_PATH', external: 'Issuer path that activates an issued card.' },
   { name: 'GMM_CARD_ISSUER_FREEZE_PATH', external: 'Issuer path that freezes/unfreezes a card.' },
   { name: 'GMM_CARD_ISSUER_STATUS_PATH', external: 'Issuer path that returns card/network status by card token.' },
   { name: 'GMM_CARD_ISSUER_WORKLOAD_IDENTITY', external: 'Workload identity name confirmed by the issuer; short-lived tokens only.' },
-  { name: 'GMM_CARD_PROGRAM_REF', external: 'Reference of the approved card program (BIN sponsor + processor agreement).' },
+  { name: 'GMM_CARD_PROGRAM_REF', external: 'Reference of the approved card program under the owned GMM account.' },
   { name: 'GMM_CARD_BIN_SPONSOR_REF', external: 'Reference of the BIN sponsor bank authorization.' },
 ]);
 
-const FORBIDDEN_STATIC = ['CARD_API_KEY', 'ISSUER_API_KEY', 'PROCESSOR_API_KEY'];
+const FORBIDDEN_STATIC = ['CARD_API_KEY', 'ISSUER_API_KEY', 'PROCESSOR_API_KEY', 'INCREASE_API_KEY', 'PAYPAL_CLIENT_SECRET'];
 const FORBIDDEN_FIELDS = ['pan', 'cardNumber', 'card_number', 'cvv', 'cvc', 'securityCode'];
 const present = (env, name) => typeof env?.[name] === 'string' && env[name].trim().length > 0;
 
@@ -232,7 +232,7 @@ export class CardCapability {
 }
 
 export const CARD_ACTIVATION_CHECKLIST = Object.freeze([
-  'Sign card issuer program: BIN sponsor bank + processor agreement (outside code).',
+  'Card pathway under the owned GMM account/program (e.g. Increase); GMM decides card lifecycle/authorization inside (02), pathway executes bound instruction and returns network evidence.',
   'Set GMM_CARD_PROGRAM_REF and GMM_CARD_BIN_SPONSOR_REF from that agreement on Render.',
   'Set GMM_CARD_ISSUER_BASE_URL, GMM_CARD_ISSUER_CREATE_PATH, GMM_CARD_ISSUER_ACTIVATE_PATH, GMM_CARD_ISSUER_FREEZE_PATH, GMM_CARD_ISSUER_STATUS_PATH from issuer docs.',
   'Confirm issuer workload-identity contract; set GMM_CARD_ISSUER_WORKLOAD_IDENTITY. No static API key.',

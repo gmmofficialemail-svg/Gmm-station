@@ -1,6 +1,11 @@
 # PayPal Payouts integration
 
-PayPal is an optional payout destination inside the existing Superwoman delivery lifecycle. It is not classified as an institution/bank rail or as a card/payment processor, and it does not add an architecture-manifest slot.
+PayPal is a capability source / destination pathway inside the existing
+Superwoman delivery lifecycle. Architecture 02 No Payment Processor is a
+capability inside the app: GMM/Superwoman owns intent, authorization,
+reservation, orchestration, routing decision, ledger, reconciliation and
+receipt; PayPal executes only a bound GMM decision and returns evidence.
+It is not a processor for GMM and cannot authorize or settle alone.
 
 ## Configuration
 
@@ -8,8 +13,8 @@ The Render host adapter exposes PayPal only when all four required values are pr
 
 | Environment variable | Purpose |
 | --- | --- |
-| `PAYPAL_CLIENT_ID` | PayPal REST app client ID |
-| `PAYPAL_CLIENT_SECRET` | PayPal REST app secret; keep server-side |
+| `GMM_SECRET_RETRIEVAL_ENDPOINT` / `GMM_SECRET_RETRIEVAL_IDENTITY` | Architecture 03: workload-identity secret retrieval (names only) |
+| `PAYPAL_CREDENTIAL_REF` | Reference only; credential pair released short-lived by secret retrieval. No static secret env value — rejected if present |
 | `PAYPAL_WEBHOOK_ID` | Webhook ID issued when the listener URL is registered in the PayPal app |
 | `PAYPAL_SETTLEMENT_ACCOUNT_ID` | ID of the dedicated system-owned USD payout settlement counter-account |
 
@@ -18,7 +23,7 @@ Optional:
 - `PAYPAL_ENVIRONMENT=sandbox` (default). Set to `live` only after sandbox verification and a separate go-live approval.
 - The app must have Payouts API permission. An OAuth token alone does not prove that the app has payout permission; PayPal can reject the payout request if the permission/scope is absent.
 
-Do not put the client secret in source control, browser code, logs, or chat. Set it as a protected Render environment secret.
+Architecture 03 No Static Keys: never set a long-lived client-secret env value. Store the credential in the secret-retrieval service under PAYPAL_CREDENTIAL_REF; GMM retrieves it short-lived with its dynamic workload identity, caches in memory only, and rotates on expiry.
 
 Set `PAYPAL_SETTLEMENT_ACCOUNT_ID` to a dedicated account ID (for example, `gmm-paypal-payout-clearing`). The existing startup provisioning step creates it as a zero-balance, system-owned `paypal_payout_clearing` USD account if it does not exist; if an existing account with that ID has different ownership/type/currency/status, startup fails closed. It is checked before a payout intent is created and again by the ledger when settlement is posted. Provisioning does not add funds.
 
