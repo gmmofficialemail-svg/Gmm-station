@@ -79,3 +79,7 @@ export { BUILDER_TRANSPARENCY_LAYER, ARCHITECTURE_SLOT_MAP,
   ingestSettlementEvidence, evaluateCardIssuerSlot,
   fifteenStationConnectionState, RENDER_ENV_NAMES, renderEnvPresence,
   architectureSlotReport } from './architecture-slots.js';
+export { SENDING_ARCHITECTURES, SENDING_ENV_REQUIREMENTS, SENDING_ACTIVATION_CHECKLIST,
+  validateSendingConfig, HttpSendingProviderAdapter, SendingCapability } from './sending-readiness.js';
+export { CARD_ARCHITECTURES, CARD_ENV_REQUIREMENTS, CARD_ACTIVATION_CHECKLIST,
+  validateCardConfig, HttpCardIssuerAdapter, CardCapability } from './card-readiness.js';

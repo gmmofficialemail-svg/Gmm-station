@@ -2,6 +2,8 @@ import { listGmmStations } from './station-imports.js';
 import { ALL_GMM_ARCHITECTURES, architecturePlacement } from './architecture-manifest.js';
 import { gmmAccountCapabilities } from './gmm-account-capabilities.js';
 import { architectureSlotReport } from './architecture-slots.js';
+import { SendingCapability } from './sending-readiness.js';
+import { CardCapability } from './card-readiness.js';
 /**
  * Superwoman master-control boundary. It is the single application-facing
  * orchestrator for the five GMM systems: control, authorization, ledger,
@@ -9,7 +11,7 @@ import { architectureSlotReport } from './architecture-slots.js';
  * their owning modules; this layer coordinates them without bypasses.
  */
 export class SuperwomanMasterControl {
-  constructor({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness }) {
+  constructor({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness, sendingCapability = null, cardCapability = null, env = process.env }) {
     if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function') {
       throw new Error('MASTER_CONTROL_GMM_FACADE_REQUIRED');
     }
@@ -19,7 +21,9 @@ export class SuperwomanMasterControl {
     if (!reconciliation || typeof reconciliation.run !== 'function') throw new Error('MASTER_CONTROL_RECONCILIATION_REQUIRED');
     if (!recoveryWorker || typeof recoveryWorker.runOnce !== 'function') throw new Error('MASTER_CONTROL_RECOVERY_REQUIRED');
     if (typeof readiness !== 'function') throw new Error('MASTER_CONTROL_READINESS_REQUIRED');
-    Object.assign(this, { gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness });
+    Object.assign(this, { gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture, reconciliation, recoveryWorker, readiness,
+      sendingCapability: sendingCapability ?? new SendingCapability({ env }),
+      cardCapability: cardCapability ?? new CardCapability({ env }) });
     Object.freeze(this);
   }
 
@@ -72,6 +76,8 @@ export class SuperwomanMasterControl {
       outgoingMode: 'direct_gmm_straight_shot', endpointStatus: readiness.endpointStatus ?? 'direct_gmm_straight_shot', directReady: readiness.directReady === true, destinations: readiness.destinations ?? null, directMissing: readiness.directMissing ?? [], externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
       architecturePlacement: architecturePlacement(),
       architectureSlots: architectureSlotReport(),
+      sendingReadiness: this.sendingCapability.readiness(),
+      cardReadiness: this.cardCapability.readiness(),
       accountCapabilities: gmmAccountCapabilities(),
       settlementAndRecovery: 'direct_delivery_bound_evidence_then_reconcile_receipt_last',
       ready: readiness.ready === true,
