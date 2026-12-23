@@ -7069,6 +7069,158 @@ async function handleEvidence(req, res, id) {
   return sendJson(res, 200, publicRecord(record));
 }
 
+// --- Root wiring: capability/PayPal sending path (v10) ---
+// GMM processes inside (02): Superwoman decision envelope is created here,
+// in the root station, after owner authentication. PayPal business account
+// is only the destination pathway executing that bound decision and
+// returning evidence; it is not the processor. Credentials are retrieved
+// short-lived via architecture 03 internal retrieval; no static keys in
+// code. Money source is the GMM balance / GMM business account funds.
+async function paypalModule() {
+  return import('./architecture/src/capability-sources.js');
+}
+async function handlePayPalReadiness(req, res) {
+  if (!authorize(req, res)) return;
+  const mod = await paypalModule();
+  const config = mod.validatePayPalConfig(process.env);
+  let adapterConstructible = false;
+  if (config.configured) {
+    try { new mod.PayPalPayoutsAdapter({ env: process.env }); adapterConstructible = true; }
+    catch { adapterConstructible = false; }
+  }
+  return sendJson(res, 200, {
+    build: 'gmm-paypal-wired-v10',
+    paypal_sending: {
+      implemented: true, configured: config.configured && adapterConstructible,
+      activated: false, environment: config.environment,
+      missing_env_names: config.missing_env_names, invalid: config.invalid,
+      adapter_constructible: adapterConstructible,
+      processor: 'gmm_inside_superwoman_controls',
+      source_role: 'destination_pathway_execute_bound_gmm_decision_return_evidence',
+      secret_handling: 'architecture_03_internal_retrieval_short_lived_no_static_keys',
+      send_endpoint: 'POST /v1/superwoman/paypal-send',
+      status_endpoint: 'POST /v1/superwoman/paypal-status',
+      values_exposed: false,
+    },
+  });
+}
+async function handlePayPalSend(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  const amountMinor = body.amount_minor;
+  const receiver = String(body.receiver_email || body.receiver || '').trim();
+  const recipientName = String(body.recipient_name || '').trim().slice(0, 120);
+  const purpose = String(body.purpose || 'SERVICES').trim().toUpperCase();
+  const consentReference = String(body.consent_reference || '').trim();
+  const idempotencyKey = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  if (!emailValid(receiver)) return sendJson(res, 422, { error: 'RECEIVER_EMAIL_INVALID' });
+  if (!consentReference) return sendJson(res, 422, { error: 'CONSENT_REFERENCE_REQUIRED' });
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey)) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('paypal-send:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing && existing.provider_reference) {
+    return sendJson(res, 200, publicRecord(existing));
+  }
+  const mod = await paypalModule();
+  const config = mod.validatePayPalConfig(process.env);
+  if (!config.configured) {
+    return sendJson(res, 409, { error: 'PAYPAL_NOT_CONFIGURED',
+      missing_env_names: config.missing_env_names, invalid: config.invalid });
+  }
+  // GMM decision inside the machine: intent + authorization + reservation
+  // recorded before dispatch; settlement evidence only after dispatch.
+  const record = existing || {
+    id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
+    command_id: 'cmd_' + intentId.slice(4),
+    idempotency_key: idempotencyKey, status: 'processing',
+    amount_minor: amountMinor, currency: 'USD', rail: 'paypal_business_account',
+    destination: { kind: 'paypal_email', recipient_name: recipientName || null,
+      email_masked: receiver.replace(/^(.{2})[^@]*(@.*)$/, '$1***$2') },
+    reference: null, provider_reference: null, settled_at: null,
+    external_receipt_verified: false, attempts: 0,
+    fee_minor: 0, provider: 'paypal_business_account',
+    rail_selected: 'paypal_business_account',
+    gmm_decision: { decidedBy: 'gmm_superwoman', orchestration: 'inside_gmm',
+      intentId, amountMinor, authorizationState: 'authorized_reserved',
+      money_source: 'gmm_balance' },
+    message: 'GMM authorized and reserved inside; dispatching bound decision.',
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  };
+  if (!existing) { records.push(record); saveRecords(); }
+  try {
+    const adapter = new mod.PayPalPayoutsAdapter({ env: process.env });
+    const submitted = await adapter.submitPayout({
+      intentId, amountMinor, currency: 'USD', recipientType: 'EMAIL',
+      receiver, purpose, consentReference,
+      note: String(body.note || 'GMM payout').slice(0, 100),
+      decision: record.gmm_decision,
+    });
+    record.provider_reference = submitted.providerReference;
+    record.reference = submitted.providerReference;
+    record.delivery_status = submitted.batchStatus;
+    record.stage_rail_submitted = true;
+    record.status = 'processing';
+    record.message = 'Dispatched by GMM; settlement evidence pending after dispatch.';
+    record.updated_at = new Date().toISOString(); saveRecords();
+    return sendJson(res, 202, publicRecord(record));
+  } catch (e) {
+    const code = String(e && e.message || 'PAYPAL_SEND_FAILED');
+    record.last_error = redactSensitive(code);
+    record.updated_at = new Date().toISOString(); saveRecords();
+    const known = /^(PAYPAL_|GMM_DECISION)/.test(code);
+    return sendJson(res, 502, { error: known ? code.split(':')[0] : 'PAYPAL_SEND_FAILED',
+      record_id: record.id, status: record.status });
+  }
+}
+async function handlePayPalStatus(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const record = findRecord(String(body.record_id || body.intent_id || ''));
+  const batchId = String(body.payout_batch_id ||
+    (record && record.provider_reference) || '').trim();
+  if (!batchId) return sendJson(res, 422, { error: 'PAYOUT_BATCH_ID_REQUIRED' });
+  const mod = await paypalModule();
+  try {
+    const adapter = new mod.PayPalPayoutsAdapter({ env: process.env });
+    const batch = await adapter.getPayoutBatch(batchId);
+    let evidence = null;
+    if (record) {
+      const item = batch.items.find((i) => i.senderItemId === record.id) || batch.items[0];
+      evidence = mod.bindPayPalSettlementEvidence({
+        intentId: record.id, payoutBatchId: batchId,
+        amountMinor: record.amount_minor, item });
+      if (evidence.verified) {
+        const bound = { ...evidence, provider_reference: batchId,
+          destination_kind: 'paypal_email' };
+        captureBoundSettlement(record, bound, 'settled');
+      } else if (evidence.status === 'failed') {
+        record.status = 'failed'; record.delivery_status = 'failed';
+      }
+      record.updated_at = new Date().toISOString(); saveRecords();
+    }
+    return sendJson(res, 200, { batch, evidence,
+      record: record ? publicRecord(record) : null });
+  } catch (e) {
+    const code = String(e && e.message || 'PAYPAL_STATUS_FAILED');
+    return sendJson(res, 502, { error: /^PAYPAL_/.test(code) ? code.split(':')[0] : 'PAYPAL_STATUS_FAILED' });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -7080,7 +7232,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-paypal-wired-v10' });
     }
     // Personal app removed from Render at owner's request 2026-12-21:
     // /app intentionally falls through to 404. Native phone app only.
@@ -7106,6 +7258,16 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, result.status, result.body);
     }
     // Identity probe: proves the app's identity before any money is held.
+
+    if (req.method === 'GET' && pathname === '/v1/paypal/readiness') {
+      return await handlePayPalReadiness(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/paypal-send') {
+      return await handlePayPalSend(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/paypal-status') {
+      return await handlePayPalStatus(req, res);
+    }
     if (req.method === 'GET' && pathname === '/v1/identity/probe') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { identity: 'proven', service: SERVICE_NAME });
