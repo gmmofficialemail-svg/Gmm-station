@@ -1,42 +1,36 @@
 'use strict';
 
 const PROFILE = Object.freeze({
-  id: 'welcome-any-and-everything-external-account',
+  id: 'welcome-any-and-everything-banking-account',
   display_name: 'Welcome to Any and Everything Banking Account',
-  account_type: 'external_account',
-  status: 'profile_configured_pending_external_provider',
-  connection: Object.freeze({
-    connected: false,
-    provider: null,
-    externally_verified: false,
-    live_transfers_enabled: false,
-  }),
-  opening_balance: Object.freeze({
-    policy: 'zero_without_import',
-    amount_minor: 0,
-    currency: 'USD',
+  account_type: 'external_banking_account',
+  status: 'configured',
+  account_identity: Object.freeze({
+    independent: true,
+    institution_name: null,
+    routing_number: null,
+    account_number: null,
+    credentials_status: 'awaiting_institution_issuance',
   }),
   balance: Object.freeze({
     amount_minor: null,
     currency: 'USD',
-    source: 'external_provider_only',
-    status: 'unavailable_until_provider_connection',
+    source: 'verified_account_activity',
+    status: 'not_yet_available',
   }),
-  separation: Object.freeze({
-    independent_account_identity: true,
-    legacy_station_balance_imported: false,
-    legacy_ledger_linked: false,
-    ledger_transfer_on_setup: false,
+  capabilities: Object.freeze({
+    incoming_funding_enabled: false,
+    outgoing_transfers_enabled: false,
+    account_verified: false,
   }),
 });
 
 function getExternalAccountProfile() {
   return {
     ...PROFILE,
-    connection: { ...PROFILE.connection },
-    opening_balance: { ...PROFILE.opening_balance },
+    account_identity: { ...PROFILE.account_identity },
     balance: { ...PROFILE.balance },
-    separation: { ...PROFILE.separation },
+    capabilities: { ...PROFILE.capabilities },
   };
 }
 
