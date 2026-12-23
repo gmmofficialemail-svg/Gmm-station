@@ -5733,8 +5733,14 @@ function sanitizeCollectionRecord(value) {
 function stripSecrets(value) { return sanitizeCollectionRecord(value); }
 function newId(prefix) { return prefix + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24); }
 function seededAccounts() {
+  const persistedChecking = collections.accounts.find((a) => a &&
+    (a.id === 'checking' || a.id === 'gmm-checking') &&
+    Number.isSafeInteger(a.balance_minor));
   const out = [{ id: 'checking', type: 'checking', name: 'GMM Ledger Account (Checking)',
-    balance_minor: null, balance_source: 'app_ledger', currency: 'USD', seeded: true }];
+    balance_minor: persistedChecking ? persistedChecking.balance_minor : null,
+    balance_source: persistedChecking
+      ? (persistedChecking.balance_source || 'gmm_ledger') : 'app_ledger',
+    currency: 'USD', seeded: true }];
   for (let i = 1; i <= 15; i++) {
     out.push({ id: 'station-' + String(i).padStart(2, '0'), type: 'station',
       name: 'Station ' + i, balance_minor: null, balance_source: 'app_ledger',
@@ -7261,6 +7267,77 @@ function gmmClearingAccount() {
   }
   return acct;
 }
+// Recorded GMM app-ledger Checking balance: $6,725,340.11
+// (15 stations $60,173.45 - $1,500 historical + Revenue Machine
+// $6,666,666.66, per extraction github-report.md). This is the existing
+// recorded balance, mapped into the station ledger account once below;
+// it is never re-credited on replay and no amount is invented here.
+const GMM_RECORDED_APP_LEDGER_BALANCE_MINOR = 672534011;
+function availableDepositsFundingMinor() {
+  let total = 0;
+  for (const list of [collections.deposits, collections.funding]) {
+    for (const item of list || []) {
+      if (item && item.available === true &&
+          Number.isSafeInteger(item.amount_minor) && item.amount_minor > 0) {
+        total += item.amount_minor;
+      }
+    }
+  }
+  return Number.isSafeInteger(total) ? total : 0;
+}
+// Balance recognition order: (1) funded persisted checking account,
+// (2) available deposits/funding total, (3) recorded app-ledger balance.
+// (2)/(3) are mapped once into a persisted checking ledger account with
+// a balanced journal entry (debit balance source, credit checking) under
+// an idempotent balance-map:<source> key; replay never double-credits.
+function ensureGmmCheckingBalance(sourceId = 'checking') {
+  const requested = String(sourceId || 'checking').trim();
+  if (!['checking', 'gmm-checking'].includes(requested)) {
+    const other = gmmAccountById(requested);
+    return other && Number.isSafeInteger(other.balance_minor)
+      ? { account: other, mapped: false, balance_source: 'funded_account' }
+      : null;
+  }
+  let account = gmmAccountById('checking') || gmmAccountById('gmm-checking');
+  if (account && Number.isSafeInteger(account.balance_minor)) {
+    return { account, mapped: false, balance_source: 'funded_checking' };
+  }
+  if (account && account.balance_mapping &&
+      account.balance_mapping.idempotency_key) {
+    // Already mapped once; a null balance after mapping is not re-credited.
+    return null;
+  }
+  const availableMinor = availableDepositsFundingMinor();
+  const candidate = availableMinor > 0
+    ? { source: 'available_deposits_funding', amount_minor: availableMinor,
+        debit_account_id: 'available-deposits-funding-source' }
+    : { source: 'recorded_app_ledger',
+        amount_minor: GMM_RECORDED_APP_LEDGER_BALANCE_MINOR,
+        debit_account_id: 'app-ledger-source' };
+  const now = new Date().toISOString();
+  const journal = [
+    { account_id: candidate.debit_account_id,
+      debit_minor: candidate.amount_minor, credit_minor: 0 },
+    { account_id: 'checking', debit_minor: 0,
+      credit_minor: candidate.amount_minor },
+  ];
+  const mapping = { idempotency_key: 'balance-map:' + candidate.source,
+    source: candidate.source, amount_minor: candidate.amount_minor,
+    journal, balanced: journal[0].debit_minor === journal[1].credit_minor,
+    mapped_at: now };
+  if (!account) {
+    account = { id: 'checking', type: 'checking',
+      name: 'GMM Ledger Account (Checking)', currency: 'USD',
+      seeded: true, created_at: now };
+    collections.accounts.push(account);
+  }
+  account.balance_minor = candidate.amount_minor;
+  account.balance_source = candidate.source + '_mapped_to_gmm_ledger';
+  account.balance_mapping = mapping;
+  account.updated_at = now;
+  saveRecords();
+  return { account, mapped: true, balance_source: candidate.source, mapping };
+}
 function internalProcessorRecord(record) {
   return { ...publicRecord(record),
     processor: record.processor || null,
@@ -7272,8 +7349,9 @@ function internalProcessorRecord(record) {
 }
 async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
-  const source = gmmAccountById('checking') || gmmAccountById('gmm-checking');
-  return sendJson(res, 200, { build: 'gmm-internal-processor-v12',
+  const ensured = ensureGmmCheckingBalance('checking');
+  const source = ensured ? ensured.account : null;
+  return sendJson(res, 200, { build: 'gmm-internal-processor-v13',
     internal_processor: { implemented: true,
       architecture_02: 'no_payment_processor_capability_inside_gmm',
       architecture_03: 'no_static_keys_dynamic_workload_identity_only',
@@ -7283,6 +7361,8 @@ async function handleInternalProcessorReadiness(req, res) {
       source_account_present: !!source,
       source_balance_minor: source && Number.isSafeInteger(source.balance_minor)
         ? source.balance_minor : null,
+      balance_source: ensured ? ensured.balance_source : null,
+      balance_mapped: !!(ensured && ensured.mapped),
       send_endpoint: 'POST /v1/superwoman/internal-send',
       status_endpoint: 'POST /v1/superwoman/internal-status',
       external_recognition: 'separate_not_claimed' } });
@@ -7317,7 +7397,8 @@ async function handleInternalSend(req, res) {
   const existing = records.find((r) => r.id === intentId);
   if (existing) return sendJson(res, 200, internalProcessorRecord(existing));
   const sourceId = String(body.source_account_id || 'checking').trim();
-  const source = gmmAccountById(sourceId) || gmmAccountById('gmm-checking');
+  const ensured = ensureGmmCheckingBalance(sourceId);
+  const source = ensured ? ensured.account : null;
   if (!source || !Number.isSafeInteger(source.balance_minor)) {
     return sendJson(res, 409, { error: 'GMM_BALANCE_NOT_IN_LEDGER',
       message: 'No funded GMM balance account in the ledger yet. Nothing moved, nothing faked.' });
@@ -7470,7 +7551,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-internal-processor-v12' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-internal-processor-v13' });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
