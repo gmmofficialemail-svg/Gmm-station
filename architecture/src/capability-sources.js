@@ -31,6 +31,7 @@ import { isBoundVerifiedEvidence, separateBalances } from './architecture-slots.
 import {
   WorkloadSecretSession, validateNoStaticKeysConfig,
   staticCredentialEnvNamesPresent, SECRET_RETRIEVAL_ENV_REQUIREMENTS,
+  CREDENTIAL_REFERENCE_MAP,
 } from './no-static-keys.js';
 
 /** Architecture 02, performed inside GMM: who decides what. */
@@ -90,7 +91,17 @@ export const PAYPAL_PURPOSES = Object.freeze([
 ]);
 
 export function validatePayPalConfig(env = {}) {
-  const missing = PAYPAL_ENV_REQUIREMENTS.map(r => r.name).filter(n => !present(env, n));
+  // Architecture 03 defaults cover the retrieval endpoint/identity names
+  // (internal endpoint on the station); they are never missing.
+  const missing = PAYPAL_ENV_REQUIREMENTS.map(r => r.name)
+    .filter(n => !SECRET_RETRIEVAL_ENV_REQUIREMENTS.some(r => r.name === n))
+    .filter(n => !present(env, n));
+  // Reference gmm-paypal-live maps to the Render secret vault names; the
+  // pair must be entered directly on Render before configured=true.
+  const mapped = CREDENTIAL_REFERENCE_MAP[env.PAYPAL_CREDENTIAL_REF];
+  if (mapped) {
+    for (const n of mapped.vault_env_names) if (!present(env, n)) missing.push(n);
+  }
   const invalid = [];
   const forbidden = staticCredentialEnvNamesPresent(env);
   for (const n of forbidden) invalid.push(`STATIC_CREDENTIAL_FORBIDDEN:${n}`);
@@ -335,7 +346,9 @@ export const INCREASE_ENV_REQUIREMENTS = Object.freeze([
 export const INCREASE_CARD_ARCHITECTURES = Object.freeze(['01', '03', '06', '09', '13', '20', '29', '30', '31']);
 
 export function validateIncreaseConfig(env = {}) {
-  const missing = INCREASE_ENV_REQUIREMENTS.map(r => r.name).filter(n => !present(env, n));
+  const missing = INCREASE_ENV_REQUIREMENTS.map(r => r.name)
+    .filter(n => !SECRET_RETRIEVAL_ENV_REQUIREMENTS.some(r => r.name === n))
+    .filter(n => !present(env, n));
   const invalid = [];
   const forbidden = staticCredentialEnvNamesPresent(env);
   for (const n of forbidden) invalid.push(`STATIC_CREDENTIAL_FORBIDDEN:${n}`);

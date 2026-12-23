@@ -56,3 +56,12 @@ External steps only Lilith/provider can do:
    required before usable/active.
 7. Google Pay/wallet certification separately after issuer is live.
 8. Merge/deploy and real issuance only on Lilith go.
+
+## Architecture 03 internal retrieval — remaining configuration
+
+Endpoint/identity/rail names default inside the station (see
+CAPABILITY-SOURCES.md); do not enter them. Remaining: enter the PayPal
+credential pair directly on Render under `GMM_PAYPAL_LIVE_CLIENT_ID` and
+`GMM_PAYPAL_LIVE_CLIENT_SECRET` (values never in chat). Then PayPal
+configured=true; activated still requires bound evidence after dispatch
+and Payouts enablement confirmation. Stop before sending money.

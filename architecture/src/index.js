@@ -14,7 +14,13 @@ export { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage, bankCapabilityRepo
 export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE,
   STATIC_CREDENTIAL_ENV_NAMES, SECRET_RETRIEVAL_ENV_REQUIREMENTS,
   staticCredentialEnvNamesPresent, validateNoStaticKeysConfig,
-  WorkloadSecretSession, noStaticKeysReport, MAX_CREDENTIAL_TTL_SECONDS } from './no-static-keys.js';
+  WorkloadSecretSession, noStaticKeysReport, MAX_CREDENTIAL_TTL_SECONDS,
+  INTERNAL_SECRET_RETRIEVAL_PATH, ARCHITECTURE_03_DEFAULTS,
+  PAYPAL_CREDENTIAL_VAULT_ENV_NAMES, CREDENTIAL_REFERENCE_MAP,
+  INTERNAL_CREDENTIAL_TTL_SECONDS, resolveArchitecture03Env,
+  isInternalSecretRetrievalEndpoint, registerGmmWorkloadFingerprint,
+  trustedGmmWorkloadFingerprints, InternalSecretRetrievalService,
+  createInternalSecretRetrievalService } from './no-static-keys.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
 
 /** Superwoman remains the facade/orchestrator; architecture modules are dependencies it calls. */
