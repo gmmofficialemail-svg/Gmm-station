@@ -47,7 +47,7 @@ test('direct straight shot: every destination fails closed before debit/reserve'
     assert.ok(!JSON.stringify(created).includes('123456789'));
     const result = await transfers.move(created.id);
     assert.equal(result.state, 'failed', kind);
-    assert.equal(result.lastErrorCode, kind + '_delivery_door_not_configured', kind);
+    assert.equal(result.lastErrorCode, 'RECIPIENT_NOT_VERIFIED', kind); // no independent recipient verifier configured
     assert.equal(result.providerReference ?? null, null, kind);
     const balance = await ledger.balance('source');
     assert.equal(balance.postedMinor, 10000, kind);

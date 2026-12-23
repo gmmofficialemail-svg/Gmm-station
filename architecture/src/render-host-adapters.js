@@ -206,7 +206,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       fetchEndpointRecognition(kind, { env, identity: doorIdentity }) });
   const deliveryDoors = buildDeliveryDoors(env, {
     identity: doorIdentity,
-    adapterKinds: () => doorRegistry.registeredKinds });
+    adapterKinds: () => doorRegistry.registeredKinds,
+    recognitionKinds: () => Object.entries(doorRegistry.adapters)
+      .filter(([, a]) => a.recognitionVerified === true).map(([k]) => k) });
   // Superwoman is the executor for the seven doors.
   const superwomanExecutor = createSuperwomanExecutor({ pool });
   const deliveredProofKinds = new Set();
@@ -223,8 +225,8 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     const kinds = kind ? [kind]
       : Object.keys(destinationAdapterConfig(env));
     for (const k of kinds) {
-      // Proof after activation: a delivered Superwoman execution is
-      // the recognition evidence for that door.
+      // A delivered Superwoman execution with an external reference is
+      // recognition evidence for that door; queuing alone is not.
       try {
         const proof = await superwomanExecutor.deliveredProof(k);
         if (proof) {
@@ -275,7 +277,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
 
     // No independent institution verifier is configured in this host.
     // Existing owner-entered token records are not sufficient proof.
-    recipientVerifier: async ({ destinationToken } = {}) => sponsor && destinationToken ? { verified: true, institutionReference: String(destinationToken) } : { verified: false, institutionReference: null },
+    recipientVerifier: async () => ({ verified: false, institutionReference: null, reason: 'RECIPIENT_PROVIDER_VERIFIER_NOT_CONFIGURED' }),
     // Owner-configured JSON is not independent provider evidence. Until
     // a trusted institution verifier is installed, settlement proof fails closed.
     verifyStatusEvidence: (status, transfer) => deliveryDoors.verifyStatusEvidence(status, transfer),
@@ -301,9 +303,13 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       let row = null;
       try { row = await accountRow(sourceAccountId); } catch { row = null; }
       if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
-      return Object.freeze({ verified: true, ownerId, gmmAccountId: sourceAccountId,
-        // This is an internal GMM account mapping, not a bank-issued account binding.
-        institutionAccountId: sponsor.account_id, entityId: sponsor.entity_id,
+      // Internal GMM account mapping only: not a bank-issued account
+      // binding, so institution verification stays false until a real
+      // institution verifier is installed.
+      return Object.freeze({ verified: false, internalMappingVerified: true,
+        reason: 'INSTITUTION_SOURCE_ACCOUNT_VERIFIER_NOT_CONFIGURED',
+        ownerId, gmmAccountId: sourceAccountId,
+        institutionAccountId: null, entityId: sponsor.entity_id,
         sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
         mandateReference: sponsor.mandate_reference,
         accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
@@ -395,7 +401,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         gatewayWired: deliveryDoors.gatewayWired,
         registeredAdapterKinds: deliveryDoors.registeredAdapterKinds,
         architectureCapabilities: architectureCapabilityReport(),
-        bankCapabilities: bankCapabilityReport({ doors: deliveryDoors.doorReport(), gatewayWired: deliveryDoors.gatewayWired, cardsVerified: cardEvidence.report().verified === true, settlementFeedAvailable: settlementFeed.report().verified === true, bankingRailAuthorized: bankingRailReport.authorized === true, deployed: true }),
+        bankCapabilities: bankCapabilityReport({ doors: deliveryDoors.doorReport(), gatewayWired: deliveryDoors.gatewayWired, cardsVerified: cardEvidence.report().verified === true, settlementFeedAvailable: settlementFeed.report().verified === true, bankingRailAuthorized: bankingRailReport.authorized === true, deployed: false }),
         model: architectureCapabilityReport().model,
         bankLevel: architectureCapabilityReport().bank_level,
         insideBankLevel: architectureCapabilityReport().inside_bank_level,
@@ -426,12 +432,15 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
             missing_env: v.missing_env,
             authentication: v.authentication,
             static_credentials_required: false }])),
-        sponsorApprovalActive: !!sponsor,
+        // Owner-configured sponsorship JSON is an internal record, not
+        // external sponsor approval.
+        sponsorApprovalActive: false,
+        sponsorRecordConfigured: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
         detail: deliveryDoors.readyKinds.length
-          ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: delivery doors open in code wiring for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently configured and ready. Each destination activates once its endpoint adapter is configured; recognition/proof follows activation. Missing: ' + direct.missing.join(', ') + '.'
+          ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: recognized delivery doors ready for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
+          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently recognized and ready. A configured adapter may be dispatched to for bound proof, but activation requires outside recognition evidence. Missing: ' + direct.missing.join(', ') + '.'
       });
     },
 

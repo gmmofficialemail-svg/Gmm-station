@@ -150,15 +150,11 @@ export class TransferService {
           return;
         }
         current.providerReference=result.providerReference; current.providerRecipientReference=recipientReference;
-        // Lilith's order: dispatch first, settlement evidence after.
-        // No reserved pause: an accepted Superwoman dispatch debits the
-        // source and moves funds to settlement immediately; external
-        // proof/recognition follows and never gates the money leaving.
-        if (this.settlementAccountId && this.settlementAccountId !== current.sourceAccountId) {
-          this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`settlement:${current.id}:dispatch` });
-          current.dispatchSettled = true;
-          current.settlementStatus = 'settlement_after_dispatch_proof_pending';
-        }
+        // Dispatch first, settlement evidence after: acceptance moves
+        // the transfer to submitted with funds still reserved. The
+        // reservation is captured only in applyAuthoritativeStatus on
+        // bound, verified settled evidence — never at dispatch.
+        current.settlementStatus = 'awaiting_bound_settlement_evidence';
         this.#transition(current,'submitted');
       });
       return this.get(transferId);
@@ -220,7 +216,14 @@ export class TransferService {
     // This method changes financial state. It is not receipt stamping:
     // provider identity and exact transfer binding are mandatory here.
     this.#assertEvidenceBinding(status, t);
-    // No settlement-evidence gate: proof follows dispatch.
+    // Settlement proof is post-dispatch, and it is required before the
+    // settled stamp/capture: bound status alone is not verification.
+    if (status.state === 'settled') {
+      if (typeof this.verifyStatusEvidence !== 'function' ||
+          !(await this.verifyStatusEvidence(status, t))) {
+        throw new Error('SETTLEMENT_EVIDENCE_NOT_VERIFIED');
+      }
+    }
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
@@ -230,7 +233,7 @@ export class TransferService {
         if (!settlementAccountId || settlementAccountId === current.sourceAccountId) {
           throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
         }
-        if (!current.dispatchSettled) this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
+        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
         current.settlementStatus = 'settled_with_proof';
         if (current.state !== 'settled') this.#transition(current,'settled');
       } else if (status.state === 'processing') {

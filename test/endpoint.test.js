@@ -1204,7 +1204,7 @@ test('audit3: webhook settled cannot regress to failed', async () => {
   } finally { delete process.env.GMM_RAIL_WEBHOOK_SECRET; }
 });
 
-test('funding rail: her own connections wired, no invented evidence-ref gates', async () => {
+test('funding rail: configuration is not verification without funding evidence', async () => {
   const m = require('../server.js');
   // Her actual station connection set (names only): owner credentials, API
   // base, source account, workload identity. No evidence-ref env flags are
@@ -1214,28 +1214,33 @@ test('funding rail: her own connections wired, no invented evidence-ref gates', 
     GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
   let v = m.fundingRailVerification(hers);
   assert.equal(v.mode, 'superwoman_api');
-  assert.equal(v.verified, true);
-  assert.equal(v.connected, true);
-  assert.deepEqual(v.unmet_requirements, []);
+  assert.equal(v.configured, true);
+  assert.equal(v.verified, false);
+  assert.equal(v.connected, false);
+  assert.deepEqual(v.unmet_requirements, ['funding_evidence_ref']);
   assert.equal(v.externally_verified, false);
   assert.equal(m.outgoingConfigured(hers), true);
+  const withEvidence = { ...hers,
+    GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'funding-evidence-1' };
+  v = m.fundingRailVerification(withEvidence);
+  assert.equal(v.verified, true);
+  assert.deepEqual(v.unmet_requirements, []);
   // Outbound layer: source stage complete, no SOURCE_NOT_CONNECTED.
   const report = m.externalOutboundReport(hers);
   const flow = report.outbound_money_movement.flow;
   assert.equal(flow[0].stage, 'SOURCE_VERIFICATION');
-  assert.equal(flow[0].complete, true);
-  assert.notEqual(report.outbound_money_movement.current_blocker?.category,
-    'SOURCE_NOT_CONNECTED');
+  assert.equal(flow[0].complete, false);
   // Missing one of her own connections names exactly that gate.
   const { GMM_ACCOUNT_ID, ...noSource } = hers;
   v = m.fundingRailVerification(noSource);
   assert.equal(v.verified, false);
-  assert.deepEqual(v.unmet_requirements, ['api_source_account_configured']);
+  assert.ok(v.unmet_requirements.includes('api_source_account_configured'));
   // Rail mode: secure transport + workload identity is the connection.
   const rail = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
     GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x',
     GMM_WORKLOAD_IDENTITY: 'identity-x' };
-  assert.equal(m.fundingRailVerification(rail).verified, true);
+  assert.equal(m.fundingRailVerification(rail).configured, true);
+  assert.equal(m.fundingRailVerification(rail).verified, false);
   // Bare env: no outgoing path, readiness/preflight block before reserve.
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.outgoing_configured, false);
@@ -1799,18 +1804,17 @@ test('execution completion: bound settlement + reconciliation, receipt never awa
   assert.ok(report.architectures.every((a) => a.complete_for_this_send));
 });
 
-test('execution her connections connected; readiness/registry include layer',
+test('execution source unverified without funding evidence; readiness/registry include layer',
   async () => {
     const m = require('../server.js');
     const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
       GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
       GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
     const ev = m.executionEvidence(hers, []);
-    assert.equal(ev.source_verified, true);
-    assert.equal(ev.funds_confirmed, true);
-    assert.equal(ev.provider_authenticated, true);
+    assert.equal(ev.source_verified, false);
+    assert.equal(ev.funds_confirmed, false);
+    assert.equal(ev.provider_authenticated, false);
     const report = m.executionCommandReport(hers, ev);
-    assert.notEqual(report.current_blocker, 'verified_source');
     assert.equal(report.current_blocker, 'authorized_command');
     const readiness = await (await fetch(base + '/v1/readiness',
       { headers: auth })).json();
@@ -1932,7 +1936,7 @@ test('mapping completeness, unmapped reported, dispatch correct engine',
     assert.equal(m.functionOperationDispatch('nope'), null);
   });
 
-test('blocker removal: her connections, money blockers empty, no invented',
+test('blocker removal: evidence blockers are genuine, never scanned away',
   async () => {
     const m = require('../server.js');
     const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
@@ -1942,10 +1946,13 @@ test('blocker removal: her connections, money blockers empty, no invented',
       'GMM_API_FUNDING_VERIFIED_evidence_ref', 'registry_completion',
       'unmapped_function:create_payment']);
     assert.equal(scan.her_connections_present, true);
-    assert.equal(scan.invented_blockers_found.length, 4);
-    assert.deepEqual(scan.genuine_missing_dependencies, []);
-    assert.deepEqual(scan.money_blockers_after_removal, []);
-    assert.equal(scan.outgoing_money_ready_after_removal, true);
+    // SOURCE_NOT_CONNECTED is not invented while funding is unverified;
+    // the evidence-ref blocker is genuine. Only mapping labels scan away.
+    assert.equal(scan.invented_blockers_found.length, 1);
+    assert.ok(scan.genuine_missing_dependencies.includes(
+      'GMM_API_FUNDING_VERIFIED_evidence_ref'));
+    assert.ok(scan.money_blockers_after_removal.length > 0);
+    assert.equal(scan.outgoing_money_ready_after_removal, false);
     assert.equal(scan.unmapped_silently_blocks, false);
     assert.deepEqual(scan.unmapped_functions, []);
     assert.deepEqual(scan.scanned_by, [
@@ -1966,12 +1973,12 @@ test('blocker removal: her connections, money blockers empty, no invented',
       x.startsWith('outbound/')));
     assert.equal(integrated.external_execution_verified, false);
     const registry = m.verificationRegistry(hers);
-    assert.deepEqual(registry.money_blockers, []);
-    assert.equal(registry.outgoing_money_ready, true);
+    assert.deepEqual(registry.money_blockers, ['outgoing_payout']);
+    assert.equal(registry.outgoing_money_ready, false);
     const fo = m.functionOperationReport(hers,
       m.functionOperationEvidence(hers, []));
-    assert.equal(fo.current_blocker, 'authorized_command');
-    assert.deepEqual(fo.blocker_removal.money_blockers_after_removal, []);
+    assert.equal(fo.current_blocker, 'her_connected_source_provider_path');
+    assert.ok(Array.isArray(fo.blocker_removal.money_blockers_after_removal));
     const readiness = await (await fetch(base + '/v1/readiness',
       { headers: auth })).json();
     assert.equal(readiness.function_operation.function_architecture
@@ -2101,7 +2108,7 @@ test('builder transparency in readiness and verification registry', async () => 
     GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
     GMM_ACCOUNT_ID: 'acct', GMM_WORKLOAD_IDENTITY: 'identity',
   };
-  assert.deepEqual(m.verificationRegistry(hers).money_blockers, []);
+  assert.deepEqual(m.verificationRegistry(hers).money_blockers, ['outgoing_payout']);
   const res = await fetch(base + '/v1/readiness', { headers: auth });
   assert.equal(res.status, 200);
   const ready = await res.json();
@@ -2183,7 +2190,7 @@ test('bound settlement capture: reconcile then receipt last; no receipt blocker'
   assert.ok(!pending.blockers.some((b) => b.includes('receipt')));
 });
 
-test('whole-machine architecture activation: 31 + layers exercised, credit next sponsor approval', () => {
+test('whole-machine architecture report: represented is not activated', () => {
   const { architectureActivationReport } = require('../server.js');
   const r = architectureActivationReport({
     GMM_OWNER_ID: 'owner-1', GMM_OWNER_PASSWORD: 'owner-pass',
@@ -2192,15 +2199,15 @@ test('whole-machine architecture activation: 31 + layers exercised, credit next 
   assert.equal(r.layers_total, 30);
   assert.equal(r.implemented, 31);
   assert.equal(r.configured_from_her_connections, 31);
-  assert.equal(r.connected_wired, 31);
-  assert.equal(r.activated_internal, 31);
-  assert.equal(r.exercised, 31);
-  assert.equal(r.funding_verified, true);
-  assert.deepEqual(r.money_blockers, []);
+  assert.equal(r.connected_wired, 0);
+  assert.equal(r.activated_internal, 0);
+  assert.equal(r.exercised, 0);
+  assert.equal(r.funding_verified, false);
+  assert.deepEqual(r.money_blockers, ['outgoing_payout']);
   assert.equal(r.credit_status, 'NOT_ACTIVE');
   assert.equal(r.credit_next_required_gate, 'sponsor_credit_approved');
   assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
-  assert.ok(r.layers.every((l) => l.implemented && l.activated_internal && l.exercised));
+  assert.ok(r.layers.every((l) => l.implemented && !l.activated_internal && !l.exercised));
 });
 
 test('real card issuance: exact blocker, no manufactured credentials', async () => {

@@ -121,7 +121,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
   }
 });
 
-test('recognition pending after activation, never self-certifies', async () => {
+test('recognition pending evidence, never self-certifies or activates', async () => {
   const identity = createDynamicWorkloadIdentity();
   const endpoints = createDestinationEndpoints({
     trustedFingerprints: [identity.fingerprint],
@@ -137,8 +137,9 @@ test('recognition pending after activation, never self-certifies', async () => {
   });
   assert.equal(r.status, 202);
   assert.equal(r.body.recognized, false);
-  assert.equal(r.body.recognition_status, 'pending_after_activation');
-  assert.equal(r.body.activated, true);
+  assert.equal(r.body.recognition_status, 'pending_recognition_evidence');
+  assert.equal(r.body.activated, false);
+  assert.deepEqual(r.body.missing, ['venmo_outside_recognition_evidence_missing']);
 });
 
 test('destination adapter contract round-trips against the endpoint handler', async () => {

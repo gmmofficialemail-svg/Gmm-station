@@ -382,11 +382,14 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
             outgoing_mode:'direct_gmm_straight_shot', external_provider_in_code:false, architectures_total:31,
             debited: false, reserved: false });
         }
-        if (transfer.state === 'submitted' || transfer.state === 'processing' || transfer.state === 'ambiguous') {
-          const settled = await gmm.reconcileTransfer(body.transfer_id);
-          return response(200, { transfer_id: settled.id, status: 'delivered', provider_reference: settled.providerReference ?? null, amount_minor: settled.amountMinor, currency: settled.currency ?? 'USD', destination_kind: settled.destinationKind ?? settled.destination?.kind ?? null, destination_last4: settled.destinationLast4 ?? null, recipient_reference: settled.providerRecipientReference ?? null, external_receipt_verified: true, settlement_confirmed: true });
-        }
-        return response(200, { transfer_id: transfer.id, status: transfer.state === 'failed' ? 'failed' : 'delivered', provider_reference: transfer.providerReference ?? null, amount_minor: transfer.amountMinor, currency: transfer.currency ?? 'USD', destination_kind: transfer.destinationKind ?? transfer.destination?.kind ?? null, external_receipt_verified: transfer.state !== 'failed', settlement_confirmed: transfer.state !== 'failed' });
+        // Report the transfer's actual state. Delivered/settlement are
+        // stamped only when reconciliation reached the settled state on
+        // bound provider evidence; submitted/processing/ambiguous stay
+        // in-flight and are never relabeled delivered here.
+        const current = ['submitted', 'processing', 'ambiguous'].includes(transfer.state)
+          ? await gmm.reconcileTransfer(body.transfer_id) : transfer;
+        const settled = current.state === 'settled';
+        return response(200, { transfer_id: current.id, status: settled ? 'delivered' : current.state, provider_reference: current.providerReference ?? null, amount_minor: current.amountMinor, currency: current.currency ?? 'USD', destination_kind: current.destinationKind ?? current.destination?.kind ?? null, destination_last4: current.destinationLast4 ?? transfer.destinationLast4 ?? null, recipient_reference: current.providerRecipientReference ?? null, external_receipt_verified: settled, settlement_confirmed: settled });
       }
 
 

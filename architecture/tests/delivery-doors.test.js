@@ -63,16 +63,24 @@ test('gateway config without registered adapters does not activate outside doors
   }
 });
 
-test('all external doors open only for supported kinds, bound evidence only', async () => {
+test('dispatch-configured doors submit; ready requires recognition; bound evidence only', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
     adapterKinds: EXTERNAL_DESTINATION_KINDS });
   assert.equal(doors.gatewayReady, true);
-  assert.deepEqual([...doors.readyKinds].sort(), [...EXTERNAL_DESTINATION_KINDS].sort());
+  assert.deepEqual([...doors.readyKinds], []);
+  assert.deepEqual([...doors.dispatchConfiguredKinds].sort(),
+    [...EXTERNAL_DESTINATION_KINDS].sort());
+  const recognized = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
+    adapterKinds: EXTERNAL_DESTINATION_KINDS,
+    recognitionKinds: EXTERNAL_DESTINATION_KINDS });
+  assert.deepEqual([...recognized.readyKinds].sort(),
+    [...EXTERNAL_DESTINATION_KINDS].sort());
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind, destinationLast4: '1234' });
     assert.equal(r.accepted, true, kind);
+    assert.equal(r.state, 'submitted', kind); // accepted is not settled
     assert.equal(r.providerReference, 'REF-1234');
     const st = await doors.status('REF-1234', { transferId: 't-350',
       amountMinor: 35000, currency: 'USD', recipientReference: 'rcpt-token',

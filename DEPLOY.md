@@ -97,10 +97,10 @@ in the distributed app build/source and kept only at the owner's direction.
 Her architectures provide the source: GMM Ledger + 15 station accounts,
 Sponsorship Integration as sponsor, Superwoman as authorizer, GMM-owned
 Increase capability, and her recovered Superwoman API endpoints.
-`outgoing_configured` / `funding_verified` are true when her own connections
-are present; provider confirmation is obtained from the API/rail response at
-execution. Operator-typed evidence-ref env flags are not required and never
-block her source (recognized only as optional extra evidence).
+`outgoing_configured` reports configuration presence. `funding_verified`
+additionally requires a funding evidence reference; configuration alone is
+not verification. Provider confirmation is obtained from the API/rail
+response at execution, and settlement evidence remains post-dispatch.
 - API mode: `GMM_OWNER_ID`, `GMM_OWNER_PASSWORD`, `GMM_API_BASE_URL`
   (default her API host), `GMM_ACCOUNT_ID` or `GMM_SOURCE_ROUTING_CODE`,
   `GMM_WORKLOAD_IDENTITY`.
@@ -207,7 +207,7 @@ GMM_IMPLEMENTATION_ARCHITECTURE; architectures_total stays 31.
 Authenticated: `GET /v1/execution-command`,
 `GET /v1/execution-command/master`, `GET /v1/execution-command/chain`.
 Included in `/v1/readiness` and `/v1/verification`; verification registry
-adds `execution_command_layer` (verified internal, prevents nothing;
+adds `execution_command_layer` (verified internal machinery only;
 per-send evidence decides completion). Orchestrator ten-step sequence,
 seven-step chain, eight completion states, required-evidence proof,
 zero-duplicate/conflicting-reuse, persistent recovery/uncertain-outcome
@@ -252,7 +252,7 @@ Growth Mastery Minds (`GMM_IMPLEMENTATION_ARCHITECTURE`),
   stage lines) and station `GET /v1/function-operation` (+ `/master`,
   `/functions`, `/operations`, `/mapping`, `/path`), readiness, and
   verification (`function_operation_control_layer`, verified internal,
-  prevents nothing). Her own connections are the connected source/provider
+  internal machinery only). Owner-configured connections are configuration, not external verification; the connected source/provider
   path; no invented gates.
 - Blocker-removal enforcement: Universal Architecture Completion & Fit
   Engine, Integrity Guard, Immunity & Integrity Enforcer, Exact Blocker
@@ -274,8 +274,7 @@ Growth Mastery Minds system as everything else. Authenticated routes:
 `GET /v1/builder-transparency` (+ `/manifest`, `/requirements`,
 `/traceability`, `/report`, `/final-report`); included in `/v1/readiness`
 and `/v1/verification`; verification registry gate
-`builder_implementation_transparency` (verified internal, prevents
-nothing, never blocks outgoing money). Counted as architecture: false;
+`builder_implementation_transparency` (verified internal machinery only; external gates remain named blockers). Counted as architecture: false;
 total stays 31. Exact completion for the current build: 51.19% over a
 denominator of 12 requirements (100 * sum(state_index / 7) / 12); 0 of 12
 production verified; false completion is blocked. Full manifest and
@@ -283,8 +282,8 @@ traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 67/67.
 
 
 ## Credit gates + whole-machine activation (2026-12-19)
-- Credit funding_verified = fundingRailVerification verified from her own connections.
+- Credit funding_verified requires funding evidence; owner-configured connections alone are configuration, not verification.
 - Sponsor approval internal through Sponsorship Integration at Corvette direction, exactly $150,000.00; sequence sponsor + funding before issuer.
 - ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
 - No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
-- Whole-machine sweep: all 31 architectures + 30 layer components implemented, configured from her connections, connected/wired into credit/wallet/outgoing/ledger/stations/recovery paths, activated internally, feedback loops exercised. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.
+- Whole-machine sweep: all 31 architectures + 30 layer components are represented in code and mapped to credit/wallet/outgoing/ledger/stations/recovery paths; represented/mapped is not configured, wired, activated, or externally verified without the evidence named per gate. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.

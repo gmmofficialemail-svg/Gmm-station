@@ -34,7 +34,10 @@ import {
 } from './direct-straight-shot.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
-const SETTLED = ['delivered','paid','credited','completed','received','settled','submitted','processing','accepted','success','succeeded']; // no settlement gate
+// Submitted/processing/accepted are dispatch states, never settlement.
+// Only terminal provider statuses below can count as settled, and only
+// with the bound evidence checked in this file.
+const SETTLED = ['delivered','paid','credited','completed','received','settled','success','succeeded'];
 const FAILED = ['failed', 'rejected', 'declined', 'returned', 'reversed', 'cancelled', 'canceled'];
 export const EXTERNAL_DESTINATION_KINDS = Object.freeze(
   DESTINATION_KINDS.filter(k => k !== 'gmm_account'));
@@ -87,7 +90,8 @@ function boundEvidence(j, expected) {
 }
 
 export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
-  identity = createDynamicWorkloadIdentity(), adapterKinds = [] } = {}) {
+  identity = createDynamicWorkloadIdentity(), adapterKinds = [],
+  recognitionKinds = [] } = {}) {
   const registeredAdapters = () => new Set(
     [...(typeof adapterKinds === 'function' ? adapterKinds() : adapterKinds)]
       .map(k => normalizeDestinationKind(k))
@@ -105,12 +109,24 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     return k === 'gmm_account' ||
       (config.gatewayReady && config.supported.includes(k));
   };
-  // Activation: gateway wired + destination supported + configured
-  // adapter registered. Recognition/proof follows activation.
+  // Dispatch may be attempted when the gateway is configured and an
+  // adapter is registered; that attempt is how bound proof can exist.
+  // It is NOT activation/readiness: activated/direct_ready require
+  // outside recognition evidence for that kind. Settlement evidence is
+  // post-dispatch and is never a pre-dispatch gate.
+  const recognizedAdapters = () => new Set(
+    [...(typeof recognitionKinds === 'function' ? recognitionKinds() : recognitionKinds)]
+      .map(k => normalizeDestinationKind(k))
+      .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
   const doorReady = kind => {
     const k = normalizeDestinationKind(kind);
     return k === 'gmm_account' ||
       (doorConfigured(k) && registeredAdapters().has(k));
+  };
+  const doorActivated = kind => {
+    const k = normalizeDestinationKind(kind);
+    return k === 'gmm_account' ||
+      (doorReady(k) && recognizedAdapters().has(k));
   };
   const doors = {
     railType: 'institution',
@@ -123,12 +139,14 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     supportedDestinations: config.supported,
     get registeredAdapterKinds() { return Object.freeze([...registeredAdapters()]); },
     gatewayWired: config.gatewayReady,
-    get readyKinds() { return Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))); },
+    get readyKinds() { return Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorActivated(k))); },
+    get dispatchConfiguredKinds() { return Object.freeze(EXTERNAL_DESTINATION_KINDS.filter(k => doorReady(k))); },
     directDeliveryReady: doorReady,
     doorReport() {
       const out = {};
       for (const kind of DESTINATION_KINDS) {
-        const ready = doorReady(kind);
+        const dispatchConfigured = doorReady(kind);
+        const ready = doorActivated(kind);
         const configured = doorConfigured(kind);
         out[kind] = Object.freeze({
           destination_kind: kind,
@@ -139,11 +157,17 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           configured,
           gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
           adapter_registered: kind === 'gmm_account' ? true : registeredAdapters().has(kind),
+          dispatch_configured: dispatchConfigured,
+          recognition_verified: kind === 'gmm_account' || recognizedAdapters().has(kind),
+          recognition_status: kind === 'gmm_account' || recognizedAdapters().has(kind)
+            ? 'verified' : 'pending_recognition_evidence',
           activated: ready,
           direct_ready: ready,
-          missing: ready ? [] : [configured
-            ? `${kind}_destination_adapter_not_registered`
-            : missingCapability(kind)],
+          missing: ready ? [] : [dispatchConfigured
+            ? `${kind}_outside_recognition_evidence_missing`
+            : configured
+              ? `${kind}_destination_adapter_not_registered`
+              : missingCapability(kind)],
           missing_env: configured || kind === 'gmm_account' ? [] :
             [...config.missing,
               ...(config.gatewayReady && !config.supported.includes(kind)
