@@ -38,6 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
+const { getExternalAccountProfile } = require('./external-account.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
@@ -8311,6 +8312,11 @@ const server = http.createServer(async (req, res) => {
         common_blocker_report: externalOutboundReport().common_blocker_report,
         records: records.length,
       });
+    }
+
+    if (req.method === 'GET' && (pathname === '/v1/external-account/profile' || pathname === '/v1/external-account/readiness')) {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { external_account: getExternalAccountProfile() });
     }
 
     if (req.method === 'GET' && pathname === '/v1/account-identity/readiness') {
