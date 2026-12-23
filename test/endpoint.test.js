@@ -2515,3 +2515,21 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   assert.equal(pj.outgoing_mode, 'direct_gmm_straight_shot');
   assert.ok(pj.blockers.includes('card_delivery_door_not_configured'));
 });
+
+test('owner send page: editable amount default 1500, blank recipient, token never stored', async () => {
+  const res = await fetch(base + '/superwoman/send');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/html/);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const html = await res.text();
+  assert.match(html, /Send now/);
+  assert.match(html, /value="1500"/);
+  assert.match(html, /amount_minor:Math\.round/);
+  assert.match(html, /type="password"/);
+  assert.match(html, /gmm-live-20261223-1500-001/);
+  assert.match(html, /\/v1\/superwoman\/paypal-send/);
+  assert.match(html, /\/v1\/superwoman\/paypal-status/);
+  assert.ok(!html.includes('localStorage'));
+  assert.ok(!html.includes('sessionStorage'));
+  assert.ok(!html.includes('@gmail.com'));
+});
