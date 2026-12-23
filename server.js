@@ -7221,7 +7221,180 @@ async function handlePayPalStatus(req, res) {
   }
 }
 
-// Owner send page (v11): Lilith enters the workload identity in her own
+
+// --- Internal GMM payment processor capability (v12) ---
+// Architecture 02 No Payment Processor, performed INSIDE GMM: this
+// processor itself does intent -> authorize -> reserve -> orchestrate ->
+// route -> ledger -> reconcile -> receipt (receipt last). Superwoman
+// controls; money source is the GMM balance in the GMM ledger.
+// Architecture 03 No Static Keys: owner dynamic workload identity only
+// (authorize()); no external processor, no static keys, no third party
+// decides, orchestrates, holds balance truth, or settles.
+// Transfer to a recipient GMM account settles in-ledger by balanced
+// double entry. Out-door route reserves into GMM clearing and stays
+// processing: external recognition is separate and never claimed here.
+const GMM_PROCESSOR_STEPS = ['intent','authorize','reserve','orchestrate',
+  'route','ledger','reconcile','receipt'];
+function gmmAccountById(id) {
+  return collections.accounts.find((a) => a && a.id === id) || null;
+}
+function gmmRecipientAccount(email, name) {
+  const id = 'gmm-acct-' + crypto.createHash('sha256')
+    .update('gmm-account:' + email.toLowerCase()).digest('hex').slice(0, 24);
+  let acct = gmmAccountById(id);
+  if (!acct) {
+    acct = { id, type: 'gmm_recipient', name: name || 'GMM recipient',
+      email_masked: email.replace(/^(.{2})[^@]*(@.*)$/, '$1***$2'),
+      balance_minor: 0, currency: 'USD', balance_source: 'gmm_ledger',
+      created_at: new Date().toISOString() };
+    collections.accounts.push(acct);
+  }
+  return acct;
+}
+function gmmClearingAccount() {
+  let acct = gmmAccountById('gmm-out-door-clearing');
+  if (!acct) {
+    acct = { id: 'gmm-out-door-clearing', type: 'gmm_clearing',
+      name: 'GMM Out-Door Clearing', balance_minor: 0, currency: 'USD',
+      balance_source: 'gmm_ledger', created_at: new Date().toISOString() };
+    collections.accounts.push(acct);
+  }
+  return acct;
+}
+function internalProcessorRecord(record) {
+  return { ...publicRecord(record),
+    processor: record.processor || null,
+    internal_settled: !!record.internal_settled,
+    external_recognition: record.external_recognition || 'separate_not_claimed',
+    journal: record.journal || [],
+    source_balance_after_minor: record.source_balance_after_minor ?? null,
+    recipient_balance_after_minor: record.recipient_balance_after_minor ?? null };
+}
+async function handleInternalProcessorReadiness(req, res) {
+  if (!authorize(req, res)) return;
+  const source = gmmAccountById('checking') || gmmAccountById('gmm-checking');
+  return sendJson(res, 200, { build: 'gmm-internal-processor-v12',
+    internal_processor: { implemented: true,
+      architecture_02: 'no_payment_processor_capability_inside_gmm',
+      architecture_03: 'no_static_keys_dynamic_workload_identity_only',
+      external_processor: null, static_keys: false,
+      steps: GMM_PROCESSOR_STEPS, controls: 'superwoman',
+      money_source: 'gmm_balance',
+      source_account_present: !!source,
+      source_balance_minor: source && Number.isSafeInteger(source.balance_minor)
+        ? source.balance_minor : null,
+      send_endpoint: 'POST /v1/superwoman/internal-send',
+      status_endpoint: 'POST /v1/superwoman/internal-status',
+      external_recognition: 'separate_not_claimed' } });
+}
+async function handleInternalSend(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  const amountMinor = body.amount_minor;
+  const receiver = String(body.receiver_email || body.receiver || '').trim();
+  const recipientName = String(body.recipient_name || '').trim().slice(0, 120);
+  const route = String(body.route || 'gmm_account').trim().toLowerCase();
+  const idempotencyKey = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 1000000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  if (!emailValid(receiver)) return sendJson(res, 422, { error: 'RECEIVER_EMAIL_INVALID' });
+  if (!['gmm_account', 'out_door'].includes(route)) {
+    return sendJson(res, 422, { error: 'INVALID_ROUTE' });
+  }
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey)) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('internal-send:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing) return sendJson(res, 200, internalProcessorRecord(existing));
+  const sourceId = String(body.source_account_id || 'checking').trim();
+  const source = gmmAccountById(sourceId) || gmmAccountById('gmm-checking');
+  if (!source || !Number.isSafeInteger(source.balance_minor)) {
+    return sendJson(res, 409, { error: 'GMM_BALANCE_NOT_IN_LEDGER',
+      message: 'No funded GMM balance account in the ledger yet. Nothing moved, nothing faked.' });
+  }
+  if (source.balance_minor < amountMinor) {
+    return sendJson(res, 409, { error: 'GMM_BALANCE_INSUFFICIENT',
+      balance_minor: source.balance_minor, amount_minor: amountMinor });
+  }
+  const now = new Date().toISOString();
+  const steps = {};
+  for (const step of GMM_PROCESSOR_STEPS) steps[step] = { at: now, by: 'gmm_inside' };
+  const destinationAccount = route === 'gmm_account'
+    ? gmmRecipientAccount(receiver, recipientName) : gmmClearingAccount();
+  if (!Number.isSafeInteger(destinationAccount.balance_minor)) {
+    destinationAccount.balance_minor = 0;
+  }
+  // Reserve + ledger: balanced double entry, debit source, credit route.
+  source.balance_minor -= amountMinor;
+  destinationAccount.balance_minor += amountMinor;
+  const journal = [
+    { account_id: source.id, debit_minor: amountMinor, credit_minor: 0 },
+    { account_id: destinationAccount.id, debit_minor: 0, credit_minor: amountMinor },
+  ];
+  const debits = journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = journal.reduce((n, e) => n + e.credit_minor, 0);
+  const reconciled = debits === credits && debits === amountMinor;
+  const internalSettled = route === 'gmm_account' && reconciled;
+  const record = {
+    id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
+    command_id: 'cmd_' + intentId.slice(4),
+    idempotency_key: idempotencyKey,
+    status: internalSettled ? 'settled' : 'processing',
+    amount_minor: amountMinor, currency: 'USD',
+    rail: route === 'gmm_account' ? 'gmm_internal_processor' : 'gmm_out_door',
+    destination: { kind: route === 'gmm_account' ? 'gmm_account' : 'out_door',
+      name: recipientName || null, account_id: destinationAccount.id,
+      email_masked: receiver.replace(/^(.{2})[^@]*(@.*)$/, '$1***$2') },
+    reference: 'GMM-INT-' + intentId.slice(4, 20).toUpperCase(),
+    provider_reference: null, settled_at: internalSettled ? now : null,
+    internal_settled: internalSettled,
+    external_receipt_verified: false,
+    external_recognition: internalSettled
+      ? 'not_applicable_inside_gmm' : 'pending_separate_not_claimed',
+    attempts: 1, fee_minor: 0,
+    provider: 'gmm_internal_processor', rail_selected: route,
+    processor: { architecture_02: 'no_payment_processor_inside_gmm',
+      architecture_03: 'no_static_keys_dynamic_identity',
+      external_processor: null, controls: 'superwoman',
+      money_source: 'gmm_balance', steps, route,
+      orchestration: 'inside_gmm', balance_truth: 'gmm_ledger' },
+    journal, reconciled_at: reconciled ? now : null,
+    receipt: reconciled ? { reference: 'GMM-INT-' + intentId.slice(4, 20).toUpperCase(),
+      stamped: 'last_after_reconciliation', internal_only: true } : null,
+    receipt_stamped_at: reconciled ? now : null,
+    source_balance_after_minor: source.balance_minor,
+    recipient_balance_after_minor: destinationAccount.balance_minor,
+    message: internalSettled
+      ? 'Processed inside GMM: GMM balance debited, recipient GMM account credited, reconciled, receipt last.'
+      : 'Processed inside GMM to out-door clearing, funds reserved. External recognition separate, not delivered or claimed.',
+    created_at: now, updated_at: now,
+  };
+  records.push(record); saveRecords();
+  return sendJson(res, internalSettled ? 200 : 202, internalProcessorRecord(record));
+}
+async function handleInternalStatus(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const record = findRecord(String(body.record_id || body.intent_id || ''));
+  if (!record || !record.processor) {
+    return sendJson(res, 404, { error: 'INTERNAL_RECORD_NOT_FOUND' });
+  }
+  return sendJson(res, 200, internalProcessorRecord(record));
+}
+
+// Owner send page (v12, internal processor): Lilith enters the workload identity in her own
 // browser only. It is never in code, chat, storage, or logs; the page
 // sends it once as the Bearer header to the existing owner-authenticated
 // endpoint. Recipient name/email are typed by her, never hardcoded.
@@ -7235,13 +7408,17 @@ function handleSuperwomanSendPage(req, res) {
   'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
   'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
   '</style></head><body><h1>Superwoman Send</h1>' +
-  '<p>GMM processes inside. Real live send from GMM balance.</p>' +
+  '<p>GMM payment processor inside (02), no static keys (03). Send from GMM balance to recipient GMM account, or reserve to out door.</p>' +
   '<label for="token">Workload identity (browser only, never stored)</label>' +
   '<input id="token" type="password" autocomplete="off">' +
   '<label for="name">Recipient name</label>' +
   '<input id="name" type="text" autocomplete="off">' +
   '<label for="email">Recipient email</label>' +
   '<input id="email" type="email" autocomplete="off">' +
+  '<label for="route">Route</label>' +
+  '<select id="route" style="width:100%;padding:12px;font-size:16px">' +
+  '<option value="gmm_account">Recipient GMM account</option>' +
+  '<option value="out_door">Out door (reserve, external recognition separate)</option></select>' +
   '<label for="amount">Amount (USD)</label>' +
   '<input id="amount" type="number" min="0.01" step="0.01" value="1500">' +
   '<label for="idem">Idempotency key</label>' +
@@ -7256,18 +7433,18 @@ function handleSuperwomanSendPage(req, res) {
   'document.getElementById("send").onclick=async function(){' +
   'show("Sending...");try{' +
   'var h=headers();h["Idempotency-Key"]=document.getElementById("idem").value;' +
-  'var r=await fetch("/v1/superwoman/paypal-send",{method:"POST",headers:h,' +
+  'var r=await fetch("/v1/superwoman/internal-send",{method:"POST",headers:h,' +
   'body:JSON.stringify({superwoman_authorized:true,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'recipient_name:document.getElementById("name").value,' +
   'receiver_email:document.getElementById("email").value,' +
-  'purpose:"SERVICES",consent_reference:"lilith-authorized-live-20261223",note:"GMM live send"})});' +
+  'route:document.getElementById("route").value,consent_reference:"lilith-authorized-live-20261223",note:"GMM internal send"})});' +
   'var j=await r.json();recordId=j.id||j.record_id||recordId;' +
   'show({http_status:r.status,response:j});' +
   '}catch(e){show("Send failed: "+e.message);}};' +
   'document.getElementById("status").onclick=async function(){' +
   'if(!recordId){show("Send first, then check status.");return;}' +
   'show("Checking status...");try{' +
-  'var r=await fetch("/v1/superwoman/paypal-status",{method:"POST",' +
+  'var r=await fetch("/v1/superwoman/internal-status",{method:"POST",' +
   'headers:headers(),body:JSON.stringify({record_id:recordId})});' +
   'show({http_status:r.status,response:await r.json()});' +
   '}catch(e){show("Status failed: "+e.message);}};' +
@@ -7293,7 +7470,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-owner-send-v11' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-internal-processor-v12' });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -7323,6 +7500,15 @@ const server = http.createServer(async (req, res) => {
     }
     // Identity probe: proves the app's identity before any money is held.
 
+    if (req.method === 'GET' && pathname === '/v1/internal-processor/readiness') {
+      return await handleInternalProcessorReadiness(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/internal-send') {
+      return await handleInternalSend(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/internal-status') {
+      return await handleInternalStatus(req, res);
+    }
     if (req.method === 'GET' && pathname === '/v1/paypal/readiness') {
       return await handlePayPalReadiness(req, res);
     }

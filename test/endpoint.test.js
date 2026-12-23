@@ -2527,9 +2527,69 @@ test('owner send page: editable amount default 1500, blank recipient, token neve
   assert.match(html, /amount_minor:Math\.round/);
   assert.match(html, /type="password"/);
   assert.match(html, /gmm-live-20261223-1500-001/);
-  assert.match(html, /\/v1\/superwoman\/paypal-send/);
-  assert.match(html, /\/v1\/superwoman\/paypal-status/);
+  assert.match(html, /\/v1\/superwoman\/internal-send/);
+  assert.match(html, /\/v1\/superwoman\/internal-status/);
   assert.ok(!html.includes('localStorage'));
   assert.ok(!html.includes('sessionStorage'));
   assert.ok(!html.includes('@gmail.com'));
+});
+
+test('v12 internal processor: GMM balance to recipient GMM account, balanced, receipt last', async () => {
+  const { _collections } = require('../server.js');
+  _collections().accounts.push({ id: 'checking', type: 'checking',
+    balance_minor: 200000, currency: 'USD' });
+  const res = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v12-internal-1500-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
+      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      route: 'gmm_account' }) });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.internal_settled, true);
+  assert.equal(j.external_receipt_verified, false);
+  assert.equal(j.settlement_confirmed, false); // external, separate
+  assert.equal(j.processor.external_processor, null);
+  assert.deepEqual(Object.keys(j.processor.steps),
+    ['intent','authorize','reserve','orchestrate','route','ledger','reconcile','receipt']);
+  assert.equal(j.journal[0].debit_minor, 150000);
+  assert.equal(j.journal[1].credit_minor, 150000);
+  assert.equal(j.source_balance_after_minor, 50000);
+  assert.equal(j.recipient_balance_after_minor, 150000);
+  assert.ok(j.receipt && j.reconciled_at);
+  // idempotent replay moves nothing twice
+  const again = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v12-internal-1500-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
+      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      route: 'gmm_account' }) });
+  assert.equal((await again.json()).source_balance_after_minor, 50000);
+  const st = await fetch(base + '/v1/superwoman/internal-status', { method: 'POST',
+    headers: auth, body: JSON.stringify({ record_id: j.id }) });
+  assert.equal(st.status, 200);
+  assert.equal((await st.json()).internal_settled, true);
+});
+
+test('v12 out door: reserves to clearing, never fake delivered; insufficient refused', async () => {
+  const res = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v12-outdoor-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
+      recipient_name: 'Test Recipient', receiver_email: 'recipient@example.com',
+      route: 'out_door' }) });
+  assert.equal(res.status, 202);
+  const j = await res.json();
+  assert.equal(j.status, 'processing');
+  assert.equal(j.internal_settled, false);
+  assert.equal(j.external_recognition, 'pending_separate_not_claimed');
+  assert.equal(j.source_balance_after_minor, 40000);
+  const over = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'v12-over-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 999999,
+      receiver_email: 'recipient@example.com', route: 'gmm_account' }) });
+  assert.equal(over.status, 409);
+  assert.equal((await over.json()).error, 'GMM_BALANCE_INSUFFICIENT');
+  const noauth = await fetch(base + '/v1/superwoman/internal-send', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'v12-noauth-001' },
+    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 100,
+      receiver_email: 'recipient@example.com' }) });
+  assert.equal(noauth.status, 401);
 });
