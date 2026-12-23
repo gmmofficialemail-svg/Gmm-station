@@ -36,7 +36,7 @@ export const SENDING_ENV_REQUIREMENTS = Object.freeze([
   { name: 'GMM_STATION_VERIFY_PATH', external: 'Provider path that verifies the funded source account.' },
   { name: 'GMM_STATION_TRANSFER_PATH', external: 'Provider path that submits an outbound transfer.' },
   { name: 'GMM_STATION_STATUS_PATH', external: 'Provider path that returns transfer status by provider reference.' },
-  { name: 'RAIL_WORKLOAD_IDENTITY', external: 'Workload identity name confirmed by the provider; short-lived tokens only, no static key.' },
+  { name: 'RAIL_WORKLOAD_IDENTITY', external: 'Optional override; defaults to gmm-station-live (architecture 03 internal identity). Short-lived tokens only, no static key.' },
   { name: 'SETTLEMENT_RAIL_BASE_URL', external: 'Settlement feed / statement HTTPS base URL from the provider.' },
   { name: 'RAIL_GATEWAY_URL', external: 'Rail gateway HTTPS URL named in the authorized rail agreement.' },
   { name: 'GMM_FUNDING_SOURCE_ACCOUNT_REF', external: 'Reference of the funded institution source account (account itself opened/funded outside code).' },
@@ -49,7 +49,9 @@ const present = (env, name) => typeof env?.[name] === 'string' && env[name].trim
 
 export function validateSendingConfig(env = {}) {
   const forbidden = FORBIDDEN_STATIC.filter(n => present(env, n));
-  const missing = SENDING_ENV_REQUIREMENTS.map(r => r.name).filter(n => !present(env, n));
+  const missing = SENDING_ENV_REQUIREMENTS.map(r => r.name)
+    .filter(n => n !== 'RAIL_WORKLOAD_IDENTITY')
+    .filter(n => !present(env, n));
   const invalid = [];
   for (const n of ['GMM_STATION_API_BASE_URL', 'SETTLEMENT_RAIL_BASE_URL', 'RAIL_GATEWAY_URL']) {
     if (!present(env, n)) continue;
@@ -84,7 +86,7 @@ export class HttpSendingProviderAdapter {
     this.providerId = 'env-configured-https-rail';
   }
   async #call(path, { method = 'POST', body = null, idempotencyKey = null } = {}) {
-    const token = await this.tokenProvider({ identity: this.env.RAIL_WORKLOAD_IDENTITY, audience: 'gmm-sending' });
+    const token = await this.tokenProvider({ identity: this.env.RAIL_WORKLOAD_IDENTITY || 'gmm-station-live', audience: 'gmm-sending' });
     if (!token?.value || !token.expiresAt || Date.parse(token.expiresAt) <= Date.now()) {
       throw new Error('SENDING_WORKLOAD_IDENTITY_INVALID');
     }

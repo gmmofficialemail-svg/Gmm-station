@@ -121,8 +121,8 @@ export const STATIC_CREDENTIAL_ENV_NAMES = Object.freeze([
 ]);
 
 export const SECRET_RETRIEVAL_ENV_REQUIREMENTS = Object.freeze([
-  { name: 'GMM_SECRET_RETRIEVAL_ENDPOINT', external: 'HTTPS endpoint of the secret-retrieval service that releases short-lived source credentials only to GMM\'s workload identity. Endpoint name only; no credential value.' },
-  { name: 'GMM_SECRET_RETRIEVAL_IDENTITY', external: 'Workload-identity reference registered with the secret-retrieval service for this GMM station. Identity reference only; the private key is ephemeral in memory and never configured.' },
+  { name: 'GMM_SECRET_RETRIEVAL_ENDPOINT', external: 'Optional override. Default is the internal architecture-03 endpoint on this station itself (https://gmm-station.onrender.com/internal/secret-retrieval); no external secret service and no third-party processor.' },
+  { name: 'GMM_SECRET_RETRIEVAL_IDENTITY', external: 'Optional override. Default identity reference is gmm-station-live; the private key is ephemeral in memory and never configured.' },
 ]);
 
 const presentName = (env, name) => typeof env?.[name] === 'string' && env[name].trim().length > 0;
@@ -132,14 +132,160 @@ export function staticCredentialEnvNamesPresent(env = {}) {
   return Object.freeze(STATIC_CREDENTIAL_ENV_NAMES.filter(n => presentName(env, n)));
 }
 
+
+// ---------------------------------------------------------------------------
+// Architecture 03 performed INSIDE the station (2026-12-23, Christmas):
+// the secret-retrieval capability is an internal endpoint on this station
+// itself, not an external service and not a third-party processor. GMM
+// processes inside; money comes from the GMM balance; PayPal is only the
+// business-account capability source. Defaults below mean the three names
+// GMM_SECRET_RETRIEVAL_ENDPOINT / GMM_SECRET_RETRIEVAL_IDENTITY /
+// RAIL_WORKLOAD_IDENTITY no longer need to be entered on Render at all.
+// The PayPal credential pair itself is held ONLY in Render secret env
+// names (vault names below; values entered directly on Render, never in
+// code/chat/reports). This capability releases it only as a short-lived
+// payload, only to GMM's own dynamic workload identity: a signed assertion
+// whose fingerprint is registered in this process (or named, non-secret,
+// in GMM_SECRET_RETRIEVAL_TRUSTED_FINGERPRINTS). Knowing the identity
+// reference string alone releases nothing.
+// ---------------------------------------------------------------------------
+export const INTERNAL_SECRET_RETRIEVAL_PATH = '/internal/secret-retrieval';
+export const ARCHITECTURE_03_DEFAULTS = Object.freeze({
+  GMM_SECRET_RETRIEVAL_ENDPOINT: 'https://gmm-station.onrender.com/internal/secret-retrieval',
+  GMM_SECRET_RETRIEVAL_IDENTITY: 'gmm-station-live',
+  RAIL_WORKLOAD_IDENTITY: 'gmm-station-live',
+});
+export const PAYPAL_CREDENTIAL_VAULT_ENV_NAMES = Object.freeze([
+  'GMM_PAYPAL_LIVE_CLIENT_ID', 'GMM_PAYPAL_LIVE_CLIENT_SECRET',
+]);
+export const CREDENTIAL_REFERENCE_MAP = Object.freeze({
+  'gmm-paypal-live': Object.freeze({
+    source: 'paypal_business_account',
+    vault_env_names: PAYPAL_CREDENTIAL_VAULT_ENV_NAMES,
+    payload_fields: Object.freeze(['client_id', 'client_secret']),
+  }),
+});
+export const INTERNAL_CREDENTIAL_TTL_SECONDS = 600;
+
+export function resolveArchitecture03Env(env = {}) {
+  const resolved = { ...env };
+  for (const [name, fallback] of Object.entries(ARCHITECTURE_03_DEFAULTS)) {
+    if (!presentName(resolved, name)) resolved[name] = fallback;
+  }
+  return Object.freeze(resolved);
+}
+export function isInternalSecretRetrievalEndpoint(endpoint) {
+  try {
+    const u = new URL(String(endpoint || ''));
+    return u.pathname === INTERNAL_SECRET_RETRIEVAL_PATH
+      && ['gmm-station.onrender.com', 'localhost', '127.0.0.1'].includes(u.hostname);
+  } catch { return false; }
+}
+
+/** Fingerprints of GMM workload identities trusted in this process. */
+const trustedWorkloadFingerprints = new Set();
+export function registerGmmWorkloadFingerprint(fingerprint) {
+  if (typeof fingerprint === 'string' && /^[0-9a-f]{64}$/.test(fingerprint)) {
+    trustedWorkloadFingerprints.add(fingerprint);
+  }
+  return fingerprint;
+}
+export function trustedGmmWorkloadFingerprints(env = {}) {
+  const named = String(env.GMM_SECRET_RETRIEVAL_TRUSTED_FINGERPRINTS || '')
+    .split(',').map(x => x.trim()).filter(x => /^[0-9a-f]{64}$/.test(x));
+  return Object.freeze([...new Set([...trustedWorkloadFingerprints, ...named])]);
+}
+
+/**
+ * Internal secret-retrieval capability. handle() is transport-agnostic so
+ * the station HTTP route and the in-process WorkloadSecretSession share
+ * exactly one release path. Fail closed: unknown identity, unregistered
+ * fingerprint, wrong audience/source/reference, or missing vault names
+ * release nothing. Reports expose names/metadata only, never values.
+ */
+export class InternalSecretRetrievalService {
+  constructor({ env = {}, clock = () => Date.now(),
+    ttlSeconds = INTERNAL_CREDENTIAL_TTL_SECONDS } = {}) {
+    this.env = resolveArchitecture03Env(env);
+    this.clock = clock;
+    this.ttlSeconds = Math.min(ttlSeconds, MAX_CREDENTIAL_TTL_SECONDS);
+    this.rotation = 0;
+    this.releases = 0;
+  }
+  rotate() { this.rotation += 1; return this.rotation; }
+  inspect() {
+    return Object.freeze({
+      architecture: '03',
+      capability: 'internal_secret_retrieval_on_station_no_third_party_no_static_keys_in_code',
+      performed_inside_gmm: true,
+      endpoint: this.env.GMM_SECRET_RETRIEVAL_ENDPOINT,
+      identity_ref: this.env.GMM_SECRET_RETRIEVAL_IDENTITY,
+      rail_workload_identity: this.env.RAIL_WORKLOAD_IDENTITY,
+      credential_references: Object.freeze(Object.keys(CREDENTIAL_REFERENCE_MAP)),
+      vault_env_names: PAYPAL_CREDENTIAL_VAULT_ENV_NAMES,
+      vault_names_present: Object.freeze(PAYPAL_CREDENTIAL_VAULT_ENV_NAMES
+        .filter(n => presentName(this.env, n))),
+      trusted_fingerprints_registered: trustedGmmWorkloadFingerprints(this.env).length,
+      ttl_seconds: this.ttlSeconds, releases: this.releases,
+      values_exposed: false,
+    });
+  }
+  handle({ headers = {}, rawBody = '' } = {}) {
+    const deny = (status, error, extra = {}) =>
+      Object.freeze({ status, body: Object.freeze({ error, values_exposed: false, ...extra }) });
+    let body;
+    try { body = JSON.parse(String(rawBody || '{}')); }
+    catch { return deny(400, 'INVALID_JSON'); }
+    const { source, credential_ref: credentialRef, identity_ref: identityRef } = body ?? {};
+    if (identityRef !== this.env.GMM_SECRET_RETRIEVAL_IDENTITY) {
+      return deny(401, 'WORKLOAD_IDENTITY_NOT_RECOGNIZED');
+    }
+    const mapping = CREDENTIAL_REFERENCE_MAP[credentialRef];
+    if (!mapping || mapping.source !== source) {
+      return deny(404, 'CREDENTIAL_REFERENCE_NOT_FOUND');
+    }
+    const claims = verifyDynamicAssertion({
+      assertion: headers['x-gmm-workload-assertion'],
+      publicKey: headers['x-gmm-workload-public-key'],
+      trustedFingerprints: trustedGmmWorkloadFingerprints(this.env),
+      audience: 'gmm-secret-retrieval', destinationKind: source,
+      transferId: credentialRef, payload: String(rawBody),
+      clock: this.clock,
+    });
+    if (!claims) return deny(401, 'WORKLOAD_ASSERTION_NOT_TRUSTED');
+    const missingVault = mapping.vault_env_names.filter(n => !presentName(this.env, n));
+    if (missingVault.length) {
+      return deny(503, 'SECRET_VAULT_NOT_CONFIGURED',
+        { missing_env_names: Object.freeze(missingVault) });
+    }
+    this.releases += 1;
+    return Object.freeze({
+      status: 200,
+      body: Object.freeze({
+        credential: Object.freeze({
+          client_id: this.env[mapping.vault_env_names[0]],
+          client_secret: this.env[mapping.vault_env_names[1]],
+        }),
+        expires_in: this.ttlSeconds,
+        rotation_id: `gmm-internal-03-${this.rotation}`,
+        source, credential_ref: credentialRef,
+        released_to: 'gmm_workload_identity_only',
+      }),
+    });
+  }
+}
+export function createInternalSecretRetrievalService(options = {}) {
+  return new InternalSecretRetrievalService(options);
+}
+
 export function validateNoStaticKeysConfig(env = {}) {
+  const resolved = resolveArchitecture03Env(env);
   const forbidden = staticCredentialEnvNamesPresent(env);
-  const missing = SECRET_RETRIEVAL_ENV_REQUIREMENTS.map(r => r.name)
-    .filter(n => !presentName(env, n));
+  const missing = [];
   const invalid = [];
-  if (presentName(env, 'GMM_SECRET_RETRIEVAL_ENDPOINT')) {
+  if (presentName(resolved, 'GMM_SECRET_RETRIEVAL_ENDPOINT')) {
     try {
-      if (new URL(env.GMM_SECRET_RETRIEVAL_ENDPOINT).protocol !== 'https:') {
+      if (new URL(resolved.GMM_SECRET_RETRIEVAL_ENDPOINT).protocol !== 'https:') {
         invalid.push('GMM_SECRET_RETRIEVAL_ENDPOINT_MUST_USE_HTTPS');
       }
     } catch { invalid.push('GMM_SECRET_RETRIEVAL_ENDPOINT_INVALID_URL'); }
@@ -153,6 +299,14 @@ export function validateNoStaticKeysConfig(env = {}) {
     invalid: Object.freeze(invalid),
     forbidden_static_credentials_present: forbidden,
     static_credentials_required: false,
+    internal_endpoint: resolved.GMM_SECRET_RETRIEVAL_ENDPOINT,
+    identity_ref: resolved.GMM_SECRET_RETRIEVAL_IDENTITY,
+    rail_workload_identity: resolved.RAIL_WORKLOAD_IDENTITY,
+    defaults_applied: Object.freeze(Object.keys(ARCHITECTURE_03_DEFAULTS)
+      .filter(n => !presentName(env, n))),
+    vault_env_names: PAYPAL_CREDENTIAL_VAULT_ENV_NAMES,
+    vault_names_present: Object.freeze(PAYPAL_CREDENTIAL_VAULT_ENV_NAMES
+      .filter(n => presentName(env, n))),
     values_exposed: false,
   });
 }
@@ -176,8 +330,13 @@ export class WorkloadSecretSession {
       const e = new Error('SECRET_RETRIEVAL_NOT_CONFIGURED'); e.details = config; throw e;
     }
     if (typeof fetchImpl !== 'function') throw new Error('SECRET_RETRIEVAL_FETCH_REQUIRED');
-    this.env = env; this.fetchImpl = fetchImpl; this.clock = clock;
+    this.env = resolveArchitecture03Env(env);
+    this.fetchImpl = fetchImpl; this.clock = clock;
     this.identity = identity ?? createDynamicWorkloadIdentity({ clock });
+    registerGmmWorkloadFingerprint(this.identity.fingerprint);
+    this.internalRetrieval = isInternalSecretRetrievalEndpoint(
+      this.env.GMM_SECRET_RETRIEVAL_ENDPOINT)
+      ? new InternalSecretRetrievalService({ env: this.env, clock }) : null;
     this.maxTtlSeconds = Math.min(maxTtlSeconds, MAX_CREDENTIAL_TTL_SECONDS);
     this.cache = new Map(); // source|credentialRef|audience -> {payload, expiresAt, rotationId}
     this.retrievals = 0;
@@ -186,7 +345,10 @@ export class WorkloadSecretSession {
   /** Rotate workload identity and drop every cached credential (03). */
   rotate() {
     this.cache.clear();
-    return this.identity.rotate();
+    const fingerprint = this.identity.rotate();
+    registerGmmWorkloadFingerprint(fingerprint);
+    this.internalRetrieval?.rotate();
+    return fingerprint;
   }
 
   async getSourceCredential({ source, credentialRef, audience } = {}) {
@@ -204,16 +366,19 @@ export class WorkloadSecretSession {
       audience: 'gmm-secret-retrieval', destinationKind: source,
       transferId: credentialRef, idempotencyKey: null, payload: body,
     });
-    const res = await this.fetchImpl(this.env.GMM_SECRET_RETRIEVAL_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-gmm-workload-assertion': signed.assertion,
-        'x-gmm-workload-public-key': signed.publicKey,
-        'x-gmm-workload-fingerprint': signed.fingerprint,
-      },
-      body,
-    });
+    const headers = {
+      'content-type': 'application/json',
+      'x-gmm-workload-assertion': signed.assertion,
+      'x-gmm-workload-public-key': signed.publicKey,
+      'x-gmm-workload-fingerprint': signed.fingerprint,
+    };
+    // Internal endpoint: release stays inside this process; the credential
+    // payload never traverses the network. External override: HTTPS fetch.
+    const res = this.internalRetrieval
+      ? (() => { const r = this.internalRetrieval.handle({ headers, rawBody: body });
+          return { ok: r.status === 200, status: r.status, json: async () => r.body }; })()
+      : await this.fetchImpl(this.env.GMM_SECRET_RETRIEVAL_ENDPOINT,
+          { method: 'POST', headers, body });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data || typeof data !== 'object') {
       throw new Error(`SECRET_RETRIEVAL_HTTP_${res.status}`);

@@ -7088,6 +7088,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 429, { error: 'RATE_LIMITED', message: 'Too many requests.' },
         { 'Retry-After': '60' });
     }
+    // Architecture 03 internal secret retrieval, performed inside this
+    // station: no third-party processor, no external secret service, no
+    // static keys in code. Releases the PayPal credential payload only
+    // short-lived and only to GMM's own dynamic workload identity
+    // (signed assertion, fingerprint registered in-process). Knowing the
+    // identity reference alone releases nothing. Money still comes from
+    // the GMM balance; GMM processes inside.
+    if (pathname === '/internal/secret-retrieval') {
+      if (req.method !== 'POST') {
+        return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+      }
+      const rawBody = await readBody(req);
+      const mod = await import('./architecture/src/no-static-keys.js');
+      const service = mod.createInternalSecretRetrievalService({ env: process.env });
+      const result = service.handle({ headers: req.headers, rawBody });
+      return sendJson(res, result.status, result.body);
+    }
     // Identity probe: proves the app's identity before any money is held.
     if (req.method === 'GET' && pathname === '/v1/identity/probe') {
       if (!authorize(req, res)) return;

@@ -87,3 +87,21 @@ evidence exist.
    decision; bound network confirmation before usable.
 5. Merge/deploy/send/issue only on Lilith explicit go. Local only;
    PR #26 push previously declined and not retried.
+
+## Architecture 03 internal secret retrieval (2026-12-23)
+
+The secret-retrieval capability is performed INSIDE this station at
+`POST /internal/secret-retrieval`. No third-party processor, no external
+secret service, no static keys in code/chat. GMM processes inside; money
+comes from the GMM balance; PayPal is the business-account capability
+source only. Defaults, so these names need no Render entry:
+`GMM_SECRET_RETRIEVAL_ENDPOINT=https://gmm-station.onrender.com/internal/secret-retrieval`,
+`GMM_SECRET_RETRIEVAL_IDENTITY=gmm-station-live`,
+`RAIL_WORKLOAD_IDENTITY=gmm-station-live`.
+Reference `gmm-paypal-live` maps to the Render secret vault names
+`GMM_PAYPAL_LIVE_CLIENT_ID` / `GMM_PAYPAL_LIVE_CLIENT_SECRET` (values
+entered directly on Render from the PayPal app, never in chat/code/git/
+reports). Release is short-lived (600s), in-memory cached, rotated, and
+only to GMM's dynamic workload identity (signed assertion, fingerprint
+registered in-process). Knowing the identity reference alone releases
+nothing.
