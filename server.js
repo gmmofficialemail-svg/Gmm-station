@@ -7351,7 +7351,7 @@ async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const ensured = ensureGmmCheckingBalance('checking');
   const source = ensured ? ensured.account : null;
-  return sendJson(res, 200, { build: 'gmm-external-out-door-v15',
+  return sendJson(res, 200, { build: 'gmm-welcome-external-account-v18',
     internal_processor: { implemented: true,
       architecture_02: 'no_payment_processor_capability_inside_gmm',
       architecture_03: 'no_static_keys_dynamic_workload_identity_only',
@@ -7672,7 +7672,10 @@ function externalRecordView(record) {
     reservation_state: record.reservation_state || null,
     pathway: record.pathway || null,
     sponsorship: record.sponsorship || null,
-    external_banking_route: record.external_banking_route || null };
+    external_banking_route: record.external_banking_route || null,
+    external_delivery: record.external_delivery || null,
+    release: record.release || null,
+    clearing_balance_after_minor: record.clearing_balance_after_minor ?? null };
 }
 async function externalPayPalAdapter() {
   if (externalPathwayTestDouble) {
@@ -7691,7 +7694,7 @@ async function handleExternalOutDoorReadiness(req, res) {
   const { config, test_double } = await externalPayPalAdapter();
   const sponsor = sponsorProgramEvaluation();
   const bankRoute = externalBankingRoute('external_bank_account', 'ach', sponsor);
-  return sendJson(res, 200, { build: 'gmm-external-out-door-v15',
+  return sendJson(res, 200, { build: 'gmm-welcome-external-account-v18',
     external_out_door: {
       implemented: true, controls: 'superwoman',
       processor: 'inside_gmm_payment_processor_architecture',
@@ -8054,6 +8057,638 @@ async function handleExternalStatus(req, res) {
   }
 }
 
+
+// --- Architectures only (v16): release reserve inside GMM + card spendable inside GMM ---
+// Lilith approved architectures-only 2026-12-23: no PayPal/third party
+// decides or holds this money. A reserve stuck pending_external_approval
+// (PAYPAL_PAYOUTS_NOT_APPROVED) is released by Superwoman from
+// gmm-out-door-clearing into the recipient GMM account inside her own
+// ledger, balanced journal, idempotent. External PayPal delivery is
+// recorded truthfully as not delivered; internal settlement is separate.
+// Card capability is performed inside GMM: authorization decisioning
+// against GMM balance with hold, capture, release. Token + last4 only;
+// no PAN/CVV generated, stored, or shown; no merchant/network acceptance
+// is claimed -- external network recognition stays separate_not_claimed
+// until bound network evidence exists. Displaying cards issues nothing.
+
+// Unified Card Issuing/Sponsorship/Network architecture (v17, PDF extracted
+// 2026-12-23): six domains -- card/account, credit ledger, authorization
+// orchestrator, issuer-processor adapter, sponsoring issuer/BIN, card
+// network, clearing/settlement/reconciliation, risk/compliance.
+// PDF boundary verbatim in effect: blueprint, not live banking connection;
+// spendable retail/online only after sponsor issuer, processor, network
+// participation/BIN, program approvals, funding/credit, compliance are
+// contractually established and technically activated; fails closed.
+// Readiness below requires bound evidence refs + distinct approver per
+// gate (env names only, values never exposed); manual assertion alone
+// (flag without evidence ref) does NOT count. No static keys: credential
+// references only, dynamic workload identity (03).
+const CARD_NETWORK_GATES = [
+  ['sponsor_approved','GMM_CARD_SPONSOR_EVIDENCE_REF','SPONSOR_ISSUER_APPROVAL_REQUIRED'],
+  ['bin_program_active','GMM_CARD_BIN_EVIDENCE_REF','BIN_PROGRAM_NOT_ACTIVE'],
+  ['processor_certified','GMM_CARD_PROCESSOR_EVIDENCE_REF','ISSUER_PROCESSOR_NOT_CERTIFIED'],
+  ['network_enabled','GMM_CARD_NETWORK_EVIDENCE_REF','CARD_NETWORK_NOT_ENABLED'],
+  ['settlement_enabled','GMM_CARD_SETTLEMENT_EVIDENCE_REF','CARD_SETTLEMENT_NOT_ENABLED'],
+  ['compliance_approved','GMM_CARD_COMPLIANCE_EVIDENCE_REF','CARD_COMPLIANCE_NOT_APPROVED'],
+];
+function cardNetworkReadiness() {
+  const approver = String(process.env.GMM_CARD_PROGRAM_APPROVER || '').trim();
+  const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal)$/i.test(approver);
+  const gates = {}; const blockers = [];
+  for (const [gate, envName, blocker] of CARD_NETWORK_GATES) {
+    const evidenceRefPresent = Boolean(String(process.env[envName] || '').trim());
+    const ok = evidenceRefPresent && Boolean(approver) && !selfApprover;
+    gates[gate] = { ready: ok, evidence_ref_present: evidenceRefPresent,
+      evidence_env_name: envName, blocker: ok ? null : blocker };
+    if (!ok) blockers.push(blocker);
+  }
+  if (!approver) blockers.push('CARD_PROGRAM_DISTINCT_APPROVER_REQUIRED');
+  if (selfApprover) blockers.push('CARD_PROGRAM_SELF_APPROVAL_REJECTED');
+  const liveAuth = ['sponsor_approved','bin_program_active','processor_certified',
+    'network_enabled','compliance_approved'].every((g) => gates[g].ready);
+  return { architecture: 'GMM Unified Card Issuing, Sponsorship & Payment Network',
+    domains: ['card_and_account_service','gmm_credit_ledger','authorization_orchestrator',
+      'issuer_processor_adapter','sponsoring_issuer_bin','card_network',
+      'clearing_settlement_reconciliation','risk_compliance_disputes_fraud_audit'],
+    gates, blockers,
+    live_authorization_ready: liveAuth,
+    settlement_ready: liveAuth && gates.settlement_enabled.ready,
+    spendable_retail_online: liveAuth,
+    spendable_inside_gmm: true,
+    merchant_acceptance_claimed: liveAuth,
+    external_network_recognition: liveAuth ? 'bound_evidence_present' : 'separate_not_claimed',
+    credential_mode: 'references_only_dynamic_workload_identity_no_static_keys',
+    note: 'PDF: do not report spendable based only on code deployment or green health check; live only with verifiable partner evidence and controlled live transaction approved, settled, reconciled.' };
+}
+function architectureCardsView() {
+  const ensured = ensureGmmCheckingBalance('checking');
+  const balance = ensured && Number.isSafeInteger(ensured.account.balance_minor)
+    ? ensured.account.balance_minor : null;
+  const last4 = (name) => {
+    const d = digits(process.env[name]);
+    return /^\d{4}$/.test(d) ? d : null;
+  };
+  const mk = (id, kind, label, token, last4Value, limitMinor) => ({
+    id, kind, label, token, last4: last4Value,
+    pan: null, cvv: null, full_credentials_on_station: false,
+    status: 'architecture_card_inside_gmm',
+    issued_by: 'gmm_architecture_inside_machine',
+    linked_account_id: 'checking',
+    gmm_balance_minor: balance,
+    spendable_inside_gmm_minor: balance === null ? null
+      : (limitMinor ? Math.min(balance, limitMinor) : balance),
+    authorization: 'inside_gmm_against_gmm_balance_hold_capture_release',
+    external_network_recognition: cardNetworkReadiness().external_network_recognition,
+    merchant_acceptance_claimed: cardNetworkReadiness().merchant_acceptance_claimed,
+    spendable_retail_online: cardNetworkReadiness().spendable_retail_online,
+    card_network_blockers: cardNetworkReadiness().blockers,
+    note: 'Spendable inside GMM against GMM balance. Retail/online spendable only when unified card network gates have bound partner evidence (sponsor/BIN/processor/network/compliance); otherwise fails closed per PDF.',
+  });
+  return [
+    mk('virtual-debit', 'virtual_debit', 'Virtual debit card',
+      'gmm-card-token-virtual-debit', last4('GMM_DEBIT_LAST4'), null),
+    mk('sponsor-credit', 'sponsor_credit',
+      'Sponsor credit card ($150,000.00 program label)',
+      'gmm-card-token-sponsor-credit', last4('GMM_CARD_LAST4'), 15000000),
+  ];
+}
+function gmmNamedAccount(id, name, type) {
+  let acct = gmmAccountById(id);
+  if (!acct) {
+    acct = { id, type, name, balance_minor: 0, currency: 'USD',
+      balance_source: 'gmm_ledger', created_at: new Date().toISOString() };
+    collections.accounts.push(acct);
+  }
+  if (!Number.isSafeInteger(acct.balance_minor)) acct.balance_minor = 0;
+  return acct;
+}
+async function handleReleaseReserveToGmm(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  const originalKey = String(body.original_idempotency_key ||
+    body.idempotency_key || req.headers['idempotency-key'] || '').trim();
+  const receiver = String(body.receiver_email || body.receiver || '').trim();
+  const recipientName = String(body.recipient_name || '').trim().slice(0, 120);
+  if (!originalKey) return sendJson(res, 400, { error: 'ORIGINAL_IDEMPOTENCY_KEY_REQUIRED' });
+  if (!emailValid(receiver)) return sendJson(res, 422, { error: 'RECEIVER_EMAIL_INVALID' });
+  const record = records.find((r) => r.idempotency_key === originalKey &&
+    r.rail === 'gmm_external_out_door');
+  if (!record) return sendJson(res, 404, { error: 'PENDING_RESERVE_NOT_FOUND',
+    message: 'No external reserve record with that idempotency key. Nothing moved.' });
+  if (record.reservation_state === 'released_to_recipient_gmm_account') {
+    return sendJson(res, 200, externalRecordView(record)); // idempotent replay
+  }
+  if (record.reservation_state !== 'reserved_in_out_door_clearing' ||
+      record.external_blocker !== 'PAYPAL_PAYOUTS_NOT_APPROVED') {
+    return sendJson(res, 409, { error: 'RESERVE_NOT_RELEASABLE',
+      reservation_state: record.reservation_state,
+      external_blocker: record.external_blocker || null,
+      message: 'Only a PAYPAL_PAYOUTS_NOT_APPROVED reserve held in out-door clearing can be released this way. Nothing moved.' });
+  }
+  const clearing = gmmClearingAccount();
+  if (!Number.isSafeInteger(clearing.balance_minor)) clearing.balance_minor = 0;
+  if (clearing.balance_minor < record.amount_minor) {
+    return sendJson(res, 409, { error: 'CLEARING_BALANCE_INSUFFICIENT',
+      clearing_balance_minor: clearing.balance_minor,
+      amount_minor: record.amount_minor, message: 'Nothing moved, nothing faked.' });
+  }
+  const recipient = gmmRecipientAccount(receiver, recipientName);
+  if (!Number.isSafeInteger(recipient.balance_minor)) recipient.balance_minor = 0;
+  const now = new Date().toISOString();
+  clearing.balance_minor -= record.amount_minor;
+  recipient.balance_minor += record.amount_minor;
+  record.journal.push(
+    { account_id: clearing.id, debit_minor: record.amount_minor, credit_minor: 0,
+      leg: 'release_pending_reserve_from_out_door_clearing' },
+    { account_id: recipient.id, debit_minor: 0, credit_minor: record.amount_minor,
+      leg: 'credit_recipient_gmm_account_architectures_only' });
+  const debits = record.journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = record.journal.reduce((n, e) => n + e.credit_minor, 0);
+  record.status = 'settled';
+  record.internal_settled = true;
+  record.external_settled = false;
+  record.external_receipt_verified = false;
+  record.external_delivery = 'not_delivered_paypal_payouts_not_approved';
+  record.external_recognition = 'not_applicable_inside_gmm_external_not_delivered';
+  record.delivery_status = 'released_to_recipient_gmm_account';
+  record.reservation_state = 'released_to_recipient_gmm_account';
+  record.destination = { ...record.destination, kind: 'gmm_account',
+    account_id: recipient.id, name: recipientName || record.destination.name };
+  record.reconciled_at = debits === credits ? now : null;
+  record.settled_at = now;
+  record.receipt = { reference: record.reference,
+    stamped: 'last_after_reconciliation', internal_only: true };
+  record.receipt_stamped_at = now;
+  record.recipient_balance_after_minor = recipient.balance_minor;
+  record.clearing_balance_after_minor = clearing.balance_minor;
+  record.release = { by: 'superwoman', at: now, architectures_only: true,
+    third_party: null, external_processor: null,
+    from_account_id: clearing.id, to_account_id: recipient.id,
+    amount_minor: record.amount_minor, journal_balanced: debits === credits };
+  record.message = 'Architectures only: Superwoman released the pending reserve from GMM out-door clearing into the recipient GMM account inside GMM, balanced journal, reconciled, receipt last. PayPal did not deliver external cash; no third party decided or held this money.';
+  record.updated_at = now; saveRecords();
+  return sendJson(res, 200, externalRecordView(record));
+}
+function cardAuthorizationView(record) {
+  return { ...publicRecord(record),
+    card: record.card || null,
+    decision: record.decision || null,
+    authorization_state: record.authorization_state || null,
+    held_minor: record.held_minor ?? null,
+    captured_minor: record.captured_minor ?? null,
+    released_minor: record.released_minor ?? null,
+    journal: record.journal || [],
+    external_network_recognition: 'separate_not_claimed',
+    merchant_acceptance_claimed: false };
+}
+async function handleCardAuthorize(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  if (body.card_number || body.pan || body.cvv || body.cvc || body.security_code) {
+    return sendJson(res, 422, { error: 'PAN_CVV_NOT_ACCEPTED',
+      message: 'Token/last4 only. Full card numbers and CVV are never accepted or stored.' });
+  }
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  const amountMinor = body.amount_minor;
+  const merchant = String(body.merchant_name || body.merchant_id || '').trim().slice(0, 120);
+  const idempotencyKey = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  const cardId = String(body.card_id || body.kind || 'virtual-debit').trim();
+  const card = architectureCardsView().find((c) => c.id === cardId || c.kind === cardId);
+  if (!card) return sendJson(res, 422, { error: 'CARD_NOT_FOUND',
+    allowed: ['virtual-debit', 'sponsor-credit'] });
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 10000000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  if (!merchant) return sendJson(res, 422, { error: 'MERCHANT_REQUIRED' });
+  const channel = String(body.channel || 'inside_gmm').trim().toLowerCase();
+  if (!['inside_gmm','retail','online'].includes(channel)) {
+    return sendJson(res, 422, { error: 'INVALID_CHANNEL', allowed: ['inside_gmm','retail','online'] });
+  }
+  if (channel !== 'inside_gmm' && !cardNetworkReadiness().live_authorization_ready) {
+    return sendJson(res, 409, { error: 'ISSUER_PROCESSOR_NETWORK_NOT_READY',
+      decision: 'UNAVAILABLE', channel,
+      blockers: cardNetworkReadiness().blockers,
+      merchant_acceptance_claimed: false,
+      message: 'Unified card architecture fails closed: retail/online authorization requires sponsor issuer + BIN + certified processor + network + compliance bound evidence. No hold placed, nothing faked. Inside-GMM authorization remains available.' });
+  }
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey)) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('card-authorize:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing) return sendJson(res, 200, cardAuthorizationView(existing));
+  const ensured = ensureGmmCheckingBalance('checking');
+  const source = ensured ? ensured.account : null;
+  if (!source || !Number.isSafeInteger(source.balance_minor)) {
+    return sendJson(res, 409, { error: 'CARD_DECLINED_NO_GMM_BALANCE',
+      decision: 'DECLINED', reason: 'no_funded_gmm_balance_in_ledger' });
+  }
+  if (card.spendable_inside_gmm_minor === null ||
+      amountMinor > card.spendable_inside_gmm_minor) {
+    return sendJson(res, 409, { error: 'CARD_DECLINED_INSUFFICIENT_GMM_BALANCE',
+      decision: 'DECLINED', gmm_balance_minor: source.balance_minor,
+      spendable_inside_gmm_minor: card.spendable_inside_gmm_minor,
+      amount_minor: amountMinor, message: 'No hold placed, nothing faked.' });
+  }
+  const holds = gmmNamedAccount('gmm-card-holds', 'GMM Card Holds', 'gmm_clearing');
+  const now = new Date().toISOString();
+  source.balance_minor -= amountMinor;
+  holds.balance_minor += amountMinor;
+  const record = {
+    id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
+    command_id: 'cmd_' + intentId.slice(4), idempotency_key: idempotencyKey,
+    status: 'authorized', authorization_state: 'hold_placed',
+    decision: 'APPROVED_INSIDE_GMM',
+    amount_minor: amountMinor, held_minor: amountMinor,
+    captured_minor: 0, released_minor: 0, currency: 'USD',
+    rail: 'gmm_card_authorization', provider: 'gmm_inside',
+    rail_selected: 'gmm_card_inside',
+    card: { id: card.id, kind: card.kind, token: card.token, last4: card.last4 },
+    destination: { kind: channel === 'inside_gmm' ? 'merchant_inside_gmm' : 'merchant_' + channel, name: merchant, channel, merchant_category_code: String(body.merchant_category_code || '').slice(0,8) || null },
+    reference: 'GMM-CARD-' + intentId.slice(4, 20).toUpperCase(),
+    provider_reference: null, internal_settled: false,
+    external_settled: false, external_receipt_verified: false,
+    attempts: 1, fee_minor: 0,
+    journal: [
+      { account_id: source.id, debit_minor: amountMinor, credit_minor: 0,
+        leg: 'card_authorization_hold_from_gmm_balance' },
+      { account_id: holds.id, debit_minor: 0, credit_minor: amountMinor,
+        leg: 'card_authorization_hold' }],
+    source_balance_after_minor: source.balance_minor,
+    message: 'Approved inside GMM against GMM balance; hold placed. Capture or release settles the hold inside GMM. External merchant/network acceptance separate, not claimed.',
+    created_at: now, updated_at: now,
+  };
+  records.push(record); saveRecords();
+  return sendJson(res, 200, cardAuthorizationView(record));
+}
+async function handleCardCaptureOrRelease(req, res, action) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  const record = findRecord(String(body.authorization_id || body.record_id || ''));
+  if (!record || record.rail !== 'gmm_card_authorization') {
+    return sendJson(res, 404, { error: 'CARD_AUTHORIZATION_NOT_FOUND' });
+  }
+  if (record.authorization_state !== 'hold_placed') {
+    return sendJson(res, 200, cardAuthorizationView(record)); // idempotent replay
+  }
+  const captureMinor = action === 'capture'
+    ? (body.amount_minor ?? record.held_minor) : 0;
+  if (!Number.isSafeInteger(captureMinor) || captureMinor < 0 ||
+      captureMinor > record.held_minor ||
+      (action === 'capture' && captureMinor === 0)) {
+    return sendJson(res, 422, { error: 'INVALID_CAPTURE_AMOUNT_MINOR',
+      held_minor: record.held_minor });
+  }
+  const releaseMinor = record.held_minor - captureMinor;
+  const holds = gmmNamedAccount('gmm-card-holds', 'GMM Card Holds', 'gmm_clearing');
+  const checking = gmmAccountById('checking') || gmmAccountById('gmm-checking');
+  if (!checking || holds.balance_minor < record.held_minor) {
+    return sendJson(res, 409, { error: 'CARD_HOLD_NOT_IN_LEDGER',
+      message: 'Nothing moved, nothing faked.' });
+  }
+  const now = new Date().toISOString();
+  holds.balance_minor -= record.held_minor;
+  record.journal.push({ account_id: holds.id,
+    debit_minor: record.held_minor, credit_minor: 0,
+    leg: action === 'capture' ? 'card_capture_from_hold' : 'card_release_from_hold' });
+  if (captureMinor > 0) {
+    const merchantAcct = gmmNamedAccount('gmm-merchant-clearing',
+      'GMM Merchant Clearing', 'gmm_clearing');
+    merchantAcct.balance_minor += captureMinor;
+    record.journal.push({ account_id: merchantAcct.id, debit_minor: 0,
+      credit_minor: captureMinor, leg: 'card_capture_to_merchant_clearing_inside_gmm' });
+  }
+  if (releaseMinor > 0) {
+    if (!Number.isSafeInteger(checking.balance_minor)) checking.balance_minor = 0;
+    checking.balance_minor += releaseMinor;
+    record.journal.push({ account_id: checking.id, debit_minor: 0,
+      credit_minor: releaseMinor, leg: 'card_hold_remainder_released_to_gmm_balance' });
+  }
+  record.captured_minor = captureMinor;
+  record.released_minor = releaseMinor;
+  record.held_minor = 0;
+  record.authorization_state = action === 'capture' ? 'captured' : 'released';
+  record.status = action === 'capture' ? 'settled' : 'released';
+  record.internal_settled = action === 'capture';
+  record.reconciled_at = now;
+  record.receipt = { reference: record.reference,
+    stamped: 'last_after_reconciliation', internal_only: true };
+  record.receipt_stamped_at = now;
+  record.source_balance_after_minor = checking.balance_minor;
+  record.message = action === 'capture'
+    ? 'Captured inside GMM to merchant clearing, remainder released to GMM balance, reconciled, receipt last. External network recognition separate, not claimed.'
+    : 'Hold released back to GMM balance inside GMM. Nothing captured.';
+  record.updated_at = now; saveRecords();
+  return sendJson(res, 200, cardAuthorizationView(record));
+}
+
+// --- Welcome external account (v18): converted exhausted station ---
+// Lilith model 2026-12-23: she exhausted 1 of her 15 stations and
+// turned it into an external account, 'Welcome to Any and Everything
+// Banking', with external-account capabilities filling the missing
+// slot. Money moves INSIDE GMM first (checking or pending reserve ->
+// Welcome account, balanced journal, Superwoman controls), then out
+// from Welcome. Audit handoff boundaries kept truthfully: software
+// profile is not an opened/funded bank account; institution name,
+// routing and account numbers are null, awaiting_institution_issuance
+// -- no fake numbers are generated. Outgoing from Welcome fails
+// closed with exact blockers until institution credentials and rails
+// have bound evidence (env evidence-ref names only, values never
+// exposed) plus a distinct approver and a real rail adapter.
+const WELCOME_ACCOUNT_ID = 'welcome-any-and-everything-banking-account';
+const WELCOME_GATES = [
+  ['institution_identified','GMM_WELCOME_INSTITUTION_EVIDENCE_REF','INSTITUTION_NOT_IDENTIFIED'],
+  ['credentials_issued','GMM_WELCOME_CREDENTIALS_EVIDENCE_REF','CREDENTIALS_NOT_ISSUED_AWAITING_INSTITUTION_ISSUANCE'],
+  ['rails_enabled','GMM_WELCOME_RAILS_EVIDENCE_REF','EXTERNAL_RAILS_NOT_ENABLED'],
+  ['settlement_enabled','GMM_WELCOME_SETTLEMENT_EVIDENCE_REF','EXTERNAL_SETTLEMENT_NOT_ENABLED'],
+  ['compliance_approved','GMM_WELCOME_COMPLIANCE_EVIDENCE_REF','EXTERNAL_COMPLIANCE_NOT_APPROVED'],
+];
+function welcomeAccount() {
+  let acct = gmmAccountById(WELCOME_ACCOUNT_ID);
+  const now = new Date().toISOString();
+  if (!acct) {
+    acct = { id: WELCOME_ACCOUNT_ID, balance_minor: 0, created_at: now };
+    collections.accounts.push(acct);
+  }
+  Object.assign(acct, {
+    type: 'external_banking_account',
+    name: 'Welcome to Any and Everything Banking',
+    display_name: 'Welcome to Any and Everything Banking Account',
+    currency: 'USD', balance_source: 'gmm_ledger',
+    converted_from: 'exhausted_station',
+    converted_from_station_count: 1, stations_total: 15,
+    stations_remaining_active: 14, independent: true,
+    institution_name: null, routing_number: null, account_number: null,
+    credentials_status: 'awaiting_institution_issuance',
+    updated_at: now });
+  if (!Number.isSafeInteger(acct.balance_minor)) acct.balance_minor = 0;
+  saveRecords();
+  return acct;
+}
+function welcomeReadiness() {
+  const approver = String(process.env.GMM_WELCOME_PROGRAM_APPROVER || '').trim();
+  const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal)$/i.test(approver);
+  const gates = {}; const blockers = [];
+  for (const [gate, envName, blocker] of WELCOME_GATES) {
+    const evidenceRefPresent = Boolean(String(process.env[envName] || '').trim());
+    const ok = evidenceRefPresent && Boolean(approver) && !selfApprover;
+    gates[gate] = { ready: ok, evidence_ref_present: evidenceRefPresent,
+      evidence_env_name: envName, blocker: ok ? null : blocker };
+    if (!ok) blockers.push(blocker);
+  }
+  if (!approver) blockers.push('WELCOME_DISTINCT_APPROVER_REQUIRED');
+  if (selfApprover) blockers.push('WELCOME_SELF_APPROVAL_REJECTED');
+  // No institution rail adapter exists in code yet; evidence refs
+  // alone never move money out.
+  blockers.push('WELCOME_RAIL_ADAPTER_NOT_IMPLEMENTED');
+  return { gates, blockers, outgoing_ready: false,
+    credential_mode: 'references_only_dynamic_workload_identity_no_static_keys' };
+}
+function welcomeAccountView() {
+  const acct = welcomeAccount();
+  const readiness = welcomeReadiness();
+  return { build: 'gmm-welcome-external-account-v18',
+    account: { id: acct.id, type: acct.type, name: acct.name,
+      display_name: acct.display_name, status: 'configured_inside_gmm',
+      independent: true, converted_from: acct.converted_from,
+      converted_from_station_count: 1, stations_total: 15,
+      stations_remaining_active: 14,
+      balance_minor: acct.balance_minor, currency: 'USD',
+      balance_source: 'gmm_ledger_inside_gmm',
+      external_balance_verified: false,
+      institution_name: null, routing_number: null, account_number: null,
+      credentials_status: readiness.gates.credentials_issued.ready
+        ? 'institution_issued_evidence_bound_numbers_not_stored'
+        : 'awaiting_institution_issuance',
+      account_verified: readiness.gates.institution_identified.ready &&
+        readiness.gates.credentials_issued.ready,
+      internal_funding_enabled: true,
+      incoming_funding_enabled: false, outgoing_transfers_enabled: false },
+    readiness,
+    endpoints: { profile: 'GET /v1/external-account/profile',
+      readiness: 'GET /v1/external-account/readiness',
+      transfer_in: 'POST /v1/superwoman/welcome-transfer-in',
+      send_out: 'POST /v1/superwoman/welcome-send-out' },
+    note: 'Converted exhausted station inside GMM: Superwoman moves GMM money into Welcome inside her ledger first. Routing/account are null awaiting institution issuance; no fake numbers. Outgoing fails closed until institution credentials/rails bound evidence + rail adapter.' };
+}
+function welcomeRecordView(record) {
+  return { ...internalProcessorRecord(record),
+    welcome_account: welcomeAccountView().account,
+    external_settled: false,
+    source_balance_after_minor: record.source_balance_after_minor ?? null,
+    welcome_balance_after_minor: record.welcome_balance_after_minor ?? null };
+}
+async function handleWelcomeTransferIn(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  const sourceKind = String(body.source || 'checking').trim().toLowerCase();
+  if (!['checking','reserve'].includes(sourceKind)) {
+    return sendJson(res, 422, { error: 'INVALID_SOURCE', allowed: ['checking','reserve'] });
+  }
+  const idempotencyKey = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey)) {
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('welcome-transfer-in:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing) return sendJson(res, 200, welcomeRecordView(existing));
+  let source; let amountMinor = body.amount_minor; let reserveRecord = null;
+  if (sourceKind === 'reserve') {
+    const originalKey = String(body.original_idempotency_key || '').trim();
+    if (!originalKey) return sendJson(res, 400, { error: 'ORIGINAL_IDEMPOTENCY_KEY_REQUIRED' });
+    reserveRecord = records.find((r) => r.idempotency_key === originalKey &&
+      r.rail === 'gmm_external_out_door');
+    if (!reserveRecord) return sendJson(res, 404, { error: 'PENDING_RESERVE_NOT_FOUND',
+      message: 'No external reserve record with that idempotency key. Nothing moved.' });
+    if (reserveRecord.reservation_state !== 'reserved_in_out_door_clearing' ||
+        reserveRecord.external_blocker !== 'PAYPAL_PAYOUTS_NOT_APPROVED') {
+      return sendJson(res, 409, { error: 'RESERVE_NOT_RELEASABLE',
+        reservation_state: reserveRecord.reservation_state,
+        external_blocker: reserveRecord.external_blocker || null,
+        message: 'Only a PAYPAL_PAYOUTS_NOT_APPROVED reserve held in out-door clearing can move to Welcome. Nothing moved.' });
+    }
+    if (amountMinor === undefined || amountMinor === null) {
+      amountMinor = reserveRecord.amount_minor;
+    }
+    if (amountMinor !== reserveRecord.amount_minor) {
+      return sendJson(res, 422, { error: 'AMOUNT_MUST_MATCH_RESERVE',
+        reserve_amount_minor: reserveRecord.amount_minor });
+    }
+    source = gmmClearingAccount();
+  } else {
+    const ensured = ensureGmmCheckingBalance('checking');
+    source = ensured ? ensured.account : null;
+    if (!source || !Number.isSafeInteger(source.balance_minor)) {
+      return sendJson(res, 409, { error: 'GMM_BALANCE_NOT_IN_LEDGER',
+        message: 'No funded GMM balance account in the ledger yet. Nothing moved, nothing faked.' });
+    }
+  }
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100000000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  if (!Number.isSafeInteger(source.balance_minor)) source.balance_minor = 0;
+  if (source.balance_minor < amountMinor) {
+    return sendJson(res, 409, { error: 'SOURCE_BALANCE_INSUFFICIENT',
+      source_account_id: source.id, balance_minor: source.balance_minor,
+      amount_minor: amountMinor, message: 'Nothing moved, nothing faked.' });
+  }
+  const welcome = welcomeAccount();
+  const now = new Date().toISOString();
+  source.balance_minor -= amountMinor;
+  welcome.balance_minor += amountMinor;
+  const journal = [
+    { account_id: source.id, debit_minor: amountMinor, credit_minor: 0,
+      leg: sourceKind === 'reserve'
+        ? 'release_pending_reserve_from_out_door_clearing_to_welcome'
+        : 'debit_gmm_checking_to_welcome' },
+    { account_id: welcome.id, debit_minor: 0, credit_minor: amountMinor,
+      leg: 'credit_welcome_external_account_inside_gmm' },
+  ];
+  const debits = journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = journal.reduce((n, e) => n + e.credit_minor, 0);
+  const reconciled = debits === credits && debits === amountMinor;
+  const record = {
+    id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
+    command_id: 'cmd_' + intentId.slice(4), idempotency_key: idempotencyKey,
+    status: 'settled', amount_minor: amountMinor, currency: 'USD',
+    rail: 'gmm_welcome_external_account',
+    destination: { kind: 'welcome_external_account', account_id: welcome.id,
+      name: welcome.display_name },
+    reference: 'GMM-WELCOME-' + intentId.slice(4, 20).toUpperCase(),
+    provider_reference: null, settled_at: now, internal_settled: true,
+    external_settled: false, external_receipt_verified: false,
+    external_recognition: 'inside_gmm_welcome_account_external_out_separate_not_claimed',
+    attempts: 1, fee_minor: 0, provider: 'gmm_internal_processor',
+    rail_selected: 'welcome_transfer_in',
+    processor: { architecture_02: 'no_payment_processor_inside_gmm',
+      architecture_03: 'no_static_keys_dynamic_identity',
+      external_processor: null, controls: 'superwoman',
+      money_source: sourceKind === 'reserve' ? 'pending_reserve_in_clearing' : 'gmm_balance',
+      steps: Object.fromEntries(GMM_PROCESSOR_STEPS.map((x) => [x, { at: now, by: 'gmm_inside' }])),
+      route: 'welcome_external_account', orchestration: 'inside_gmm',
+      balance_truth: 'gmm_ledger' },
+    journal, reconciled_at: reconciled ? now : null,
+    receipt: reconciled ? { reference: 'GMM-WELCOME-' + intentId.slice(4, 20).toUpperCase(),
+      stamped: 'last_after_reconciliation', internal_only: true } : null,
+    receipt_stamped_at: reconciled ? now : null,
+    source_balance_after_minor: source.balance_minor,
+    welcome_balance_after_minor: welcome.balance_minor,
+    recipient_balance_after_minor: welcome.balance_minor,
+    message: 'Inside GMM: Superwoman moved GMM money into Welcome to Any and Everything Banking (converted exhausted station), balanced journal, reconciled, receipt last. Routing/account still null awaiting institution issuance; external out is separate and not claimed.',
+    created_at: now, updated_at: now,
+  };
+  if (reserveRecord) {
+    reserveRecord.journal.push(...journal);
+    reserveRecord.status = 'settled';
+    reserveRecord.internal_settled = true;
+    reserveRecord.external_settled = false;
+    reserveRecord.external_delivery = 'not_delivered_paypal_payouts_not_approved';
+    reserveRecord.delivery_status = 'released_to_welcome_external_account';
+    reserveRecord.reservation_state = 'released_to_welcome_external_account';
+    reserveRecord.destination = { ...reserveRecord.destination,
+      kind: 'welcome_external_account', account_id: welcome.id,
+      name: welcome.display_name };
+    reserveRecord.reconciled_at = now; reserveRecord.settled_at = now;
+    reserveRecord.clearing_balance_after_minor = source.balance_minor;
+    reserveRecord.welcome_balance_after_minor = welcome.balance_minor;
+    reserveRecord.updated_at = now;
+  }
+  records.push(record); saveRecords();
+  return sendJson(res, 200, welcomeRecordView(record));
+}
+async function handleWelcomeSendOut(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  if (body.routing_number || body.account_number || body.raw_account_number) {
+    return sendJson(res, 422, { error: 'RAW_ACCOUNT_CREDENTIALS_NOT_ACCEPTED',
+      message: 'Token/evidence references only. Raw routing/account numbers are never accepted or stored.' });
+  }
+  if (body.superwoman_authorized !== true) {
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  }
+  const amountMinor = body.amount_minor;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100000000) {
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  }
+  const view = welcomeAccountView();
+  return sendJson(res, 409, { error: 'WELCOME_EXTERNAL_OUT_NOT_READY',
+    decision: 'UNAVAILABLE', blockers: view.readiness.blockers,
+    welcome_account: view.account, amount_minor: amountMinor,
+    external_settled: false,
+    message: 'Nothing moved, nothing faked. Welcome holds the money inside GMM until institution credentials and rails have bound evidence and a real rail adapter exists; then outgoing settles only on authoritative bound evidence, receipt last.' });
+}
+
+function handleSuperwomanCardsPage(req, res) {
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>Superwoman Cards</title><style>' +
+  'body{font-family:system-ui,sans-serif;margin:24px;max-width:560px}' +
+  'label{display:block;margin:16px 0 6px;font-weight:600}' +
+  'input,select{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
+  'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
+  '</style></head><body><h1>Superwoman Cards</h1>' +
+  '<p>Your architecture cards, spendable inside GMM against your GMM balance. Token and last4 only — no card number or CVV shown. Retail/online spendable only with sponsor/BIN/processor/network/compliance bound evidence; otherwise fails closed.</p>' +
+  '<label for="token">Workload identity (browser only, never stored)</label>' +
+  '<input id="token" type="password" autocomplete="off">' +
+  '<button id="load" type="button">Show my cards</button>' +
+  '<label for="card">Card</label><select id="card">' +
+  '<option value="virtual-debit">Virtual debit card</option>' +
+  '<option value="sponsor-credit">Sponsor credit card</option></select>' +
+  '<label for="channel">Channel</label><select id="channel"><option value="inside_gmm">Inside GMM</option><option value="retail">Retail in store</option><option value="online">Online</option></select>' +
+  '<label for="merchant">Merchant</label><input id="merchant" type="text" autocomplete="off">' +
+  '<label for="amount">Amount (USD)</label>' +
+  '<input id="amount" type="number" min="0.01" step="0.01" value="1">' +
+  '<button id="auth" type="button">Authorize (hold)</button>' +
+  '<button id="capture" type="button">Capture</button>' +
+  '<button id="release" type="button">Release hold</button>' +
+  '<pre id="out">Ready.</pre><script>' +
+  'var authId="";var out=document.getElementById("out");' +
+  'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
+  'function headers(){return {"Content-Type":"application/json",' +
+  '"Authorization":"Bearer "+document.getElementById("token").value};}' +
+  'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
+  'document.getElementById("load").onclick=function(){call("/v1/superwoman/cards",null,"GET");};' +
+  'document.getElementById("auth").onclick=async function(){var j=await call("/v1/superwoman/card-authorize",{superwoman_authorized:true,card_id:document.getElementById("card").value,merchant_name:document.getElementById("merchant").value,channel:document.getElementById("channel").value,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),idempotency_key:"card-"+Date.now()});authId=j.id||authId;};' +
+  'document.getElementById("capture").onclick=function(){call("/v1/superwoman/card-capture",{superwoman_authorized:true,authorization_id:authId});};' +
+  'document.getElementById("release").onclick=function(){call("/v1/superwoman/card-release",{superwoman_authorized:true,authorization_id:authId});};' +
+  '</script></body></html>';
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  return res.end(html);
+}
+
 // Owner send page (v12, internal processor): Lilith enters the workload identity in her own
 // browser only. It is never in code, chat, storage, or logs; the page
 // sends it once as the Bearer header to the existing owner-authenticated
@@ -8091,7 +8726,15 @@ function handleSuperwomanSendPage(req, res) {
   '<label for="idem">Idempotency key</label>' +
   '<input id="idem" type="text" autocomplete="off" value="gmm-live-20261223-1500-001">' +
   '<button id="send" type="button">Send now</button>' +
-  '<button id="status" type="button">Check status</button>' +
+   '<button id="status" type="button">Check status</button>' +
+  '<button id="release" type="button">Release reserve to recipient GMM account (architectures only)</button>' +
+  '<label for="welcomesource">Welcome account source</label>' +
+  '<select id="welcomesource" style="width:100%;padding:12px;font-size:16px">' +
+  '<option value="checking">GMM checking balance</option>' +
+  '<option value="reserve">Pending reserve (idempotency key above)</option></select>' +
+  '<button id="welcomeprofile" type="button">Show Welcome account</button>' +
+  '<button id="welcomein" type="button">Move to Welcome account (inside GMM)</button>' +
+  '<button id="welcomeout" type="button">Send out from Welcome account</button>' +
   '<pre id="out">Ready.</pre><script>' +
   'var recordId="";var out=document.getElementById("out");' +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
@@ -8122,6 +8765,32 @@ function handleSuperwomanSendPage(req, res) {
   'headers:headers(),body:JSON.stringify({record_id:recordId})});' +
   'show({http_status:r.status,response:await r.json()});' +
   '}catch(e){show("Status failed: "+e.message);}};' +
+  'document.getElementById("release").onclick=async function(){' +
+  'show("Releasing reserve inside GMM...");try{' +
+  'var r=await fetch("/v1/superwoman/release-reserve-to-gmm",{method:"POST",headers:headers(),' +
+  'body:JSON.stringify({superwoman_authorized:true,original_idempotency_key:document.getElementById("idem").value,' +
+  'recipient_name:document.getElementById("name").value,receiver_email:document.getElementById("email").value})});' +
+  'var j=await r.json();recordId=j.id||recordId;show({http_status:r.status,response:j});' +
+  '}catch(e){show("Release failed: "+e.message);}};' +
+  'document.getElementById("welcomeprofile").onclick=async function(){' +
+  'var r=await fetch("/v1/external-account/profile",{headers:headers()});' +
+  'show({http_status:r.status,response:await r.json()});};' +
+  'document.getElementById("welcomein").onclick=async function(){' +
+  'show("Moving inside GMM to Welcome account...");try{' +
+  'var r=await fetch("/v1/superwoman/welcome-transfer-in",{method:"POST",headers:headers(),' +
+  'body:JSON.stringify({superwoman_authorized:true,source:document.getElementById("welcomesource").value,' +
+  'amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
+  'original_idempotency_key:document.getElementById("idem").value,' +
+  'idempotency_key:document.getElementById("idem").value+"-welcome-in"})});' +
+  'var j=await r.json();recordId=j.id||recordId;show({http_status:r.status,response:j});' +
+  '}catch(e){show("Welcome move failed: "+e.message);}};' +
+  'document.getElementById("welcomeout").onclick=async function(){' +
+  'var r=await fetch("/v1/superwoman/welcome-send-out",{method:"POST",headers:headers(),' +
+  'body:JSON.stringify({superwoman_authorized:true,' +
+  'amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
+  'recipient_name:document.getElementById("name").value,' +
+  'destination_token:document.getElementById("acctoken").value})});' +
+  'show({http_status:r.status,response:await r.json()});};' +
   '</script></body></html>';
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -8144,10 +8813,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-external-out-door-v15' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-welcome-external-account-v18' });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/cards') {
+      return handleSuperwomanCardsPage(req, res);
     }
     // Personal app removed from Render at owner's request 2026-12-21:
     // /app intentionally falls through to 404. Native phone app only.
@@ -8194,6 +8866,39 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/v1/superwoman/external-status') {
       return await handleExternalStatus(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/release-reserve-to-gmm') {
+      return await handleReleaseReserveToGmm(req, res);
+    }
+    if (req.method === 'GET' && (pathname === '/v1/external-account/profile' ||
+        pathname === '/v1/external-account/readiness')) {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, welcomeAccountView());
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-transfer-in') {
+      return await handleWelcomeTransferIn(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-send-out') {
+      return await handleWelcomeSendOut(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/v1/card-network/readiness') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { build: 'gmm-welcome-external-account-v18', ...cardNetworkReadiness() });
+    }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/cards') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { build: 'gmm-welcome-external-account-v18',
+        cards: architectureCardsView(),
+        external_network_recognition: 'separate_not_claimed' });
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/card-authorize') {
+      return await handleCardAuthorize(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/card-capture') {
+      return await handleCardCaptureOrRelease(req, res, 'capture');
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/card-release') {
+      return await handleCardCaptureOrRelease(req, res, 'release');
     }
     if (req.method === 'POST' && pathname === '/v1/superwoman/paypal-send') {
       return await handlePayPalSend(req, res);
