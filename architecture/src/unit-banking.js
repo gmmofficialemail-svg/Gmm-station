@@ -1,12 +1,27 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const ROUTING_NUMBER = /^\d{9}$/;
-const ACCOUNT_NUMBER = /^\d{10,12}$/;
+const ACCOUNT_NUMBER = /^\d{5,17}$/;
 
 function headerValue(headers, name) {
   if (headers && typeof headers.get === 'function') return headers.get(name);
   const key = Object.keys(headers ?? {}).find(k => k.toLowerCase() === name.toLowerCase());
   return key ? String(headers[key]) : undefined;
+}
+
+function sanitizeUnitEvent(value) {
+  if (Array.isArray(value)) return value.map(sanitizeUnitEvent);
+  if (!value || typeof value !== 'object') return value;
+  const safe = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key.toLowerCase() === 'accountnumber') {
+      const accountNumber = String(item ?? '');
+      safe.accountNumberLast4 = ACCOUNT_NUMBER.test(accountNumber) ? accountNumber.slice(-4) : null;
+      continue;
+    }
+    safe[key] = sanitizeUnitEvent(item);
+  }
+  return safe;
 }
 
 function resourceData(document) {
@@ -172,7 +187,7 @@ export class UnitWebhookInbox {
         eventId: event.id,
         eventType: event.type,
         providerObjectId: objectId == null ? null : String(objectId),
-        rawPayload: event,
+        rawPayload: sanitizeUnitEvent(event),
         signatureVerifiedAt: new Date().toISOString()
       });
       results.push(stored);
@@ -285,8 +300,8 @@ export class UnitBankingService {
       const customer = await this.repository.findUnitCustomer(this.ownerId, customerId);
       if (!customer || customer.status !== 'active') throw new Error('UNIT_CUSTOMER_MAPPING_MISSING');
       const routingNumber = String(attributes.routingNumber ?? '');
-      const accountNumber = String(attributes.accountNumber ?? '');
-      if (!ROUTING_NUMBER.test(routingNumber) || !ACCOUNT_NUMBER.test(accountNumber)) {
+      const accountLast4 = String(attributes.accountNumberLast4 ?? '');
+      if (!ROUTING_NUMBER.test(routingNumber) || !/^\d{4}$/.test(accountLast4)) {
         throw new Error('UNIT_ACCOUNT_EVENT_CREDENTIALS_INVALID');
       }
       await this.repository.insertUnitAccountLink({
@@ -294,7 +309,7 @@ export class UnitBankingService {
         customerId,
         unitAccountId: accountId,
         routingNumber,
-        accountLast4: accountNumber.slice(-4),
+        accountLast4,
         status: 'open'
       });
       return { unitAccountId: accountId, mapped: true };
@@ -320,12 +335,14 @@ export class UnitBankingService {
   async readiness() {
     try {
       await this.requireIssuanceApproval();
-      return { configured: true, sponsorApprovalActive: true, accountIssuanceReady: true };
+      return { configured:true, apiConfigured:true, sponsorApprovalActive:true, issuanceAuthorizationGateOpen:true, apiConnectivity:'not_checked' };
     } catch (error) {
       return {
-        configured: true,
-        sponsorApprovalActive: false,
-        accountIssuanceReady: false,
+        configured:true,
+        apiConfigured:true,
+        sponsorApprovalActive:false,
+        issuanceAuthorizationGateOpen:false,
+        apiConnectivity:'not_checked',
         reason: String(error?.message ?? 'UNIT_SPONSOR_APPROVAL_UNAVAILABLE')
       };
     }
