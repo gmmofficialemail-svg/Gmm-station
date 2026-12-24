@@ -146,6 +146,8 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         outside_door_registry: readiness?.outsideDoorRegistry ?? null,
         settlement_account_configured: readiness?.settlementAccountConfigured === true,
         webhook_secret_configured: readiness?.webhookSecretConfigured === true,
+        unit_banking: readiness?.unitBanking ?? null,
+        unit_webhook_secret_configured: readiness?.unitWebhookSecretConfigured === true,
         outgoing_mode: 'direct_gmm_straight_shot',
         endpoint_status: readiness?.endpointStatus ?? 'direct_gmm_straight_shot',
         direct_ready: readiness?.directReady === true,
