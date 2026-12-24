@@ -2441,7 +2441,7 @@ test('direct straight shot: legacy in-flight display-mapped, manual endpoints 41
   assert.equal(res.status, 410);
   let j = await res.json();
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(j.destinations.venmo.missing[0], 'venmo_delivery_door_not_configured');
+  assert.equal(j.destinations.venmo.missing[0], 'venmo_full_direct_deposit_account_required_use_external_bank_account');
   assert.equal(j.architectures_total, 31);
 
   // Status display-maps the legacy record; stored state untouched.
@@ -2495,14 +2495,16 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   const j = await res.json();
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
   assert.equal(j.endpoint_status, 'direct_gmm_straight_shot');
-  assert.equal(j.direct_ready, false);
+  assert.equal(j.direct_ready, true); // v22 Welcome delivery door configured in code
   assert.equal(j.venmo_direct_ready, false);
   for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
     assert.equal(j.destinations[kind].endpoint_status, 'direct_gmm_to_' + kind, kind);
     assert.equal(j.destinations[kind].direct_ready, false, kind);
-    assert.equal(j.destinations[kind].missing[0], kind + '_delivery_door_not_configured', kind);
+    assert.equal(j.destinations[kind].missing[0], kind === 'venmo' ? 'venmo_full_direct_deposit_account_required_use_external_bank_account' : kind + '_delivery_door_not_configured', kind);
   }
   assert.equal(j.destinations.gmm_account.direct_ready, true);
+  assert.equal(j.destinations.external_bank_account.direct_ready, true);
+  assert.deepEqual(j.destinations.external_bank_account.missing, []);
   assert.equal(j.external_provider_in_code, false);
   assert.equal(j.architectures_total, 31);
   assert.ok(!JSON.stringify(j).includes('manual_external_submit'));
@@ -2570,7 +2572,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2784,7 +2786,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal(badEmail.status, 422);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.known_blocker,
@@ -2811,8 +2813,8 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
-  assert.equal(ready.external_out_door.institution.third_parties, 'none');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
+  assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
   assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, null);
   assert.equal(ready.external_out_door.destinations.external_bank_account.rail,
     'welcome_institution_inside_gmm');
@@ -2830,7 +2832,7 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   assert.equal(j.welcome_settled, true);
   assert.equal(j.external_settled, false);
   assert.match(j.external_recognition, /separate_not_claimed/);
-  assert.equal(j.third_parties, 'none');
+  assert.equal(j.third_party, 'welcome_to_any_and_everything_banking');
   assert.equal(j.welcome_balance_after_minor, 290000);
   assert.equal(welcome.balance_minor, 290000);
   assert.equal(checking.balance_minor, 200000);
@@ -2985,7 +2987,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -3047,7 +3049,7 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   if (welcome) welcome.balance_minor = 0;
   const prof = await (await fetch(base + '/v1/external-account/profile',
     { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-welcome-institution-v21');
+  assert.equal(prof.build, 'gmm-welcome-delivery-door-v22');
   assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
   assert.equal(prof.account.converted_from, 'exhausted_station');
   assert.equal(prof.account.stations_remaining_active, 14);
@@ -3216,7 +3218,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
   assert.match(page, /encrypted at rest/);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
   assert.match(ready.external_out_door.destinations.external_bank_account
     .destination_enrollment, /same_page_same_request/);
 });
@@ -3225,15 +3227,100 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
 test('v21 readiness: Welcome institution, no Increase/sponsor config needed', async () => {
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-welcome-institution-v21');
+  assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
   assert.equal(bank.configured, true);
   assert.equal(bank.activated, true);
   assert.equal(bank.blocker, null);
-  assert.equal(bank.third_parties, 'none');
+  assert.equal(bank.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(bank.direct_ready, true); assert.deepEqual(bank.direct_missing, []); assert.equal(bank.delivery_door.configured, true);
   assert.equal(ready.external_out_door.institution.sponsor_required, false);
   assert.match(ready.external_out_door.institution.routing_number, /^\d{9}$/);
   assert.match(ready.external_out_door.institution.account_number,
     /^\*\*\*\*\d{4}$/);
+});
+
+test('v22 Welcome delivery door: configured in code, debit exact, status/events, persistence', async () => {
+  const srv = require('../server.js');
+  const coll = srv._collections();
+  const welcome = coll.accounts.find((x) =>
+    x.id === 'welcome-any-and-everything-banking-account');
+  welcome.balance_minor = 1000000;
+  const ready = await (await fetch(base + '/v1/outgoing/readiness',
+    { headers: auth })).json();
+  assert.equal(ready.direct_ready, true);
+  const bankDoor = ready.destinations.external_bank_account;
+  assert.equal(bankDoor.configured, true);
+  assert.equal(bankDoor.direct_ready, true);
+  assert.deepEqual(bankDoor.missing, []);
+  assert.equal(bankDoor.delivery_door.role,
+    'third_party_external_institution');
+  assert.equal(bankDoor.delivery_door.other_third_parties, 'none');
+  const out = await fetch(base + '/v1/superwoman/welcome-send-out',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, amount_minor: 1000000,
+      recipient_name: 'Test Recipient', venmo_handle: '@Test-Recipient',
+      routing_number: '011000015', account_number: '555444333',
+      idempotency_key: 'v22-welcome-door-10000-001' }) });
+  assert.equal(out.status, 200);
+  const oj = await out.json();
+  assert.equal(oj.welcome_balance_after_minor, 0);
+  assert.equal(welcome.balance_minor, 0);
+  assert.equal(oj.dispatch.welcome_debited_minor, 1000000);
+  assert.equal(oj.delivery_door.direct_ready, true);
+  assert.equal(oj.third_party, 'welcome_to_any_and_everything_banking');
+  assert.equal(oj.external_settled, false);
+  assert.match(oj.external_recognition, /separate_not_claimed/);
+  const debits = oj.journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = oj.journal.reduce((n, e) => n + e.credit_minor, 0);
+  assert.equal(debits, credits); assert.equal(debits, 1000000);
+  // Idempotent replay: no second debit.
+  const replay = await fetch(base + '/v1/superwoman/welcome-send-out',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, amount_minor: 1000000,
+      recipient_name: 'Test Recipient', routing_number: '011000015',
+      account_number: '555444333',
+      idempotency_key: 'v22-welcome-door-10000-001' }) });
+  assert.equal(replay.status, 200);
+  assert.equal(welcome.balance_minor, 0);
+  // Status endpoint.
+  const st = await fetch(base + '/v1/superwoman/welcome-send-out/status',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      idempotency_key: 'v22-welcome-door-10000-001' }) });
+  assert.equal(st.status, 200);
+  const sj = await st.json();
+  assert.equal(sj.direct_ready, true);
+  assert.deepEqual(sj.direct_missing, []);
+  // Events: unbound credit refused, bound credit claimed, duplicate quarantined.
+  const unbound = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      event_id: 'v22-ev-unbound', type: 'destination_ledger_credit_confirmed',
+      idempotency_key: 'v22-welcome-door-10000-001',
+      amount_minor: 999, account_last4: '4333',
+      destination_reference: 'dest-ref-1' }) });
+  assert.equal(unbound.status, 422);
+  const bound = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      event_id: 'v22-ev-bound', type: 'destination_ledger_credit_confirmed',
+      idempotency_key: 'v22-welcome-door-10000-001',
+      amount_minor: 1000000, account_last4: '4333',
+      destination_reference: 'dest-ref-1' }) });
+  assert.equal(bound.status, 200);
+  assert.equal((await bound.json()).external_settled, true);
+  const dup = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      event_id: 'v22-ev-bound', type: 'destination_ledger_credit_confirmed',
+      idempotency_key: 'v22-welcome-door-10000-001',
+      amount_minor: 1000000, account_last4: '4333',
+      destination_reference: 'dest-ref-1' }) });
+  assert.equal((await dup.json()).duplicate, true);
+  // Persistence: record + balances are in the durable data file.
+  const stored = JSON.parse(fs.readFileSync(
+    process.env.GMM_STATION_DATA_FILE, 'utf8'));
+  assert.ok(stored.records.some((r) =>
+    r.idempotency_key === 'v22-welcome-door-10000-001'));
+  assert.equal(stored.collections.accounts.find((x) =>
+    x.id === 'welcome-any-and-everything-banking-account')
+    .balance_minor, 0);
+  assert.ok(!JSON.stringify(stored).includes('555444333'));
 });
