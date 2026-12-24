@@ -43,6 +43,7 @@ export { verifyGmmWebhook, VerifiedWebhookInbox } from './webhooks.js';
 export { SUPERWOMAN_ROUTE_PATHS, createSuperwomanRouteHandler } from './superwoman-routes.js';
 export { EntityOwnershipRegistry } from './ownership.js';
 export { SponsorshipRegistry } from './sponsorship.js';
+export { UnitApiClient, UnitWebhookInbox, UnitBankingService, verifyUnitWebhookSignature } from './unit-banking.js';
 export { AccountDirectory } from './accounts.js';
 export { TransferAuthorizationPolicy } from './authorization.js';
 export { ReconciliationService } from './reconciliation.js';
