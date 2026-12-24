@@ -38,6 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
+const BUILD = 'gmm-copycat-batch-integrated-v30'; // copycatting: GMM -> Welcome outside recognition/third party -> destination
 
 const PORT = Number(process.env.PORT || 8080);
 // v22 persistence: Render app dir is ephemeral across deploy/restart
@@ -136,7 +137,7 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   door: 'welcome_delivery_door',
   institution: 'Welcome to Any and Everything Banking',
   role: 'third_party_external_institution',
-  model: 'gmm_to_welcome_third_party_external_institution_to_destination',
+  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
   other_third_parties: 'none',
   configured: true, direct_ready: false, activated: false,
   recognized_origination: false,
@@ -150,7 +151,7 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   debit_rule: 'debit_welcome_balance_exactly_once_idempotent',
   settlement_rule: 'reserve_exact_pending_destination_recognition_no_settled_claim_without_bound_destination_credit',
   external_recognition:
-    'separate_not_claimed_destination_ledger_credit_only_when_destination_shows_it',
+    'welcome_to_any_and_everything_banking_destination_credit_only_when_destination_shows_it',
 });
 function welcomeDeliveryDoor() { return { ...WELCOME_DELIVERY_DOOR }; }
 // v25 (Lilith 2026-12-24): PayPal is only the capability source whose
@@ -167,7 +168,7 @@ const PAYOUT_CAPABILITY = Object.freeze({
   paypal_balance_required: false, paypal_settlement_authority: false,
   paypal_dispatch: false,
   authority: 'superwoman_gmm', controls: 'superwoman',
-  model: 'gmm_to_welcome_third_party_external_institution_to_destination',
+  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
   third_party: 'welcome_to_any_and_everything_banking',
   other_third_parties: 'none',
   steps: ['intent','authorize','reserve','dispatch','destination_credit','evidence','receipt'],
@@ -179,6 +180,361 @@ const PAYOUT_CAPABILITY = Object.freeze({
 });
 function payoutCapability() { return { ...PAYOUT_CAPABILITY,
   steps: [...PAYOUT_CAPABILITY.steps] }; }
+// v26 copycatting: Welcome routing/account capability copied inside
+// GMM/Welcome (institution identity, ABA issuance record, account
+// issuance masked, direct-deposit enrollment, ACH origination/Nacha
+// generation, settlement/reconciliation). Copying capability does not
+// manufacture recognition: direct_ready stays false until real
+// institution-issued numbers + recognized settlement access are bound
+// with evidence. No fake real claim.
+const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
+  capability: 'welcome_routing_account_capability_copied_inside_gmm',
+  copycatting: true, authority: 'superwoman_gmm', controls: 'superwoman',
+  institution: 'Welcome to Any and Everything Banking',
+  business_name: 'Welcome to Any and Everything',
+  role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
+  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  ein_present: true, ein_value_stored: false,
+  charter_status: 'not_chartered_by_software',
+  recognized_institution: false,
+  steps: ['institution_identity','aba_routing_issuance_record','account_issuance_masked','direct_deposit_enrollment','ach_origination','nacha_file_generation','settlement','reconciliation','bound_evidence','receipt_last'],
+  endpoints: {
+    read: 'GET /v1/superwoman/welcome-routing-account',
+    bind_real_numbers: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers',
+    direct_deposit_enroll: 'POST /v1/superwoman/welcome-routing-account/direct-deposit-enroll',
+    ach_originate: 'POST /v1/superwoman/welcome-routing-account/ach-originate',
+    settlement_evidence: 'POST /v1/superwoman/welcome-routing-account/settlement-evidence',
+  },
+  truth_rule: 'direct_ready_false_until_real_recognized_numbers_and_settlement_bound_with_evidence',
+});
+function welcomeCapabilityState() {
+  const acct = welcomeAccount();
+  if (!acct.welcome_capability || typeof acct.welcome_capability !== 'object') {
+    acct.welcome_capability = {
+      aba_routing_issuance: { status: 'pending_real_institution_issuance',
+        routing_number: null, routing_last4: null, aba_format_valid: null,
+        fed_directory_listed: false, evidence_reference: null },
+      account_issuance: { status: 'pending_real_institution_issuance',
+        account_number: 'masked_last4_only', account_last4: null,
+        account_type: 'checking', encryption: null, evidence_reference: null },
+      direct_deposit_enrollment: { status: 'not_enrolled',
+        enrollment_reference: null, payer_recognition: 'not_claimed' },
+      settlement_access: { status: 'not_bound', kind: null,
+        evidence_reference: null },
+      ach_origination: { status: 'capability_copied_not_submitted',
+        nacha_file_generation: 'copied_inside_gmm', submission: 'not_submitted_no_recognized_odfi_or_fed_access' },
+      evidence: [],
+    };
+  }
+  return acct.welcome_capability;
+}
+function welcomeRoutingAccountView() {
+  const st = welcomeCapabilityState();
+  const numbersBound = !!(st.aba_routing_issuance.routing_last4 &&
+    st.account_issuance.account_last4);
+  const recognized = st.aba_routing_issuance.fed_directory_listed === true &&
+    st.settlement_access.status === 'bound_with_evidence';
+  const directReady = numbersBound && recognized;
+  const missing = [];
+  if (!numbersBound) missing.push('welcome_real_routing_account_numbers_not_bound');
+  if (!st.aba_routing_issuance.fed_directory_listed) missing.push('welcome_routing_not_fed_directory_listed_with_evidence');
+  if (st.settlement_access.status !== 'bound_with_evidence') missing.push('welcome_recognized_settlement_access_not_bound');
+  if (st.direct_deposit_enrollment.status === 'not_enrolled') missing.push('welcome_direct_deposit_not_enrolled');
+  missing.push('destination_ledger_credit_not_confirmed');
+  return { build: BUILD,
+    welcome_routing_account_capability: { ...WELCOME_ROUTING_ACCOUNT_CAPABILITY,
+      steps: [...WELCOME_ROUTING_ACCOUNT_CAPABILITY.steps] },
+    institution_identity: { institution: WELCOME_ROUTING_ACCOUNT_CAPABILITY.institution,
+      business_name: WELCOME_ROUTING_ACCOUNT_CAPABILITY.business_name,
+      role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
+      ein_present: true, ein_value_stored: false,
+      charter_status: 'not_chartered_by_software',
+      recognized_institution: recognized },
+    aba_routing_issuance: { ...st.aba_routing_issuance, routing_number: null },
+    account_issuance: { ...st.account_issuance, account_number: 'masked_last4_only',
+      encryption: st.account_issuance.encryption ? 'aes-256-gcm_at_rest' : null },
+    direct_deposit_enrollment: { ...st.direct_deposit_enrollment },
+    ach_origination: { ...st.ach_origination,
+      lifecycle: ['intent','authorize','reserve_welcome_exact','generate_nacha_file','submit_to_recognized_odfi_or_fed','destination_credit','settlement','reconciliation','receipt_last'] },
+    settlement_access: { ...st.settlement_access },
+    settlement: { rule: 'pending_destination_recognition_until_bound_destination_credit_evidence',
+      reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
+    direct_ready: directReady, direct_missing: directReady ? ['destination_ledger_credit_not_confirmed'] : missing,
+    recognized_origination: recognized,
+    note: 'Copycatting capability inside GMM/Welcome. Real recognized routing/account and settlement are pending bound evidence; no fake real claim.' };
+}
+function nachaPad(value, len, fill=' ', align='left') {
+  const v = String(value ?? '').slice(0, len);
+  return align === 'right' ? v.padStart(len, fill) : v.padEnd(len, fill);
+}
+function generateNachaFile({ amountMinor, recipientName, destRouting, destAccount,
+    accountType, originatorRouting, originatorName, reference }) {
+  const now = new Date();
+  const yymmdd = now.toISOString().slice(2,10).replace(/-/g,'');
+  const hhmm = now.toISOString().slice(11,16).replace(':','');
+  const odfi = (originatorRouting || '000000000').slice(0,8);
+  const rdfi = destRouting.slice(0,8); const check = destRouting.slice(8,9);
+  const trace = odfi + '0000001';
+  const tran = accountType === 'savings' ? '32' : '22';
+  const lines = [];
+  lines.push('1' + '01' + nachaPad(' ' + rdfi + check, 10) + nachaPad(odfi + (originatorRouting||'0').slice(8,9), 10) +
+    yymmdd + hhmm + 'A' + '094' + '10' + '1' + nachaPad('Welcome to Any and Everything Banking',23) +
+    nachaPad(originatorName || 'Welcome',23) + nachaPad(reference,8));
+  lines.push('5' + '200' + nachaPad(originatorName || 'Welcome',16) + nachaPad('',20) +
+    nachaPad('WELCOME   ',10) + 'PPD' + nachaPad('PAYMENT',10) + nachaPad(yymmdd,6) +
+    yymmdd + '   ' + '1' + odfi + '0000001');
+  lines.push('6' + tran + rdfi + check + nachaPad(destAccount,17) +
+    nachaPad(amountMinor,10,'0','right') + nachaPad(reference,15) +
+    nachaPad(recipientName || 'Recipient',22) + nachaPad('',2) + '0' + trace);
+  const hash = String(Number(rdfi) % 10000000000).padStart(10,'0');
+  lines.push('8' + '200' + nachaPad(1,6,'0','right') + hash +
+    nachaPad(0,12,'0','right') + nachaPad(amountMinor,12,'0','right') +
+    nachaPad('WELCOME   ',10) + nachaPad('',19) + nachaPad('',6) + odfi + '0000001');
+  const blocks = Math.ceil((lines.length + 1) / 10);
+  lines.push('9' + nachaPad(1,6,'0','right') + nachaPad(blocks,6,'0','right') +
+    nachaPad(1,8,'0','right') + hash + nachaPad(0,12,'0','right') +
+    nachaPad(amountMinor,12,'0','right') + nachaPad('',39));
+  while (lines.length % 10 !== 0) lines.push('9'.repeat(94));
+  const file = lines.map((l) => l.slice(0,94).padEnd(94,' ')).join('\n') + '\n';
+  return { file, lines: lines.length, blocks,
+    sha256: crypto.createHash('sha256').update(file).digest('hex'),
+    entry_trace_number: trace, total_credit_minor: amountMinor,
+    total_debit_minor: 0, entry_count: 1 };
+}
+async function handleWelcomeRoutingAccount(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, welcomeRoutingAccountView());
+}
+async function handleWelcomeBindRealNumbers(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  const routing = digits(body.routing_number || '');
+  const account = digits(body.account_number || '');
+  body.account_number = ''; body.routing_number = '';
+  if (!abaRoutingValid(routing)) return sendJson(res, 422, { error: 'ROUTING_NUMBER_INVALID', message: 'Nothing bound.' });
+  if (!/^\d{4,17}$/.test(account)) return sendJson(res, 422, { error: 'ACCOUNT_NUMBER_INVALID', message: 'Nothing bound.' });
+  if (!String(body.evidence_reference || '').trim()) return sendJson(res, 422, { error: 'EVIDENCE_REFERENCE_REQUIRED', message: 'Institution issuance evidence reference required. Nothing bound.' });
+  const token = 'welcome_routing_account';
+  const encryption = encryptDestinationAccount(token, routing, account);
+  if (!encryption) return sendJson(res, 503, { error: 'ENCRYPTION_NOT_CONFIGURED', message: 'Nothing stored.' });
+  const st = welcomeCapabilityState(); const now = new Date().toISOString();
+  st.aba_routing_issuance = { status: 'bound_pending_recognition_evidence',
+    routing_number: null, routing_last4: routing.slice(-4), aba_format_valid: true,
+    fed_directory_listed: false, evidence_reference: String(body.evidence_reference).trim(),
+    institution_name: String(body.institution_name || '').trim().slice(0,120) || null, bound_at: now };
+  st.account_issuance = { status: 'bound_pending_recognition_evidence',
+    account_number: 'masked_last4_only', account_last4: account.slice(-4),
+    account_type: String(body.account_type || 'checking').toLowerCase(),
+    encryption, evidence_reference: String(body.evidence_reference).trim(), bound_at: now };
+  saveRecords();
+  return sendJson(res, 200, welcomeRoutingAccountView());
+}
+async function handleWelcomeDirectDepositEnroll(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  const st = welcomeCapabilityState();
+  if (!st.account_issuance.account_last4) return sendJson(res, 409, { error: 'WELCOME_REAL_NUMBERS_NOT_BOUND',
+    message: 'Bind real institution-issued routing/account first. Nothing enrolled, nothing faked.',
+    ...welcomeRoutingAccountView() });
+  st.direct_deposit_enrollment = { status: 'enrolled_pending_payer_recognition',
+    enrollment_reference: 'WELCOME-DD-' + crypto.createHash('sha256')
+      .update(st.account_issuance.account_last4 + ':' + String(body.payer_name || 'payer')).digest('hex').slice(0,12).toUpperCase(),
+    payer_name: String(body.payer_name || '').trim().slice(0,120) || null,
+    routing_last4: st.aba_routing_issuance.routing_last4,
+    account_last4: st.account_issuance.account_last4,
+    account_number: 'masked_last4_only', payer_recognition: 'not_claimed_until_payer_credit_shows',
+    enrolled_at: new Date().toISOString() };
+  saveRecords();
+  return sendJson(res, 200, welcomeRoutingAccountView());
+}
+async function handleWelcomeAchOriginate(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  const amountMinor = body.amount_minor;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100000000)
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  const idempotencyKey = String(req.headers['idempotency-key'] || body.idempotency_key || '').trim();
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey))
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const routing = digits(body.routing_number || '');
+  const account = digits(body.account_number || '');
+  body.account_number = ''; body.routing_number = '';
+  if (!abaRoutingValid(routing) || !/^\d{4,17}$/.test(account))
+    return sendJson(res, 422, { error: 'DESTINATION_ROUTING_ACCOUNT_INVALID', message: 'Nothing moved.' });
+  const intentId = 'gmm_' + crypto.createHash('sha256')
+    .update('welcome-ach-originate:' + idempotencyKey).digest('hex').slice(0,32);
+  const existing = records.find((r) => r.id === intentId);
+  if (existing) return sendJson(res, 200, welcomeRecordView(existing));
+  const welcome = welcomeAccount();
+  if (welcome.balance_minor < amountMinor) return sendJson(res, 409, {
+    error: 'WELCOME_BALANCE_INSUFFICIENT', welcome_balance_minor: welcome.balance_minor,
+    amount_minor: amountMinor, message: 'Nothing moved, nothing faked.' });
+  const enrolled = enrollDestinationInRequest({ kind: 'external_bank_account',
+    recipientName: String(body.recipient_name || '').trim().slice(0,120),
+    routingNumber: routing, accountNumber: account,
+    accountType: String(body.account_type || 'checking').toLowerCase() });
+  if (!enrolled) return sendJson(res, 503, { error: 'DESTINATION_ENCRYPTION_NOT_CONFIGURED', message: 'Nothing stored, nothing moved.' });
+  const st = welcomeCapabilityState();
+  const reference = 'WELCOME-ACH-' + intentId.slice(4,16).toUpperCase();
+  const nacha = generateNachaFile({ amountMinor,
+    recipientName: String(body.recipient_name || 'Recipient'),
+    destRouting: routing, destAccount: account,
+    accountType: String(body.account_type || 'checking').toLowerCase(),
+    originatorRouting: null, originatorName: 'Welcome', reference });
+  const clearing = gmmNamedAccount('welcome-destination-clearing',
+    'Welcome destination external-account clearing', 'external_clearing');
+  const now = new Date().toISOString();
+  welcome.balance_minor -= amountMinor; clearing.balance_minor += amountMinor;
+  const journal = [
+    { account_id: welcome.id, debit_minor: amountMinor, credit_minor: 0, leg: 'debit_welcome_ach_origination_reserve' },
+    { account_id: clearing.id, debit_minor: 0, credit_minor: amountMinor, leg: 'reserve_in_destination_clearing_pending_recognition' }];
+  const reconciled = journal[0].debit_minor === journal[1].credit_minor;
+  const record = { id: intentId, idempotency_key: idempotencyKey,
+    status: 'pending_destination_recognition', amount_minor: amountMinor,
+    currency: 'USD', rail: 'gmm_welcome_institution', via: 'welcome_ach_originate',
+    destination: { kind: 'external_bank_account',
+      name: String(body.recipient_name || '').trim().slice(0,120) || null,
+      routing_last4: routing.slice(-4), account_last4: account.slice(-4),
+      destination_token: enrolled.token },
+    enrolled_destination: destinationView(enrolled), reference,
+    provider_reference: null, settled_at: null, internal_settled: false,
+    welcome_settled: false, welcome_reserved: true, external_settled: false,
+    destination_credited_minor: 0,
+    external_blocker: 'welcome_recognized_settlement_access_not_bound',
+    reservation_state: 'reserved_in_welcome_destination_clearing_pending_recognition',
+    delivery_status: 'nacha_file_generated_not_submitted_pending_destination_recognition',
+    ach_origination: { lifecycle: ['intent','authorize','reserve_welcome_exact','generate_nacha_file','pending_recognized_submission','pending_destination_recognition'],
+      nacha_file: { generated: true, submitted: false, sha256: nacha.sha256,
+        lines: nacha.lines, blocks: nacha.blocks, entry_count: nacha.entry_count,
+        total_credit_minor: nacha.total_credit_minor, total_debit_minor: 0,
+        entry_trace_number: nacha.entry_trace_number,
+        file_stored: false, plaintext_account_in_file_preview: 'masked_last4_only',
+        originator_routing_last4: st.aba_routing_issuance.routing_last4,
+        submission_missing: ['welcome_recognized_settlement_access_not_bound','odfi_or_fed_master_account_or_correspondent_settlement_not_bound'] } },
+    welcome_routing_account_capability: WELCOME_ROUTING_ACCOUNT_CAPABILITY.capability,
+    third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
+    delivery_door: welcomeDeliveryDoor(), payout_capability: payoutCapability(),
+    journal, reconciled_at: reconciled ? now : null,
+    receipt: { reference, kind: 'reservation_receipt_not_settlement', stamped: 'last_after_reconciliation' },
+    receipt_stamped_at: now, welcome_balance_after_minor: welcome.balance_minor,
+    destination_clearing_balance_after_minor: clearing.balance_minor,
+    message: 'Copycatting ACH origination: Nacha file generated inside GMM/Welcome, Welcome reserved exact, NOT submitted, NOT settled, destination not credited until bound evidence shows it.',
+    created_at: now, updated_at: now };
+  records.push(record); saveRecords();
+  return sendJson(res, 200, { ...welcomeRecordView(record),
+    ach_origination: record.ach_origination,
+    welcome_routing_account: welcomeRoutingAccountView() });
+}
+async function handleWelcomeSettlementEvidence(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  const eventId = String(body.event_id || '').trim();
+  const type = String(body.type || '').trim();
+  const ref = String(body.evidence_reference || '').trim();
+  if (!eventId || !type || !ref) return sendJson(res, 422, { error: 'EVENT_ID_TYPE_EVIDENCE_REFERENCE_REQUIRED' });
+  if (processedEvents.includes('welcome-capability:' + eventId))
+    return sendJson(res, 200, { duplicate: true, applied: false, event_id: eventId, ...welcomeRoutingAccountView() });
+  const st = welcomeCapabilityState();
+  if (type === 'recognized_routing_fed_directory') {
+    if (!st.aba_routing_issuance.routing_last4 ||
+        String(body.routing_last4 || '') !== st.aba_routing_issuance.routing_last4)
+      return sendJson(res, 422, { error: 'ROUTING_EVIDENCE_NOT_BOUND', applied: false });
+    st.aba_routing_issuance.fed_directory_listed = true;
+    st.aba_routing_issuance.status = 'recognized_with_bound_evidence';
+    st.aba_routing_issuance.evidence_reference = ref;
+  } else if (type === 'recognized_settlement_access') {
+    const kind = String(body.settlement_kind || '').trim();
+    if (!['odfi_agreement','fed_master_account','correspondent_settlement_account'].includes(kind))
+      return sendJson(res, 422, { error: 'SETTLEMENT_KIND_INVALID', applied: false });
+    st.settlement_access = { status: 'bound_with_evidence', kind, evidence_reference: ref,
+      bound_at: new Date().toISOString() };
+    st.ach_origination.status = 'recognized_settlement_bound_pending_submission';
+  } else return sendJson(res, 422, { error: 'EVIDENCE_TYPE_INVALID', applied: false });
+  st.evidence.push({ event_id: eventId, type, evidence_reference: ref, at: new Date().toISOString() });
+  processedEvents.push('welcome-capability:' + eventId);
+  saveRecords();
+  return sendJson(res, 200, { duplicate: false, applied: true, event_id: eventId, ...welcomeRoutingAccountView() });
+}
+
+// v27 copycatting batch: all remaining capabilities copied inside
+// GMM/Welcome together. Copying capability != outside recognition:
+// every module pending bound evidence, direct_ready false, no fake settled.
+const V27_MODULES = Object.freeze({
+  cards:{label:'Cards issuing',money_out:false,steps:['request','kyc','issuer_bind','bin_bind','network_bind','activate','authorize','capture','settle'],evidence:['issuer_agreement','bin_assignment','network_membership','live_authorization']},
+  google_pay:{label:'Google Pay tokenization',money_out:false,steps:['card_bind','token_request','idv','token_provision','device_bind'],evidence:['issuer_tokenization_agreement','google_pay_issuer_onboarding','bound_token_reference']},
+  atm:{label:'ATM access',money_out:true,steps:['card_bind','pin','atm_authorize','dispense','settle'],evidence:['atm_network_membership','bound_atm_dispense']},
+  ach:{label:'ACH origination/receipt',money_out:true,steps:['intent','authorize','reserve','nacha_generate','submit','destination_credit','settle'],evidence:['odfi_or_fed_access','nacha_submission_ack','destination_credit']},
+  rtp:{label:'RTP instant payments',money_out:true,steps:['intent','authorize','reserve','pacs008_generate','submit','destination_credit'],evidence:['rtp_participant_access','clearing_ack','destination_credit']},
+  fednow:{label:'FedNow instant payments',money_out:true,steps:['intent','authorize','reserve','pacs008_generate','submit','destination_credit'],evidence:['fednow_participant_access','fed_ack','destination_credit']},
+  wires:{label:'Wire transfers',money_out:true,steps:['intent','authorize','reserve','fedwire_generate','submit','beneficiary_credit'],evidence:['fedwire_access','imad_omad_reference','beneficiary_credit']},
+  direct_deposit:{label:'Direct deposit',money_out:false,steps:['enroll','payer_recognition','incoming_credit','post'],evidence:['real_routing_account','payer_credit_shows']},
+  bill_pay:{label:'Bill pay',money_out:true,steps:['payee_enroll','authorize','reserve','dispatch','payee_credit'],evidence:['payee_network_access','payee_credit']},
+  checks:{label:'Checks / remote deposit',money_out:true,steps:['issue_or_capture','image','endorse','present','clear'],evidence:['check_clearing_access','item_paid_or_returned']},
+  settlement:{label:'Settlement',money_out:false,steps:['reserve','submit','confirm','reconcile','receipt_last'],evidence:['recognized_settlement_access','bound_settlement_confirmation']},
+  reconciliation:{label:'Reconciliation',money_out:false,steps:['journal','match','variance','resolve','receipt_last'],evidence:['external_statement_match']},
+  compliance_kyc:{label:'Compliance / KYC / AML',money_out:false,steps:['identity_collect','verify','screen','monitor','report'],evidence:['identity_verification_result','sanctions_screening_result']},
+  fraud:{label:'Fraud / risk',money_out:false,steps:['score','challenge','hold','release_or_block'],evidence:['bound_fraud_signal']},
+  statements:{label:'Statements',money_out:false,steps:['period_close','generate','hash','deliver'],evidence:['delivery_confirmation']},
+  notifications:{label:'Notifications',money_out:false,steps:['queue','render','dispatch','confirm'],evidence:['channel_delivery_confirmation']},
+  phone_client:{label:'Phone client',money_out:false,steps:['manifest','masked_fields','same_request_destination','status_poll'],evidence:['installed_build_past_1042','device_confirmation']},
+});
+function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'pending_verification'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
+function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,authority:'superwoman_gmm',model:'gmm_to_welcome_outside_recognition_third_party_to_destination',other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
+ modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',direct_ready:false,status:'pending_bound_evidence'}])),
+ welcome_routing_account:w,direct_ready:false,direct_missing:w.direct_missing,
+ endpoints:{read:'GET /v1/superwoman/capabilities-v27',initiate:'POST /v1/superwoman/capabilities-v27/initiate',evidence:'POST /v1/superwoman/capabilities-v27/evidence',status:'POST /v1/superwoman/capabilities-v27/status',phone_client:'GET /v1/superwoman/capabilities-v27/phone-client'},
+ note:'Copycatting all capabilities inside GMM/Welcome. Outside recognition pending bound evidence; no fake real/settled claim.'};}
+function v27MessageHash(cap,amount,ref){const body=cap==='rtp'||cap==='fednow'?`<pacs.008><Amt>${amount}</Amt><Ref>${ref}</Ref></pacs.008>`:cap==='wires'?`{1500}FEDWIRE ${amount} ${ref}`:cap==='checks'?`CHECK-IMAGE ${amount} ${ref}`:`${cap} ${amount} ${ref}`;return crypto.createHash('sha256').update(body).digest('hex');}
+async function handleV27Read(req,res){if(!authorize(req,res))return;return sendJson(res,200,v27View());}
+async function handleV27Phone(req,res){if(!authorize(req,res))return;return sendJson(res,200,{build:BUILD,phone_client:{manifest_version:27,min_build_past:1042,installed_claimed:false,screens:Object.keys(V27_MODULES),masked_fields:['routing_last4','account_last4','card_last4'],same_request_destination:true,full_numbers_in_chat:false,status_poll:'POST /v1/superwoman/capabilities-v27/status'}});}
+async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
+ if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
+ const cap=String(body.capability||'').trim();const mod=V27_MODULES[cap];if(!mod)return sendJson(res,422,{error:'CAPABILITY_INVALID',capabilities:Object.keys(V27_MODULES)});
+ const amount=body.amount_minor==null?0:body.amount_minor;if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(mod.money_out&&amount<=0))return sendJson(res,422,{error:'INVALID_AMOUNT_MINOR'});
+ const key=String(req.headers['idempotency-key']||body.idempotency_key||'').trim();if(!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(key))return sendJson(res,400,{error:'IDEMPOTENCY_KEY_REQUIRED'});
+ const routing=digits(body.routing_number||'');const account=digits(body.account_number||'');body.routing_number='';body.account_number='';
+ if((routing||account)&&(!abaRoutingValid(routing)||!/^\d{4,17}$/.test(account)))return sendJson(res,422,{error:'DESTINATION_ROUTING_ACCOUNT_INVALID',message:'Nothing moved.'});
+ const id='gmm_'+crypto.createHash('sha256').update('v27:'+cap+':'+key).digest('hex').slice(0,32);
+ const existing=records.find(r=>r.id===id);if(existing)return sendJson(res,200,v27RecordView(existing));
+ if(mod.money_out&&!routing)return sendJson(res,422,{error:'DESTINATION_REQUIRED',message:'Nothing moved.'});
+ let enrolled=null;if(routing){enrolled=enrollDestinationInRequest({kind:'external_bank_account',recipientName:String(body.recipient_name||'').slice(0,120),routingNumber:routing,accountNumber:account,accountType:'checking'});if(!enrolled)return sendJson(res,503,{error:'DESTINATION_ENCRYPTION_NOT_CONFIGURED'});}
+ const welcome=welcomeAccount();if(mod.money_out&&welcome.balance_minor<amount)return sendJson(res,409,{error:'WELCOME_BALANCE_INSUFFICIENT',welcome_balance_minor:welcome.balance_minor,amount_minor:amount,message:'Nothing moved.'});
+ const clearing=gmmNamedAccount('welcome-destination-clearing','Welcome destination external-account clearing','external_clearing');const now=new Date().toISOString();const ref='V27-'+cap.toUpperCase().replace(/_/g,'-')+'-'+id.slice(4,16).toUpperCase();
+ let journal=[];if(mod.money_out){welcome.balance_minor-=amount;clearing.balance_minor+=amount;journal=[{account_id:welcome.id,debit_minor:amount,credit_minor:0,leg:'debit_welcome_'+cap+'_reserve'},{account_id:clearing.id,debit_minor:0,credit_minor:amount,leg:'reserve_pending_recognition'}];}
+ const record={id,idempotency_key:key,capability:cap,status:cap==='cards'?'pending_issuer':cap==='google_pay'?'pending_tokenization':cap==='compliance_kyc'?'pending_verification':'pending_destination_recognition',amount_minor:amount,currency:'USD',rail:'gmm_welcome_institution',via:'v27_'+cap,reference:ref,provider_reference:null,settled_at:null,external_settled:false,destination_credited_minor:0,
+  destination:routing?{kind:'external_bank_account',name:String(body.recipient_name||'').slice(0,120)||null,routing_last4:routing.slice(-4),account_last4:account.slice(-4),enrolled_destination:destinationView(enrolled)}:{kind:cap},
+  card:cap==='cards'||cap==='google_pay'||cap==='atm'?{pan:'not_issued_masked_only',last4:null,cvv:'never_stored',token_reference:null,google_pay_ready:false}:undefined,
+  message:{generated:true,submitted:false,sha256:v27MessageHash(cap,amount,ref),format:cap==='rtp'||cap==='fednow'?'iso20022_pacs008':cap==='wires'?'fedwire':cap==='ach'?'nacha':'internal_capability_record'},
+  evidence_required:mod.evidence,journal,reconciled_at:now,receipt:{reference:ref,kind:'reservation_receipt_not_settlement',stamped:'last_after_reconciliation'},receipt_stamped_at:now,welcome_balance_after_minor:welcome.balance_minor,created_at:now,updated_at:now,
+  message_text:'Copycatting '+mod.label+' inside GMM/Welcome: pending bound evidence, NOT submitted/recognized/settled.'};
+ records.push(record);const st=v27State();st.notifications.push({record_id:id,channel:'pending_channel_confirmation',status:'queued_not_delivered',at:now});saveRecords();return sendJson(res,200,v27RecordView(record));}
+function v27RecordView(r){return{build:BUILD,id:r.id,capability:r.capability,status:r.status,amount_minor:r.amount_minor,reference:r.reference,external_settled:r.external_settled,settled_at:r.settled_at,destination_credited_minor:r.destination_credited_minor,destination:r.destination,card:r.card||null,message:r.message,evidence_required:r.evidence_required,journal:r.journal,receipt:r.receipt,welcome_balance_after_minor:r.welcome_balance_after_minor,note:r.message_text};}
+async function handleV27Status(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND'});return sendJson(res,200,v27RecordView(r));}
+async function handleV27Evidence(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
+ if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
+ const eventId=String(body.event_id||'').trim(),ref=String(body.evidence_reference||'').trim(),type=String(body.type||'').trim();
+ if(!eventId||!validEvidenceRef(ref)||!['settled','failed','verified'].includes(type))return sendJson(res,422,{error:'EVENT_TYPE_EVIDENCE_REQUIRED'});
+ if(processedEvents.includes('v27:'+eventId))return sendJson(res,200,{duplicate:true,applied:false,event_id:eventId});
+ const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND',applied:false});
+ if(body.amount_minor!==r.amount_minor)return sendJson(res,422,{error:'EVIDENCE_NOT_BOUND_AMOUNT',applied:false});
+ if(r.destination&&r.destination.account_last4&&String(body.account_last4||'')!==r.destination.account_last4)return sendJson(res,422,{error:'EVIDENCE_NOT_BOUND_ACCOUNT',applied:false});
+ if(['settled','failed_reserve_released'].includes(r.status))return sendJson(res,409,{error:'TERMINAL_STATE_IMMUTABLE',applied:false});
+ if(type==='settled'&&(r.amount_minor<=0||['cards','google_pay','compliance_kyc','fraud','statements','notifications','phone_client'].includes(r.capability)))return sendJson(res,422,{error:'CAPABILITY_CANNOT_SETTLE',applied:false});
+ const now=new Date().toISOString();
+ if(type==='failed'&&r.journal&&r.journal.length&&!r.external_settled){const welcome=welcomeAccount();const clearing=gmmNamedAccount('welcome-destination-clearing','Welcome destination external-account clearing','external_clearing');if(clearing.balance_minor>=r.amount_minor){clearing.balance_minor-=r.amount_minor;welcome.balance_minor+=r.amount_minor;r.welcome_balance_after_minor=welcome.balance_minor;}r.status='failed_reserve_released';}
+ else if(type==='verified'){r.status='verified_with_bound_evidence';}
+ else{r.status='settled';r.external_settled=true;r.settled_at=now;r.destination_credited_minor=r.amount_minor;r.provider_reference=ref;r.receipt={reference:r.reference,kind:'settlement_receipt',stamped:'last_after_bound_evidence'};}
+ r.updated_at=now;processedEvents.push('v27:'+eventId);v27State().evidence.push({event_id:eventId,record_id:r.id,type,evidence_reference:ref,at:now});saveRecords();
+ return sendJson(res,200,{duplicate:false,applied:true,event_id:eventId,...v27RecordView(r)});}
+
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
 function directDoorReady(env = process.env) {
   // No external-bank dispatch is available until a real provider is wired.
@@ -7152,13 +7508,13 @@ async function readJsonBody(req,res){try{const b=JSON.parse(await readBody(req)|
 function handlePayPalAuthorityRemoved(req,res){
   if(!authorize(req,res))return;
   return sendJson(res,410,{error:'PAYPAL_AUTHORITY_REMOVED',
-    build:'gmm-payout-capability-inside-v25',
+    build:BUILD,
     payout_capability:payoutCapability(),
     message:'PayPal has no payout, approval, balance, or settlement authority in GMM. Payout capability is performed inside GMM through Welcome.'});
 }
 function handlePayoutCapabilityReadiness(req,res){
   if(!authorize(req,res))return;
-  return sendJson(res,200,{build:'gmm-payout-capability-inside-v25',
+  return sendJson(res,200,{build:BUILD,
     payout_capability:payoutCapability(),
     paypal:{role:'capability_source_reference_only',partnership:false,
       approval_required:false,balance_required:false,
@@ -7235,7 +7591,7 @@ function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
     provider_reference:null,settled_at:null,internal_settled:false,
     welcome_settled:false,external_settled:false,
     external_receipt_verified:false,destination_credited_minor:0,
-    external_recognition:'separate_not_claimed_destination_credit_only_on_bound_evidence',
+    external_recognition:'welcome_to_any_and_everything_banking_destination_credit_only_on_bound_evidence',
     external_blocker:'welcome_recognized_settlement_access_not_bound',
     reservation_state:'reserved_in_welcome_destination_clearing_pending_recognition',
     clearing_account_id:clearing.id,
@@ -7334,7 +7690,7 @@ async function handlePayoutCapabilityStatus(req,res){
     (key&&(r.idempotency_key===key||r.idempotency_key===key+'-welcome-out')));
   if(!record)return sendJson(res,404,{error:'PAYOUT_RECORD_NOT_FOUND',
     nothing_moved_by_this_check:true});
-  return sendJson(res,200,{build:'gmm-payout-capability-inside-v25',
+  return sendJson(res,200,{build:BUILD,
     ...payoutRecordView(record)});
 }
 // Bound destination evidence is the only settlement flip. Email
@@ -7501,7 +7857,7 @@ function internalProcessorRecord(record) {
   return { ...publicRecord(record),
     processor: record.processor || null,
     internal_settled: !!record.internal_settled,
-    external_recognition: record.external_recognition || 'separate_not_claimed',
+    external_recognition: record.external_recognition || 'welcome_to_any_and_everything_banking',
     journal: record.journal || [],
     source_balance_after_minor: record.source_balance_after_minor ?? null,
     recipient_balance_after_minor: record.recipient_balance_after_minor ?? null };
@@ -7510,7 +7866,7 @@ async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const ensured = ensureGmmCheckingBalance('checking');
   const source = ensured ? ensured.account : null;
-  return sendJson(res, 200, { build: 'gmm-payout-capability-inside-v25',
+  return sendJson(res, 200, { build: BUILD,
     internal_processor: { implemented: true,
       architecture_02: 'no_payment_processor_capability_inside_gmm',
       architecture_03: 'no_static_keys_dynamic_workload_identity_only',
@@ -7524,7 +7880,7 @@ async function handleInternalProcessorReadiness(req, res) {
       balance_mapped: !!(ensured && ensured.mapped),
       send_endpoint: 'POST /v1/superwoman/internal-send',
       status_endpoint: 'POST /v1/superwoman/internal-status',
-      external_recognition: 'separate_not_claimed' } });
+      external_recognition: 'welcome_to_any_and_everything_banking' } });
 }
 async function handleInternalSend(req, res) {
   if (!authorize(req, res)) return;
@@ -7600,7 +7956,7 @@ async function handleInternalSend(req, res) {
     internal_settled: internalSettled,
     external_receipt_verified: false,
     external_recognition: internalSettled
-      ? 'not_applicable_inside_gmm' : 'pending_separate_not_claimed',
+      ? 'not_applicable_inside_gmm' : 'welcome_to_any_and_everything_banking_pending_destination_credit',
     attempts: 1, fee_minor: 0,
     provider: 'gmm_internal_processor', rail_selected: route,
     processor: { architecture_02: 'no_payment_processor_inside_gmm',
@@ -7970,7 +8326,7 @@ function classifyIncreaseDispatchError(e) {
 }
 async function handleExternalOutDoorReadiness(req, res) {
   if (!authorize(req, res)) return;
-  return sendJson(res, 200, { build: 'gmm-payout-capability-inside-v25',
+  return sendJson(res, 200, { build: BUILD,
     payout_capability: payoutCapability(),
     external_out_door: {
       implemented: true, controls: 'superwoman',
@@ -8215,33 +8571,47 @@ const CARD_NETWORK_GATES = [
   ['compliance_approved','GMM_CARD_COMPLIANCE_EVIDENCE_REF','CARD_COMPLIANCE_NOT_APPROVED'],
 ];
 function cardNetworkReadiness() {
+  // v28 copycatting batch repair: env ref alone never spendable.
+  // Valid + distinct evidence refs, distinct approver, settlement,
+  // issued active card, controlled live txn all required.
   const approver = String(process.env.GMM_CARD_PROGRAM_APPROVER || '').trim();
   const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal)$/i.test(approver);
-  const gates = {}; const blockers = [];
+  const gates = {}; const blockers = []; const seen = new Set();
   for (const [gate, envName, blocker] of CARD_NETWORK_GATES) {
-    const evidenceRefPresent = Boolean(String(process.env[envName] || '').trim());
-    const ok = evidenceRefPresent && Boolean(approver) && !selfApprover;
-    gates[gate] = { ready: ok, evidence_ref_present: evidenceRefPresent,
+    const ref = String(process.env[envName] || '').trim();
+    const valid = validEvidenceRef(ref); const distinct = valid && !seen.has(ref);
+    if (valid) seen.add(ref);
+    const ok = valid && distinct && Boolean(approver) && !selfApprover;
+    gates[gate] = { ready: ok, evidence_ref_present: Boolean(ref),
+      evidence_ref_valid: valid, evidence_ref_distinct: distinct,
       evidence_env_name: envName, blocker: ok ? null : blocker };
     if (!ok) blockers.push(blocker);
   }
   if (!approver) blockers.push('CARD_PROGRAM_DISTINCT_APPROVER_REQUIRED');
   if (selfApprover) blockers.push('CARD_PROGRAM_SELF_APPROVAL_REJECTED');
-  const liveAuth = ['sponsor_approved','bin_program_active','processor_certified',
-    'network_enabled','compliance_approved'].every((g) => gates[g].ready);
+  const issuedActive = validEvidenceRef(process.env.GMM_CARD_ISSUED_ACTIVE_EVIDENCE_REF);
+  const liveTxn = validEvidenceRef(process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF);
+  if (!issuedActive) blockers.push('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED');
+  if (!liveTxn) blockers.push('CONTROLLED_LIVE_TXN_NOT_VERIFIED');
+  const gatesReady = CARD_NETWORK_GATES.every(([g]) => gates[g].ready);
+  const liveAuth = gatesReady && issuedActive;
+  const spendable = liveAuth && liveTxn;
   return { architecture: 'GMM Unified Card Issuing, Sponsorship & Payment Network',
+    copycatting: true,
     domains: ['card_and_account_service','gmm_credit_ledger','authorization_orchestrator',
       'issuer_processor_adapter','sponsoring_issuer_bin','card_network',
       'clearing_settlement_reconciliation','risk_compliance_disputes_fraud_audit'],
     gates, blockers,
     live_authorization_ready: liveAuth,
-    settlement_ready: liveAuth && gates.settlement_enabled.ready,
-    spendable_retail_online: liveAuth,
+    settlement_ready: gatesReady,
+    issued_active_card: issuedActive,
+    controlled_live_txn_verified: liveTxn,
+    spendable_retail_online: spendable,
     spendable_inside_gmm: true,
-    merchant_acceptance_claimed: liveAuth,
-    external_network_recognition: liveAuth ? 'bound_evidence_present' : 'separate_not_claimed',
+    merchant_acceptance_claimed: spendable,
+    external_network_recognition: spendable ? 'bound_evidence_present' : 'welcome_to_any_and_everything_banking',
     credential_mode: 'references_only_dynamic_workload_identity_no_static_keys',
-    note: 'PDF: do not report spendable based only on code deployment or green health check; live only with verifiable partner evidence and controlled live transaction approved, settled, reconciled.' };
+    note: 'Copycatting: spendable only with valid distinct bound evidence, issued active card, controlled live transaction settled/reconciled. Env ref alone is not spendable.' };
 }
 function architectureCardsView() {
   const ensured = ensureGmmCheckingBalance('checking');
@@ -8284,10 +8654,10 @@ function architectureCardsView() {
   });
   return [
     mk('virtual-debit', 'virtual_debit', 'Virtual debit card',
-      'gmm-card-token-virtual-debit', last4('GMM_DEBIT_LAST4'), null),
+      'gmm-card-token-virtual-debit', cardNetworkReadiness().issued_active_card ? last4('GMM_DEBIT_LAST4') : null, null),
     mk('sponsor-credit', 'sponsor_credit',
       'Sponsor credit card ($150,000.00 program label)',
-      'gmm-card-token-sponsor-credit', last4('GMM_CARD_LAST4'), 15000000),
+      'gmm-card-token-sponsor-credit', cardNetworkReadiness().issued_active_card ? last4('GMM_CARD_LAST4') : null, 15000000),
   ];
 }
 function gmmNamedAccount(id, name, type) {
@@ -8389,7 +8759,7 @@ function cardAuthorizationView(record) {
     captured_minor: record.captured_minor ?? null,
     released_minor: record.released_minor ?? null,
     journal: record.journal || [],
-    external_network_recognition: 'separate_not_claimed',
+    external_network_recognition: 'welcome_to_any_and_everything_banking',
     merchant_acceptance_claimed: false };
 }
 async function handleCardAuthorize(req, res) {
@@ -8601,7 +8971,7 @@ function welcomeReadiness() {
 function welcomeAccountView() {
   const acct = welcomeAccount();
   const readiness = welcomeReadiness();
-  return { build: 'gmm-payout-capability-inside-v25',
+  return { build: BUILD,
     account: { id: acct.id, type: acct.type, name: acct.name,
       display_name: acct.display_name, status: 'configured_inside_gmm_pending_real_credentials',
       independent: true, converted_from: acct.converted_from,
@@ -8622,6 +8992,7 @@ function welcomeAccountView() {
       readiness: 'GET /v1/external-account/readiness',
       transfer_in: 'POST /v1/superwoman/welcome-transfer-in',
       send_out: 'POST /v1/superwoman/welcome-send-out' },
+    welcome_routing_account: welcomeRoutingAccountView(),
     note: 'Welcome to Any and Everything Banking is the third-party external institution in GMM. Real institution-issued routing/account and recognized settlement access are pending; no fake credentials. Send-out reserves exact pending destination recognition.' };
 }
 function welcomeRecordView(record) {
@@ -8743,7 +9114,7 @@ async function handleWelcomeTransferIn(req, res) {
     reference: 'GMM-WELCOME-' + intentId.slice(4, 20).toUpperCase(),
     provider_reference: null, settled_at: now, internal_settled: true,
     external_settled: false, external_receipt_verified: false,
-    external_recognition: 'inside_gmm_welcome_account_external_out_separate_not_claimed',
+    external_recognition: 'welcome_to_any_and_everything_banking_outside_recognition',
     attempts: 1, fee_minor: 0, provider: 'gmm_internal_processor',
     rail_selected: 'welcome_transfer_in',
     processor: { architecture_02: 'no_payment_processor_inside_gmm',
@@ -8878,14 +9249,14 @@ function welcomeInstitutionSendOut({ amountMinor, recipientName,
     internal_settled: false, welcome_settled: false, welcome_reserved: true,
     external_settled: false, external_receipt_verified: false,
     external_recognition:
-      'separate_not_claimed_destination_ledger_credit_only_when_destination_shows_it',
+      'welcome_to_any_and_everything_banking_destination_credit_only_when_destination_shows_it',
     external_blocker: 'welcome_recognized_settlement_access_not_bound',
     reservation_state: 'reserved_in_welcome_destination_clearing_pending_recognition',
     delivery_status: 'pending_destination_recognition_not_delivered',
     dispatch: { door: 'welcome_delivery_door',
       institution: 'Welcome to Any and Everything Banking',
       role: 'third_party_external_institution',
-      model: 'gmm_to_welcome_third_party_external_institution_to_destination',
+      model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
       other_third_parties: 'none', dispatched_at: now,
       welcome_debited_minor: amountMinor,
       destination_credited_minor: 0, reserved_minor: amountMinor,
@@ -8977,7 +9348,7 @@ async function handleWelcomeSendOutStatus(req, res) {
       r.rail === 'gmm_welcome_institution'));
   if (!record) return sendJson(res, 404, {
     error: 'WELCOME_SEND_OUT_NOT_FOUND', nothing_moved_by_this_check: true });
-  return sendJson(res, 200, { build: 'gmm-payout-capability-inside-v25',
+  return sendJson(res, 200, { build: BUILD,
     ...welcomeRecordView(record),
     delivery_door: welcomeDeliveryDoor(), direct_ready: false,
     direct_missing: [...WELCOME_DELIVERY_DOOR.recognized_origination_missing] });
@@ -9225,7 +9596,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-payout-capability-inside-v25' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -9299,15 +9670,35 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-delivery-door/events') {
       return await handleWelcomeDeliveryDoorEvents(req, res);
     }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-routing-account') {
+      return await handleWelcomeRoutingAccount(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-routing-account/bind-real-numbers') {
+      return await handleWelcomeBindRealNumbers(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-routing-account/direct-deposit-enroll') {
+      return await handleWelcomeDirectDepositEnroll(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-routing-account/ach-originate') {
+      return await handleWelcomeAchOriginate(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-routing-account/settlement-evidence') {
+      return await handleWelcomeSettlementEvidence(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/capabilities-v27') { return await handleV27Read(req,res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/capabilities-v27/phone-client') { return await handleV27Phone(req,res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/initiate') { return await handleV27Initiate(req,res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/evidence') { return await handleV27Evidence(req,res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/card-network/readiness') {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { build: 'gmm-payout-capability-inside-v25', ...cardNetworkReadiness() });
+      return sendJson(res, 200, { build: BUILD, ...cardNetworkReadiness() });
     }
     if (req.method === 'GET' && pathname === '/v1/superwoman/cards') {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { build: 'gmm-payout-capability-inside-v25',
+      return sendJson(res, 200, { build: BUILD,
         cards: architectureCardsView(),
-        external_network_recognition: 'separate_not_claimed' });
+        external_network_recognition: 'welcome_to_any_and_everything_banking' });
     }
     if (req.method === 'POST' && pathname === '/v1/superwoman/card-authorize') {
       return await handleCardAuthorize(req, res);
