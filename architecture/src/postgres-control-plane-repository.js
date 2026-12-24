@@ -70,6 +70,59 @@ export class PostgresControlPlaneRepository {
     return rows[0] ? mapExternal(rows[0]) : null;
   }
 
+  async insertUnitCustomer({ ownerId, unitCustomerId, status = 'active' }) {
+    const inserted = await this.pool.query(`INSERT INTO gmm_unit_customers
+      (owner_id,unit_customer_id,status) VALUES ($1,$2,$3)
+      ON CONFLICT (unit_customer_id) DO NOTHING
+      RETURNING owner_id,unit_customer_id,status`, [ownerId,unitCustomerId,status]);
+    if (inserted.rows[0]) return mapUnitCustomer(inserted.rows[0]);
+    const existing = await this.pool.query(`SELECT owner_id,unit_customer_id,status
+      FROM gmm_unit_customers WHERE unit_customer_id=$1`, [unitCustomerId]);
+    const row = existing.rows[0];
+    if (!row || row.owner_id !== ownerId) throw new Error('UNIT_CUSTOMER_ALREADY_MAPPED');
+    return mapUnitCustomer(row);
+  }
+
+  async findUnitCustomer(ownerId, unitCustomerId) {
+    const { rows } = await this.pool.query(`SELECT owner_id,unit_customer_id,status
+      FROM gmm_unit_customers WHERE owner_id=$1 AND unit_customer_id=$2`, [ownerId,unitCustomerId]);
+    return rows[0] ? mapUnitCustomer(rows[0]) : null;
+  }
+
+  async insertUnitAccountLink({ ownerId, customerId, unitAccountId, routingNumber, accountLast4, status }) {
+    const inserted = await this.pool.query(`INSERT INTO gmm_unit_accounts
+      (unit_account_id,owner_id,unit_customer_id,routing_number,account_last4,status)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (unit_account_id) DO NOTHING
+      RETURNING unit_account_id,owner_id,unit_customer_id,routing_number,account_last4,status`,
+      [unitAccountId,ownerId,customerId,routingNumber,accountLast4,status]);
+    if (inserted.rows[0]) return mapUnitAccount(inserted.rows[0]);
+    const existing = await this.pool.query(`SELECT unit_account_id,owner_id,unit_customer_id,routing_number,account_last4,status
+      FROM gmm_unit_accounts WHERE unit_account_id=$1`, [unitAccountId]);
+    const row = existing.rows[0];
+    if (!row || row.owner_id !== ownerId || row.unit_customer_id !== customerId) {
+      throw new Error('UNIT_ACCOUNT_ALREADY_MAPPED');
+    }
+    const updated = await this.pool.query(`UPDATE gmm_unit_accounts SET routing_number=$3,
+      account_last4=$4,status=$5,updated_at=now()
+      WHERE unit_account_id=$1 AND owner_id=$2
+      RETURNING unit_account_id,owner_id,unit_customer_id,routing_number,account_last4,status`,
+      [unitAccountId,ownerId,routingNumber,accountLast4,status]);
+    return mapUnitAccount(updated.rows[0]);
+  }
+
+  async findUnitAccountLink(ownerId, unitAccountId) {
+    const { rows } = await this.pool.query(`SELECT unit_account_id,owner_id,unit_customer_id,routing_number,account_last4,status
+      FROM gmm_unit_accounts WHERE owner_id=$1 AND unit_account_id=$2`, [ownerId,unitAccountId]);
+    return rows[0] ? mapUnitAccount(rows[0]) : null;
+  }
+
+  async updateUnitAccountStatus(unitAccountId, status) {
+    const { rowCount } = await this.pool.query(`UPDATE gmm_unit_accounts
+      SET status=$2,updated_at=now() WHERE unit_account_id=$1`, [unitAccountId,status]);
+    if (rowCount !== 1) throw new Error('UNIT_ACCOUNT_MAPPING_NOT_FOUND');
+  }
+
   async insertIfAbsent({ provider, eventId, eventType, providerObjectId, rawPayload, signatureVerifiedAt }) {
     const { rows } = await this.pool.query(`INSERT INTO gmm_webhook_inbox (provider,event_id,event_type,provider_object_id,raw_payload,signature_verified_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT (provider,event_id) DO NOTHING RETURNING provider,event_id,event_type,provider_object_id,received_at`, [provider,eventId,eventType,providerObjectId,JSON.stringify(rawPayload),signatureVerifiedAt]);
     if (rows[0]) return { inserted:true, ...mapWebhook(rows[0]) };
@@ -116,6 +169,13 @@ export class PostgresControlPlaneRepository {
   }
 }
 
+function mapUnitCustomer(r) {
+  return { ownerId:r.owner_id, unitCustomerId:r.unit_customer_id, status:r.status };
+}
+function mapUnitAccount(r) {
+  return { ownerId:r.owner_id, customerId:r.unit_customer_id, unitAccountId:r.unit_account_id,
+    routingNumber:r.routing_number, accountLast4:r.account_last4, status:r.status };
+}
 function mapExternal(r) { return { externalAccountId:r.external_account_id, ownerId:r.owner_id, tokenHash:r.token_hash, institutionId:r.institution_id, accountFingerprint:r.account_fingerprint, verificationEvidenceId:r.verification_evidence_id, status:r.status }; }
 function mapWebhook(r) { return { provider:r.provider, eventId:r.event_id, eventType:r.event_type, providerObjectId:r.provider_object_id, receivedAt:r.received_at }; }
 
