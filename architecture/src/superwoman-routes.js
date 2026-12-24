@@ -26,6 +26,8 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   balance: '/v1/superwoman/balance',
   ledger: '/v1/superwoman/ledger/entries',
   institutionWebhook: '/v1/superwoman/webhooks/institution',
+  unitWebhook: '/v1/superwoman/webhooks/unit',
+  unitAccounts: '/v1/superwoman/unit/accounts',
   authLogin: '/v1/superwoman/auth/login',
   authLogout: '/v1/superwoman/auth/logout',
   authSession: '/v1/superwoman/auth/session',
@@ -46,7 +48,7 @@ export const SUPERWOMAN_ROUTE_PATHS = Object.freeze({
   executionFail: '/v1/superwoman/executions/fail'
 });
 
-export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null }) {
+export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, unitWebhookInbox = null, unitBanking = null, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null }) {
   const destinationEndpointHandler = destinationEndpoints ?? createDestinationEndpoints();
   if (!gmm || typeof gmm.createTransfer !== 'function' || typeof gmm.executeTransfer !== 'function' || typeof gmm.reconcileTransfer !== 'function' || typeof gmm.getTransfer !== 'function') {
     throw new Error('GMM_ROUTE_FACADE_REQUIRED');
@@ -102,6 +104,21 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
       const expiresAtMs = Date.parse(result.expiresAt);
       return response(200,{ token_type:'Bearer', access_token:result.token, expires_at:result.expiresAt,
         expires_in: Number.isFinite(expiresAtMs) ? Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000)) : null });
+    }
+
+    if (route === SUPERWOMAN_ROUTE_PATHS.unitWebhook && verb === 'POST') {
+      if (!unitWebhookInbox || typeof unitWebhookInbox.accept !== 'function') {
+        return response(503, { error:'UNIT_WEBHOOK_INGRESS_NOT_CONFIGURED' });
+      }
+      try {
+        const accepted = await unitWebhookInbox.accept({ headers, rawBody });
+        return response(200, accepted);
+      } catch (error) {
+        const code = String(error?.message ?? 'UNIT_WEBHOOK_REJECTED');
+        const status = code.includes('SIGNATURE') ? 401
+          : code.includes('SECRET_NOT_CONFIGURED') ? 503 : 400;
+        return response(status, { error:code });
+      }
     }
 
     if (route === SUPERWOMAN_ROUTE_PATHS.institutionWebhook && verb === 'POST') {
@@ -166,6 +183,50 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         return response(200,{ signed_out:true });
       }
       if (route === SUPERWOMAN_ROUTE_PATHS.authSession && verb === 'GET') return response(200,{ authenticated:true, owner_id:owner.ownerId });
+
+      if (route === SUPERWOMAN_ROUTE_PATHS.unitAccounts && verb === 'POST') {
+        if (!unitBanking || typeof unitBanking.createDepositAccount !== 'function') {
+          return response(503,{ error:'UNIT_ACCOUNT_ISSUANCE_NOT_CONFIGURED' });
+        }
+        const idempotencyKey = header(headers,'idempotency-key');
+        if (!idempotencyKey || idempotencyKey.length < 16 || idempotencyKey.length > 128) {
+          return response(400,{ error:'IDEMPOTENCY_KEY_REQUIRED' });
+        }
+        const account = await unitBanking.createDepositAccount({
+          ownerId:owner.ownerId,
+          customerId:String(body.customer_id ?? ''),
+          depositProduct:body.deposit_product ?? 'checking',
+          idempotencyKey
+        });
+        return response(201,{
+          provider:'unit',
+          account_id:account.unitAccountId,
+          routing_number:account.routingNumber,
+          account_number:account.accountNumber,
+          account_status:account.status,
+          deposit_product:account.depositProduct,
+          currency:account.currency
+        });
+      }
+
+      if (route === SUPERWOMAN_ROUTE_PATHS.unitAccounts && verb === 'GET') {
+        if (!unitBanking || typeof unitBanking.getDepositAccount !== 'function') {
+          return response(503,{ error:'UNIT_ACCOUNT_RETRIEVAL_NOT_CONFIGURED' });
+        }
+        if (!query.account_id) return response(400,{ error:'UNIT_ACCOUNT_ID_REQUIRED' });
+        const account = await unitBanking.getDepositAccount({
+          ownerId:owner.ownerId, unitAccountId:String(query.account_id)
+        });
+        return response(200,{
+          provider:'unit',
+          account_id:account.unitAccountId,
+          routing_number:account.routingNumber,
+          account_number:account.accountNumber,
+          account_status:account.status,
+          deposit_product:account.depositProduct,
+          currency:account.currency
+        });
+      }
 
       // Superwoman executor queue: Superwoman executes the seven
       // doors and confirms with bound external proof after execution.
@@ -431,10 +492,11 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
       return response(405, { error: 'METHOD_NOT_ALLOWED' });
     } catch (error) {
       const code = String(error?.message ?? 'INTERNAL_ERROR');
-      const status = code === 'TRANSFER_NOT_FOUND' ? 404
+      const status = code === 'TRANSFER_NOT_FOUND' || code === 'UNIT_ACCOUNT_NOT_FOUND' ? 404
+        : code.includes('UNIT_API_REQUEST_FAILED') ? 502
         : code.includes('IDEMPOTENCY') || code.includes('INSUFFICIENT') ? 409
-        : code.includes('AUTHORIZATION') || code.includes('VERIFIED') || code.includes('CONSENT') || code.includes('NOT_AUTHORIZED') ? 403
-        : code.includes('NOT_CONFIGURED') || code.includes('NOT_PROVISIONED') ? 503
+        : code.includes('AUTHORIZATION') || code.includes('VERIFIED') || code.includes('CONSENT') || code.includes('NOT_AUTHORIZED') || code.includes('UNIT_SPONSOR') || code.includes('UNIT_CUSTOMER_NOT_VERIFIED') || code.includes('UNIT_ACCOUNT_OWNER') ? 403
+        : code.includes('NOT_CONFIGURED') || code.includes('NOT_PROVISIONED') || code.includes('UNIT_BANKING') ? 503
         : 400;
       return response(status, { error: code });
     }
