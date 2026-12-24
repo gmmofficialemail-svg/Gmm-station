@@ -7218,6 +7218,8 @@ async function handlePayPalSend(req, res) {
 }
 async function handlePayPalStatus(req, res) {
   if (!authorize(req, res)) return;
+  return sendJson(res, 409, { error: 'PAYPAL_OUT_OF_SCOPE',
+    nothing_moved: true });
   let body;
   try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
