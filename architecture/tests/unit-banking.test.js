@@ -61,6 +61,7 @@ test('Unit API client sends the documented deposit-account JSON:API request', as
   });
   const account = await client.createDepositAccount({
     customerId:'customer-7',
+    customerType:'individualCustomer',
     depositProduct:'checking',
     idempotencyKey:'idempotency-key-123456'
   });
@@ -69,7 +70,7 @@ test('Unit API client sends the documented deposit-account JSON:API request', as
   const body = JSON.parse(seen.init.body);
   assert.equal(body.data.type, 'depositAccount');
   assert.equal(body.data.attributes.idempotencyKey, 'idempotency-key-123456');
-  assert.deepEqual(body.data.relationships.customer.data, { type:'customer', id:'customer-7' });
+  assert.deepEqual(body.data.relationships.customer.data, { type:'individualCustomer', id:'customer-7' });
   assert.equal(account.routingNumber, '123456789');
   assert.equal(account.accountNumber, '1234567890');
 });
@@ -89,7 +90,7 @@ test('Unit account issuance requires separate active sponsor approval and a mapp
   const repository = {
     async findUnitCustomer(ownerId, customerId) {
       return ownerId === 'owner-1' && customerId === 'cust-1'
-        ? { ownerId, unitCustomerId:customerId, status:'active' } : null;
+        ? { ownerId, unitCustomerId:customerId, customerType:'individualCustomer', status:'active' } : null;
     },
     async insertUnitAccountLink() {},
     async findUnitAccountLink() { return null; },
