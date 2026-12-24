@@ -70,13 +70,13 @@ export class PostgresControlPlaneRepository {
     return rows[0] ? mapExternal(rows[0]) : null;
   }
 
-  async insertUnitCustomer({ ownerId, unitCustomerId, status = 'active' }) {
+  async insertUnitCustomer({ ownerId, unitCustomerId, customerType = 'customer', status = 'active' }) {
     const inserted = await this.pool.query(`INSERT INTO gmm_unit_customers
-      (owner_id,unit_customer_id,status) VALUES ($1,$2,$3)
+      (owner_id,unit_customer_id,customer_type,status) VALUES ($1,$2,$3,$4)
       ON CONFLICT (unit_customer_id) DO NOTHING
-      RETURNING owner_id,unit_customer_id,status`, [ownerId,unitCustomerId,status]);
+      RETURNING owner_id,unit_customer_id,customer_type,status`, [ownerId,unitCustomerId,customerType,status]);
     if (inserted.rows[0]) return mapUnitCustomer(inserted.rows[0]);
-    const existing = await this.pool.query(`SELECT owner_id,unit_customer_id,status
+    const existing = await this.pool.query(`SELECT owner_id,unit_customer_id,customer_type,status
       FROM gmm_unit_customers WHERE unit_customer_id=$1`, [unitCustomerId]);
     const row = existing.rows[0];
     if (!row || row.owner_id !== ownerId) throw new Error('UNIT_CUSTOMER_ALREADY_MAPPED');
@@ -84,7 +84,7 @@ export class PostgresControlPlaneRepository {
   }
 
   async findUnitCustomer(ownerId, unitCustomerId) {
-    const { rows } = await this.pool.query(`SELECT owner_id,unit_customer_id,status
+    const { rows } = await this.pool.query(`SELECT owner_id,unit_customer_id,customer_type,status
       FROM gmm_unit_customers WHERE owner_id=$1 AND unit_customer_id=$2`, [ownerId,unitCustomerId]);
     return rows[0] ? mapUnitCustomer(rows[0]) : null;
   }
@@ -170,7 +170,7 @@ export class PostgresControlPlaneRepository {
 }
 
 function mapUnitCustomer(r) {
-  return { ownerId:r.owner_id, unitCustomerId:r.unit_customer_id, status:r.status };
+  return { ownerId:r.owner_id, unitCustomerId:r.unit_customer_id, customerType:r.customer_type, status:r.status };
 }
 function mapUnitAccount(r) {
   return { ownerId:r.owner_id, customerId:r.unit_customer_id, unitAccountId:r.unit_account_id,
