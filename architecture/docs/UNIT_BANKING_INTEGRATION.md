@@ -74,7 +74,7 @@ so verified customer/account lifecycle events are processed from the durable inb
 Use Unit's documented webhook configuration:
 - content type: `Json`
 - delivery mode: `AtLeastOnce`
-- include resources: enabled where useful
+- include resources: disabled unless specifically required and reviewed for PII
 - subscription: `All` (or a narrower subscription approved for the program)
 - URL: the deployed `/v1/superwoman/webhooks/unit` endpoint
 - token: same value as `UNIT_WEBHOOK_SECRET`
@@ -88,7 +88,7 @@ is deployed and tested.
 - A Unit customer must exist and have passed the bank/Unit onboarding process.
 - Unit's account-creation response is the only source of routing/account
   numbers. No local number generation exists.
-- Account numbers are not persisted in plaintext in GMM Postgres.
+- Full account numbers are not persisted in GMM Postgres or the webhook inbox; Unit webhook payloads are redacted to last four digits before durable storage.
 - Webhook transaction events are retained but do not directly post money to
   the GMM ledger. Reconcile against authoritative Unit account/transaction
   records before any ledger posting.
