@@ -4,11 +4,12 @@
  * as settlement evidence or resubmits a payment.
  */
 export class GmmRecoveryWorker {
-  constructor({ webhookInbox, gmm, logger = () => {}, clock = () => Date.now() }) {
+  constructor({ webhookInbox, gmm, unitBanking = null, logger = () => {}, clock = () => Date.now() }) {
     if (!webhookInbox || typeof webhookInbox.processNext !== 'function') throw new Error('RECOVERY_WEBHOOK_INBOX_REQUIRED');
     if (!gmm || typeof gmm.findTransferByProviderReference !== 'function' || typeof gmm.reconcileTransfer !== 'function') throw new Error('RECOVERY_GMM_FACADE_REQUIRED');
     this.inbox = webhookInbox;
     this.gmm = gmm;
+    this.unitBanking = unitBanking;
     this.logger = logger;
     this.clock = clock;
     this.running = false;
@@ -18,6 +19,12 @@ export class GmmRecoveryWorker {
 
   async runOnce() {
     return this.inbox.processNext(async item => {
+      if (item.provider === 'unit') {
+        if (!this.unitBanking || typeof this.unitBanking.processWebhookEvent !== 'function') {
+          throw new Error('UNIT_BANKING_NOT_CONFIGURED');
+        }
+        return this.unitBanking.processWebhookEvent(item);
+      }
       if (item.provider !== 'institution') throw new Error('RECOVERY_PROVIDER_UNSUPPORTED');
       const providerReference = item.providerObjectId ?? item.rawPayload?.data?.id;
       if (typeof providerReference !== 'string' || !providerReference.trim()) throw new Error('RECOVERY_PROVIDER_REFERENCE_MISSING');

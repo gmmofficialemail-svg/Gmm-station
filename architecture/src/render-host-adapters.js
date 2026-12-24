@@ -38,6 +38,7 @@ import { endpointRecognitionConfig, verifyEndpointRecognition,
 import { createDestinationEndpoints } from './destination-endpoints.js';
 import { createSuperwomanExecutor } from './superwoman-executor.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
+import { UnitApiClient } from './unit-banking.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -127,9 +128,10 @@ export function parseDatabaseUrl(env = {}) {
  * {owner_id, entity_id, sponsor_id, program_id, account_id, account_number,
  *  internal_routing_code, mandate_reference, approval_reference,
  *  recipients:[{token,reference}] (optional references only)}
- * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
- * no static keys, no GMM-internal send limit or recipient-registry block
- * on owner sends. Only owner/auth, valid amount, available balance and
+ * GMM's internal sponsorship record remains separate from external sponsor-bank
+ * approval. Unit deposit-account issuance requires its own evidence-backed sponsor
+ * approval and Unit API credentials. No static credentials are embedded in source.
+ * GMM-internal send limits and recipient-registry checks remain unchanged. Only owner/auth, valid amount, available balance and
  * a configured direct delivery door for the chosen destination gate a
  * send; without that door it fails closed before debit/reserve.
  */
@@ -143,6 +145,22 @@ export function parseSponsorshipConfig(env = {}) {
 
 export function buildFailClosedHostAdapters({ pool, env = {} }) {
   const sponsor = parseSponsorshipConfig(env);
+  const unitToken = typeof env.UNIT_API_TOKEN === 'string' ? env.UNIT_API_TOKEN.trim() : '';
+  const unitBaseUrl = typeof env.UNIT_API_BASE_URL === 'string' ? env.UNIT_API_BASE_URL.trim() : '';
+  if (Boolean(unitToken) !== Boolean(unitBaseUrl)) throw new Error('UNIT_API_CONFIGURATION_INCOMPLETE');
+  const unitApiClient = unitToken && unitBaseUrl
+    ? new UnitApiClient({ token:unitToken, baseUrl:unitBaseUrl })
+    : null;
+  const unitSponsorId = typeof env.UNIT_SPONSOR_ID === 'string' ? env.UNIT_SPONSOR_ID.trim() : '';
+  const unitProgramId = typeof env.UNIT_PROGRAM_ID === 'string' ? env.UNIT_PROGRAM_ID.trim() : '';
+  const unitApprovalReference = typeof env.UNIT_SPONSOR_APPROVAL_REFERENCE === 'string'
+    ? env.UNIT_SPONSOR_APPROVAL_REFERENCE.trim() : '';
+  const unitApprovalEvidenceReference = typeof env.UNIT_SPONSOR_APPROVAL_EVIDENCE_REFERENCE === 'string'
+    ? env.UNIT_SPONSOR_APPROVAL_EVIDENCE_REFERENCE.trim() : '';
+  const unitWebhookSecretProvider = async () => {
+    const secret = typeof env.UNIT_WEBHOOK_SECRET === 'string' ? env.UNIT_WEBHOOK_SECRET : '';
+    return secret && secret !== env.GMM_WORKLOAD_IDENTITY ? secret : null;
+  };
   const accountRow = async accountId => {
     const { rows } = await pool.query(
       `SELECT account_id, owner_id, entity_id, status, currency, account_number, internal_routing_code, posted_minor, reserved_minor FROM gmm_accounts WHERE account_id=$1`, [accountId]);
@@ -285,10 +303,22 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       mandate?.reference === sponsor.mandate_reference &&
       mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
       ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
-    verifySponsorApproval: async approval => !!sponsor &&
-      approval?.reference === sponsor.approval_reference &&
-      approval?.sponsorId === sponsor.sponsor_id &&
-      approval?.programId === sponsor.program_id && approval?.status === 'active',
+    verifySponsorApproval: async approval => {
+      const gmmInternalApproval = !!sponsor &&
+        approval?.reference === sponsor.approval_reference &&
+        approval?.sponsorId === sponsor.sponsor_id &&
+        approval?.programId === sponsor.program_id &&
+        approval?.status === 'active';
+      const unitExternalSponsorApproval = !!unitSponsorId && !!unitProgramId &&
+        !!unitApprovalReference && !!unitApprovalEvidenceReference &&
+        approval?.capability === 'deposit_account_issuance' &&
+        approval?.reference === unitApprovalReference &&
+        approval?.approvalEvidenceReference === unitApprovalEvidenceReference &&
+        approval?.sponsorId === unitSponsorId &&
+        approval?.programId === unitProgramId &&
+        approval?.status === 'active';
+      return gmmInternalApproval || unitExternalSponsorApproval;
+    },
     // GMM's internal sponsorship record is not an external institution
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
@@ -356,6 +386,12 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     providerStatement: settlementFeed.providerStatement,
 
     settlementAccountId,
+    unitApiClient,
+    unitWebhookSecretProvider,
+    unitSponsorId: unitSponsorId || null,
+    unitProgramId: unitProgramId || null,
+    unitApprovalReference: unitApprovalReference || null,
+    unitOwnerId: typeof env.GMM_OWNER_ID === 'string' ? env.GMM_OWNER_ID.trim() : null,
     gmmGateway,
     destinationEndpoints,
     superwomanExecutor,
@@ -436,6 +472,9 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         // external sponsor approval.
         sponsorApprovalActive: false,
         sponsorRecordConfigured: !!sponsor,
+        unitApiConfigured: !!unitApiClient,
+        unitWebhookSecretConfigured: !!(await unitWebhookSecretProvider()),
+        unitSponsorApprovalConfigured: !!(unitSponsorId && unitProgramId && unitApprovalReference && unitApprovalEvidenceReference),
         settlementAccountConfigured,
         webhookSecretConfigured,
         detail: deliveryDoors.readyKinds.length

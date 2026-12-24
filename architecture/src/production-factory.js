@@ -23,6 +23,7 @@ import { GmmCheckDepositService, GmmCheckMailingService } from './checks.js';
 import { GmmCardService } from './cards.js';
 import { GmmLockboxService } from './lockboxes.js';
 import { GmmEntityOnboardingService } from './entities.js';
+import { UnitBankingService, UnitWebhookInbox } from './unit-banking.js';
 
 /**
  * Production composition root. All trust decisions are backed by injected,
@@ -35,6 +36,8 @@ export function createPostgresSuperwomanRuntime({
   verifyMandate, verifySponsorApproval, verifyInstitutionLink, limits, consent,
   webhookSecretProvider, providerStatement, verifyStatement, inboundClearingAccountId, verifyInboundEvidence,
   increaseCapabilityConfig = {}, increaseCapabilityExtensions,
+  unitApiClient = null, unitWebhookSecretProvider = null, unitSponsorId = null,
+  unitProgramId = null, unitApprovalReference = null, unitOwnerId = null,
   gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null
 }) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new Error('POSTGRES_POOL_REQUIRED');
@@ -79,6 +82,18 @@ export function createPostgresSuperwomanRuntime({
   });
 
   const webhookInbox = new VerifiedWebhookInbox({ repository:controlPlane, secretProvider:webhookSecretProvider });
+  const unitSecretProvider = typeof unitWebhookSecretProvider === 'function'
+    ? unitWebhookSecretProvider : async () => null;
+  const unitBanking = unitApiClient && unitSponsorId && unitProgramId && unitApprovalReference && unitOwnerId
+    ? new UnitBankingService({
+        api:unitApiClient, repository:controlPlane, sponsorship,
+        sponsorId:unitSponsorId, programId:unitProgramId,
+        approvalReference:unitApprovalReference, ownerId:unitOwnerId
+      })
+    : null;
+  const unitWebhookInbox = unitBanking
+    ? new UnitWebhookInbox({ repository:controlPlane, secretProvider:unitSecretProvider })
+    : null;
   const reconciliation = new ReconciliationService({
     providerStatement,
     ledgerJournal:{ list:({from,to,accountId}) => store.listJournalEntries({from,to,accountId}) },
@@ -86,11 +101,13 @@ export function createPostgresSuperwomanRuntime({
     verifyStatement
   });
 
-  const recoveryWorker = new GmmRecoveryWorker({ webhookInbox, gmm, logger });
+  const recoveryWorker = new GmmRecoveryWorker({ webhookInbox, gmm, unitBanking, logger });
 
   const readiness = async () => {
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
+    const unitBankingReadiness = unitBanking ? await unitBanking.readiness() : { configured:false, apiConfigured:false, sponsorApprovalActive:false, issuanceAuthorizationGateOpen:false, reason:'UNIT_BANKING_CONFIGURATION_INCOMPLETE' };
+    const unitWebhookSecretConfigured = Boolean(await unitSecretProvider());
     return {
       // Database reachability plus host-reported outgoing door readiness.
       // Settlement feed/account and webhook setup are reported separately;
@@ -137,6 +154,8 @@ export function createPostgresSuperwomanRuntime({
         ...(verifyInboundEvidence ? [] : ['bound_inbound_evidence_verifier']),
         ...(inboundClearingAccountId ? [] : ['funded_inbound_clearing_account'])
       ],
+      unitBanking: unitBankingReadiness,
+      unitWebhookSecretConfigured,
       accountCapabilities: gmmAccountCapabilities(),
       detail: checks?.detail ?? 'Outgoing path readiness is reported separately from per-transfer source, funds, authorization, recipient and destination checks.'
     };
@@ -159,10 +178,10 @@ export function createPostgresSuperwomanRuntime({
   const increaseCapabilityModules = buildIncreaseCapabilityModules({ records:capabilityRecords, accountStore:store, ledger, config:increaseCapabilityConfig });
   const increaseCapabilities = new IncreaseCapabilityArchitecture({ accounts:accountInfrastructure, ledger, transfers, authorization:authorizationPolicy, webhooks:webhookInbox, reconciliation, recovery:recoveryWorker, inboundPayments, internalTransfers, ...increaseCapabilityModules });
   const masterControl = new SuperwomanMasterControl({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture:increaseCapabilities, reconciliation, recoveryWorker, readiness });
-  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor, logger });
+  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, unitWebhookInbox, unitBanking, gmmGateway, destinationEndpoints, superwomanExecutor, logger });
   return Object.freeze({
     server, gmm, masterControl, unifiedArchitecture:masterControl, ledger, transfers, store, controlPlane, ownership, sponsorship,
-    accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker,
+    accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, unitWebhookInbox, unitBanking, reconciliation, recoveryWorker,
     readiness, close:() => pool.end?.()
   });
 }
