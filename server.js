@@ -8142,6 +8142,21 @@ function architectureCardsView() {
     merchant_acceptance_claimed: cardNetworkReadiness().merchant_acceptance_claimed,
     spendable_retail_online: cardNetworkReadiness().spendable_retail_online,
     card_network_blockers: cardNetworkReadiness().blockers,
+    // Projector/checkout completion (2026-12-23): show exactly what an
+    // online checkout asks for vs what exists. Nothing invented: number,
+    // expiry, CVV, network brand are not issued until bound issuer/BIN/
+    // processor/network evidence exists (unified PDF boundary).
+    limit_minor: limitMinor,
+    expiry: null, network_brand: null, cardholder_name_on_card: null,
+    online_checkout_ready: cardNetworkReadiness().spendable_retail_online,
+    checkout_fields: {
+      card_number: 'not_issued', expiry: 'not_issued', cvv: 'not_issued',
+      network_brand: 'not_issued',
+      last4: last4Value ? 'present' : 'not_issued',
+      token: 'present_inside_gmm_only' },
+    missing_for_online_checkout: cardNetworkReadiness().spendable_retail_online
+      ? [] : ['issuer_issued_card_number','expiry','cvv','network_brand_bin',
+        ...cardNetworkReadiness().blockers],
     note: 'Spendable inside GMM against GMM balance. Retail/online spendable only when unified card network gates have bound partner evidence (sponsor/BIN/processor/network/compliance); otherwise fails closed per PDF.',
   });
   return [
@@ -8660,7 +8675,7 @@ function handleSuperwomanCardsPage(req, res) {
   '<p>Your architecture cards, spendable inside GMM against your GMM balance. Token and last4 only — no card number or CVV shown. Retail/online spendable only with sponsor/BIN/processor/network/compliance bound evidence; otherwise fails closed.</p>' +
   '<label for="token">Workload identity (browser only, never stored)</label>' +
   '<input id="token" type="password" autocomplete="off">' +
-  '<button id="load" type="button">Show my cards</button>' +
+  '<button id="load" type="button">Show my cards</button><div id="cards"></div>' +
   '<label for="card">Card</label><select id="card">' +
   '<option value="virtual-debit">Virtual debit card</option>' +
   '<option value="sponsor-credit">Sponsor credit card</option></select>' +
@@ -8677,7 +8692,9 @@ function handleSuperwomanCardsPage(req, res) {
   'function headers(){return {"Content-Type":"application/json",' +
   '"Authorization":"Bearer "+document.getElementById("token").value};}' +
   'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
-  'document.getElementById("load").onclick=function(){call("/v1/superwoman/cards",null,"GET");};' +
+  'function money(m){return m===null||m===undefined?"not in ledger":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
+  'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div style=\\"border:3px solid #333;border-radius:16px;padding:20px;margin:18px 0;font-size:22px;line-height:1.5\\"><b style=\\"font-size:30px\\">"+c.label+"</b><br>Status: "+c.status+"<br>Token: "+c.token+"<br>Last 4: "+(c.last4||"not issued yet")+"<br>Card number / expiry / CVV: not issued yet — nothing fake to type at checkout<br>Spendable inside GMM: "+money(c.spendable_inside_gmm_minor)+(c.limit_minor?" (program limit "+money(c.limit_minor)+")":"")+"<br>Online checkout ready: "+(c.online_checkout_ready?"YES":"NO")+"<br>Missing for online checkout: "+(c.missing_for_online_checkout||[]).join(", ")+"</div>";});document.getElementById("cards").innerHTML=h;}' +
+  'document.getElementById("load").onclick=async function(){var j=await call("/v1/superwoman/cards",null,"GET");renderCards(j.cards);};' +
   'document.getElementById("auth").onclick=async function(){var j=await call("/v1/superwoman/card-authorize",{superwoman_authorized:true,card_id:document.getElementById("card").value,merchant_name:document.getElementById("merchant").value,channel:document.getElementById("channel").value,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),idempotency_key:"card-"+Date.now()});authId=j.id||authId;};' +
   'document.getElementById("capture").onclick=function(){call("/v1/superwoman/card-capture",{superwoman_authorized:true,authorization_id:authId});};' +
   'document.getElementById("release").onclick=function(){call("/v1/superwoman/card-release",{superwoman_authorized:true,authorization_id:authId});};' +
