@@ -5,6 +5,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS gmm_unit_customers (
   owner_id TEXT NOT NULL,
   unit_customer_id TEXT NOT NULL,
+  customer_type TEXT NOT NULL CHECK (customer_type IN ('customer','individualCustomer','businessCustomer')),
   status TEXT NOT NULL CHECK (status IN ('active','restricted','closed')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
