@@ -78,6 +78,49 @@ test('Unit API client sends the documented deposit-account JSON:API request', as
   assert.equal(account.accountNumber, '12345678901234567');
 });
 
+test('Unit lifecycle events map the configured owner and retain only account last four digits', async () => {
+  const customers = [];
+  const accounts = [];
+  const repository = {
+    async insertUnitCustomer(input) { customers.push(input); },
+    async findUnitCustomer(ownerId, customerId) {
+      return customers.find(x => x.ownerId === ownerId && x.unitCustomerId === customerId) ?? null;
+    },
+    async insertUnitAccountLink(input) { accounts.push(input); },
+    async findUnitAccountLink() { return null; },
+    async updateUnitAccountStatus() {}
+  };
+  const service = new UnitBankingService({
+    api:{ async createDepositAccount(){ throw new Error('not used'); }, async getDepositAccount(){ throw new Error('not used'); } },
+    repository,
+    sponsorship:{ async requireActive(){ return { approvalReference:'approval-1' }; } },
+    sponsorId:'bank-1', programId:'program-1',
+    approvalReference:'approval-1', ownerId:'owner-1'
+  });
+  await service.processWebhookEvent({
+    provider:'unit',
+    rawPayload:{
+      type:'customer.created',
+      attributes:{ userIds:['owner-1'] },
+      relationships:{ customer:{ data:{ id:'cust-1', type:'individualCustomer' } } }
+    }
+  });
+  await service.processWebhookEvent({
+    provider:'unit',
+    rawPayload:{
+      type:'account.created',
+      attributes:{ routingNumber:'123456789', accountNumberLast4:'9012', status:'Open' },
+      relationships:{
+        account:{ data:{ id:'acct-1', type:'depositAccount' } },
+        customer:{ data:{ id:'cust-1', type:'individualCustomer' } }
+      }
+    }
+  });
+  assert.equal(customers[0].customerType,'individualCustomer');
+  assert.equal(accounts[0].accountLast4,'9012');
+  assert.equal(accounts[0].status,'open');
+});
+
 test('Unit account issuance requires separate active sponsor approval and a mapped Unit customer', async () => {
   let createCalls = 0;
   const api = {
