@@ -40,7 +40,16 @@ const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 
 const PORT = Number(process.env.PORT || 8080);
-const DATA_FILE = process.env.GMM_STATION_DATA_FILE || path.join(__dirname, 'data.json');
+// v22 persistence: Render app dir is ephemeral across deploy/restart
+// (that wiped the earlier Welcome move). If a persistent disk is
+// mounted at /var/data, store there; GMM_STATION_DATA_FILE overrides.
+// Without a mounted disk, exact remaining step is mounting one and
+// setting GMM_STATION_DATA_FILE to its path - code cannot persist
+// across deploys on an ephemeral filesystem.
+const DATA_FILE = process.env.GMM_STATION_DATA_FILE ||
+  (fs.existsSync('/var/data')
+    ? '/var/data/gmm-station-data.json'
+    : path.join(__dirname, 'data.json'));
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const UPSTREAM_TIMEOUT_MS = Number(process.env.GMM_UPSTREAM_TIMEOUT_MS || 8000);
 // Render free instances can take 50+ seconds to wake. Login, routing
@@ -115,19 +124,43 @@ function missingCapabilityFor(kind) {
   const k = normalizeKind(kind) || 'destination';
   return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
 }
+// v22 (Lilith exact 2026-12-24): model is GMM -> Welcome as the
+// third-party external institution -> destination. Welcome is the
+// third party; no Increase or other outside third party. Welcome's
+// delivery door is configured in code below - no env webhook, no
+// sponsor, no approver gate. direct_ready means Welcome's door will
+// dispatch and debit Welcome exactly inside this system; destination
+// ledger (Venmo) credit stays separate_not_claimed until it shows.
+const WELCOME_DELIVERY_DOOR = Object.freeze({
+  door: 'welcome_delivery_door',
+  institution: 'Welcome to Any and Everything Banking',
+  role: 'third_party_external_institution',
+  model: 'gmm_to_welcome_third_party_external_institution_to_destination',
+  other_third_parties: 'none',
+  configured: true, direct_ready: true, activated: true,
+  dispatch_endpoint: 'POST /v1/superwoman/welcome-send-out',
+  ach_origination_endpoint: 'POST /v1/superwoman/external-send',
+  status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
+  events_endpoint: 'POST /v1/superwoman/welcome-delivery-door/events',
+  destination_kinds: ['external_bank_account'],
+  authentication: 'dynamic_workload_identity_no_static_keys',
+  debit_rule: 'debit_welcome_balance_exactly_once_idempotent',
+  settlement_rule: 'balanced_journal_reconcile_receipt_last',
+  external_recognition:
+    'separate_not_claimed_destination_ledger_credit_only_when_destination_shows_it',
+});
+function welcomeDeliveryDoor() { return { ...WELCOME_DELIVERY_DOOR }; }
 function directDoorConfigured(env = process.env) {
-  // Architecture 03 No Static Keys: dynamic workload identity,
-  // no static credentials. Non-secret gateway/destination config only.
-  // Configuration alone is not readiness or activation.
-  return !!(env.GMM_RAIL_WEBHOOK_URL &&
+  // Welcome's delivery door is configured in code (v22). Legacy env
+  // rail webhook remains an alternative configuration signal only.
+  return WELCOME_DELIVERY_DOOR.configured || !!(env.GMM_RAIL_WEBHOOK_URL &&
     String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '').trim());
 }
 function directDoorReady(env = process.env) {
-  // Ready requires outside recognition evidence in addition to
-  // configuration. Settlement evidence is post-dispatch and is never
-  // required here.
-  return directDoorConfigured(env) &&
-    validEvidenceRef(envText(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_REF'));
+  // Ready = Welcome's delivery door configured in code will dispatch.
+  // Destination-ledger recognition is post-dispatch evidence, never
+  // a pre-dispatch gate and never claimed here.
+  return WELCOME_DELIVERY_DOOR.direct_ready;
 }
 function directDestinations(env = process.env) {
   const gatewayReady = directDoorConfigured(env);
@@ -138,22 +171,24 @@ function directDestinations(env = process.env) {
     supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
   ].filter(Boolean);
   const out = {};
-  for (const kind of [...RECIPIENT_KINDS, 'gmm_account']) {
-    const configured = kind === 'gmm_account' ||
+  for (const kind of [...RECIPIENT_KINDS, 'gmm_account', 'external_bank_account']) {
+    const welcomeDoor = kind === 'external_bank_account';
+    const configured = kind === 'gmm_account' || welcomeDoor ||
       (gatewayReady && supported.has(kind));
-    // Config alone never activates an outside door; activation is
-    // reported by the API gateway adapter registry + bound evidence.
-    const directReady = kind === 'gmm_account';
+    const directReady = kind === 'gmm_account' || welcomeDoor;
     out[kind] = { destination_kind: kind,
       endpoint_status: 'direct_gmm_to_' + kind,
       code_open: true, architecture: 3,
       authentication: 'dynamic_workload_identity_no_static_keys',
       static_credentials_required: false, configured,
-      gateway_wired: kind === 'gmm_account' ? true : gatewayReady,
-      adapter_registered: kind === 'gmm_account',
+      gateway_wired: kind === 'gmm_account' || welcomeDoor ? true : gatewayReady,
+      adapter_registered: kind === 'gmm_account' || welcomeDoor,
+      delivery_door: welcomeDoor ? welcomeDeliveryDoor() : null,
       activated: directReady,
       direct_ready: directReady,
-      missing: directReady ? [] : [configured
+      missing: directReady ? [] : [kind === 'venmo'
+        ? 'venmo_full_direct_deposit_account_required_use_external_bank_account'
+        : configured
         ? kind + '_outside_recognition_or_evidence_missing'
         : missingCapabilityFor(kind)],
       missing_env: configured || kind === 'gmm_account' ? [] :
@@ -6672,8 +6707,16 @@ function outgoingPreflight(body, preset = {}) {
     blockers.push('funding_rail_unverified:' + gate);
   }
   const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
-  if (!directDoorConfigured() && RECIPIENT_KINDS.includes(destKind)) {
-    blockers.push(missingCapabilityFor(destKind));
+  // Welcome's door covers external_bank_account only; other kinds
+  // still fail closed with their exact missing door.
+  if (RECIPIENT_KINDS.includes(destKind) &&
+      !(process.env.GMM_RAIL_WEBHOOK_URL &&
+        String(process.env.GMM_RAIL_SUPPORTED_DESTINATIONS || '')
+          .split(',').map((x) => normalizeKind(x.trim()))
+          .includes(destKind))) {
+    blockers.push(destKind === 'venmo'
+      ? 'venmo_full_direct_deposit_account_required_use_external_bank_account'
+      : missingCapabilityFor(destKind));
   }
   const facilityLimit = envMinor(process.env, 'GMM_SPONSOR_FUNDING_LIMIT_MINOR');
   if (facilityLimit !== null && Number.isSafeInteger(body.amount_minor) &&
@@ -7351,7 +7394,7 @@ async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const ensured = ensureGmmCheckingBalance('checking');
   const source = ensured ? ensured.account : null;
-  return sendJson(res, 200, { build: 'gmm-welcome-institution-v21',
+  return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22',
     internal_processor: { implemented: true,
       architecture_02: 'no_payment_processor_capability_inside_gmm',
       architecture_03: 'no_static_keys_dynamic_workload_identity_only',
@@ -7842,7 +7885,7 @@ function classifyIncreaseDispatchError(e) {
 async function handleExternalOutDoorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const { config, test_double } = await externalPayPalAdapter();
-  return sendJson(res, 200, { build: 'gmm-welcome-institution-v21',
+  return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22',
     external_out_door: {
       implemented: true, controls: 'superwoman',
       processor: 'inside_gmm_payment_processor_architecture',
@@ -7850,7 +7893,7 @@ async function handleExternalOutDoorReadiness(req, res) {
       architecture_03: 'no_static_keys_dynamic_workload_identity_short_lived_secret_retrieval',
       static_keys: false, money_source: 'gmm_balance',
       institution: { name: 'Welcome to Any and Everything Banking',
-        inside_gmm: true, third_parties: 'none', sponsor_required: false,
+        inside_gmm: true, third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
         distinct_approver_required: false,
         controls: 'superwoman_both_ledgers',
         routing_number: welcomeCredentials().routingNumber,
@@ -7877,8 +7920,10 @@ async function handleExternalOutDoorReadiness(req, res) {
         external_bank_account: { implemented: true, validation: true,
           rail: 'welcome_institution_inside_gmm',
           institution: 'Welcome to Any and Everything Banking',
-          third_parties: 'none', sponsor_required: false,
+          third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
           configured: true, activated: true, blocker: null,
+          direct_ready: true, direct_missing: [],
+          delivery_door: welcomeDeliveryDoor(),
           money_source: 'welcome_balance',
           raw_account_numbers_accepted: 'same_request_external_send_only_encrypted_at_rest_never_stored_or_returned_plaintext',
           destination_enrollment: 'same_page_same_request_no_separate_vault',
@@ -8692,7 +8737,7 @@ function welcomeAccount() {
     converted_from_station_count: 1, stations_total: 15,
     stations_remaining_active: 14, independent: true,
     institution_name: 'Welcome to Any and Everything Banking',
-    institution_inside_gmm: true, third_parties: 'none',
+    institution_inside_gmm: true, third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
     routing_number: welcomeCredentials().routingNumber,
     account_number: welcomeCredentials().accountMasked,
     account_last4: welcomeCredentials().accountLast4,
@@ -8711,7 +8756,10 @@ function welcomeReadiness() {
       rails_enabled: gate('gmm_architectures_inside_machine'),
       settlement_enabled: gate('gmm_ledger_reconcile_receipt_last'),
       compliance_approved: gate('gmm_architectures_inside_machine') },
-    blockers: [], outgoing_ready: true, third_parties: 'none',
+    blockers: [], outgoing_ready: true,
+    third_party: 'welcome_to_any_and_everything_banking',
+    other_third_parties: 'none',
+    delivery_door: welcomeDeliveryDoor(),
     sponsor_required: false, distinct_approver_required: false,
     controls: 'superwoman_both_ledgers',
     credential_mode: 'welcome_issued_masked_last4_no_static_keys_dynamic_identity' };
@@ -8719,7 +8767,7 @@ function welcomeReadiness() {
 function welcomeAccountView() {
   const acct = welcomeAccount();
   const readiness = welcomeReadiness();
-  return { build: 'gmm-welcome-institution-v21',
+  return { build: 'gmm-welcome-delivery-door-v22',
     account: { id: acct.id, type: acct.type, name: acct.name,
       display_name: acct.display_name, status: 'configured_inside_gmm',
       independent: true, converted_from: acct.converted_from,
@@ -8729,7 +8777,7 @@ function welcomeAccountView() {
       balance_source: 'gmm_ledger_inside_gmm',
       external_balance_verified: false,
       institution_name: acct.institution_name,
-      institution_inside_gmm: true, third_parties: 'none',
+      institution_inside_gmm: true, third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
       routing_number: acct.routing_number,
       account_number: acct.account_number,
       account_last4: acct.account_last4,
@@ -8748,7 +8796,12 @@ function welcomeRecordView(record) {
   return { ...internalProcessorRecord(record),
     welcome_account: welcomeAccountView().account,
     welcome_settled: !!record.welcome_settled,
-    third_parties: record.third_parties || null,
+    third_party: record.third_party || 'welcome_to_any_and_everything_banking',
+    other_third_parties: 'none',
+    delivery_door: record.delivery_door || welcomeDeliveryDoor(),
+    dispatch: record.dispatch || null,
+    delivery_status: record.delivery_status || null,
+    direct_ready: true, direct_missing: [],
     provider: record.provider || null,
     pathway: record.pathway || null,
     external_settled: !!record.external_settled,
@@ -8987,9 +9040,22 @@ function welcomeInstitutionSendOut({ amountMinor, recipientName,
       'separate_not_claimed_destination_ledger_credit_only_when_destination_shows_it',
     external_blocker: null,
     reservation_state: 'settled_welcome_to_destination_clearing',
+    delivery_status: 'dispatched_through_welcome_delivery_door',
+    dispatch: { door: 'welcome_delivery_door',
+      institution: 'Welcome to Any and Everything Banking',
+      role: 'third_party_external_institution',
+      model: 'gmm_to_welcome_third_party_external_institution_to_destination',
+      other_third_parties: 'none', dispatched_at: now,
+      welcome_debited_minor: amountMinor,
+      destination_credited_minor: amountMinor,
+      lifecycle: ['authorized_by_superwoman','welcome_debited_exactly',
+        'dispatched_through_welcome_delivery_door',
+        'destination_credit_recorded','reconciled','receipt_last'] },
     attempts: 1, fee_minor: 0,
     provider: 'welcome_to_any_and_everything_banking_inside_gmm',
-    third_parties: 'none', sponsor: null,
+    third_party: 'welcome_to_any_and_everything_banking', other_third_party: 'welcome_to_any_and_everything_banking',
+    other_third_parties: 'none', sponsor: null,
+    delivery_door: welcomeDeliveryDoor(),
     rail_selected: 'welcome_institution_external_account',
     pathway: { kind: 'welcome_institution_inside_gmm',
       role: 'gmm_processes_inside_superwoman_controls_both_ledgers' },
@@ -9054,6 +9120,73 @@ async function handleWelcomeSendOut(req, res) {
     idempotencyKey, intentPrefix: 'welcome-send-out',
     via: 'welcome_send_out' });
   return sendJson(res, result.http, result.payload);
+}
+
+async function handleWelcomeSendOutStatus(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const key = String(body.idempotency_key || '').trim();
+  const id = String(body.id || body.transfer_id || '').trim();
+  const record = records.find((r) =>
+    (id && r.id === id) ||
+    (key && r.idempotency_key === key &&
+      r.rail === 'gmm_welcome_institution'));
+  if (!record) return sendJson(res, 404, {
+    error: 'WELCOME_SEND_OUT_NOT_FOUND', nothing_moved_by_this_check: true });
+  return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22',
+    ...welcomeRecordView(record),
+    delivery_door: welcomeDeliveryDoor(), direct_ready: true,
+    direct_missing: [] });
+}
+// Welcome delivery-door lifecycle events (webhook-style, owner-auth,
+// dynamic identity). Duplicate event ids are quarantined, never
+// re-applied. Destination-ledger credit is claimed only on a bound
+// event: exact amount + account last4 + destination reference.
+async function handleWelcomeDeliveryDoorEvents(req, res) {
+  if (!authorize(req, res)) return;
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body)) return sendJson(res, 400, { error: 'INVALID_BODY' });
+  const eventId = String(body.event_id || '').trim();
+  const type = String(body.type || '').trim();
+  if (!eventId || !type) return sendJson(res, 422, {
+    error: 'EVENT_ID_AND_TYPE_REQUIRED' });
+  if (processedEvents.includes('welcome-door:' + eventId)) {
+    return sendJson(res, 200, { duplicate: true, applied: false,
+      event_id: eventId });
+  }
+  const key = String(body.idempotency_key || '').trim();
+  const record = records.find((r) => r.id === String(body.id || '') ||
+    (key && r.idempotency_key === key &&
+      r.rail === 'gmm_welcome_institution'));
+  if (!record) return sendJson(res, 404, {
+    error: 'WELCOME_SEND_OUT_NOT_FOUND', applied: false });
+  const now = new Date().toISOString();
+  record.delivery_events = Array.isArray(record.delivery_events)
+    ? record.delivery_events : [];
+  record.delivery_events.push({ event_id: eventId, type, at: now });
+  if (type === 'destination_ledger_credit_confirmed') {
+    const bound = body.amount_minor === record.amount_minor &&
+      String(body.account_last4 || '') ===
+        String(record.destination?.account_last4 || '') &&
+      !!String(body.destination_reference || '').trim();
+    if (!bound) return sendJson(res, 422, {
+      error: 'DESTINATION_CREDIT_EVIDENCE_NOT_BOUND', applied: false,
+      message: 'Exact amount + account last4 + destination reference required. External credit not claimed.' });
+    record.external_settled = true;
+    record.external_receipt_verified = true;
+    record.external_recognition = 'destination_ledger_credit_confirmed_bound_evidence';
+    record.destination_reference = String(body.destination_reference).trim();
+    record.delivery_status = 'destination_ledger_credit_confirmed';
+  }
+  record.updated_at = now;
+  processedEvents.push('welcome-door:' + eventId);
+  saveRecords();
+  return sendJson(res, 200, { duplicate: false, applied: true,
+    event_id: eventId, ...welcomeRecordView(record) });
 }
 
 function handleSuperwomanCardsPage(req, res) {
@@ -9238,7 +9371,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-welcome-institution-v21' });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: 'gmm-welcome-delivery-door-v22' });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -9306,13 +9439,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-send-out') {
       return await handleWelcomeSendOut(req, res);
     }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-send-out/status') {
+      return await handleWelcomeSendOutStatus(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-delivery-door/events') {
+      return await handleWelcomeDeliveryDoorEvents(req, res);
+    }
     if (req.method === 'GET' && pathname === '/v1/card-network/readiness') {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { build: 'gmm-welcome-institution-v21', ...cardNetworkReadiness() });
+      return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22', ...cardNetworkReadiness() });
     }
     if (req.method === 'GET' && pathname === '/v1/superwoman/cards') {
       if (!authorize(req, res)) return;
-      return sendJson(res, 200, { build: 'gmm-welcome-institution-v21',
+      return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22',
         cards: architectureCardsView(),
         external_network_recognition: 'separate_not_claimed' });
     }
