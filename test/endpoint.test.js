@@ -2791,12 +2791,12 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.known_blocker,
-    'PAYPAL_PAYOUTS_NOT_APPROVED');
+    'PAYPAL_OUT_OF_SCOPE');
   assert.equal(ready.external_out_door.destinations.venmo_handle.configured, false);
   assert.equal(ready.external_out_door.destinations.venmo_handle.blocker,
     'VENMO_PATHWAY_NOT_CONFIGURED');
   const html = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(html, /Out door: PayPal email/);
+  assert.doesNotMatch(html, /Out door: PayPal email/);
   assert.match(html, /Out door: Venmo handle/);
   assert.match(html, /\/v1\/superwoman\/external-send/);
   assert.match(html, /\/v1\/superwoman\/external-status/);
