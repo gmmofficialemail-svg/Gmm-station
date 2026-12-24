@@ -84,13 +84,15 @@ export function createPostgresSuperwomanRuntime({
   const webhookInbox = new VerifiedWebhookInbox({ repository:controlPlane, secretProvider:webhookSecretProvider });
   const unitSecretProvider = typeof unitWebhookSecretProvider === 'function'
     ? unitWebhookSecretProvider : async () => null;
-  const unitWebhookInbox = new UnitWebhookInbox({ repository:controlPlane, secretProvider:unitSecretProvider });
   const unitBanking = unitApiClient && unitSponsorId && unitProgramId && unitApprovalReference && unitOwnerId
     ? new UnitBankingService({
         api:unitApiClient, repository:controlPlane, sponsorship,
         sponsorId:unitSponsorId, programId:unitProgramId,
         approvalReference:unitApprovalReference, ownerId:unitOwnerId
       })
+    : null;
+  const unitWebhookInbox = unitBanking
+    ? new UnitWebhookInbox({ repository:controlPlane, secretProvider:unitSecretProvider })
     : null;
   const reconciliation = new ReconciliationService({
     providerStatement,
@@ -104,7 +106,7 @@ export function createPostgresSuperwomanRuntime({
   const readiness = async () => {
     const db = await pool.query('SELECT 1 AS ok');
     const checks = await getReadiness?.();
-    const unitBankingReadiness = unitBanking ? await unitBanking.readiness() : { configured:false, sponsorApprovalActive:false, accountIssuanceReady:false, reason:'UNIT_BANKING_CONFIGURATION_INCOMPLETE' };
+    const unitBankingReadiness = unitBanking ? await unitBanking.readiness() : { configured:false, apiConfigured:false, sponsorApprovalActive:false, issuanceAuthorizationGateOpen:false, reason:'UNIT_BANKING_CONFIGURATION_INCOMPLETE' };
     const unitWebhookSecretConfigured = Boolean(await unitSecretProvider());
     return {
       // Database reachability plus host-reported outgoing door readiness.
