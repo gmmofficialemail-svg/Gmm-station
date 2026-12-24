@@ -7128,31 +7128,15 @@ async function paypalModule() {
 }
 async function handlePayPalReadiness(req, res) {
   if (!authorize(req, res)) return;
-  const mod = await paypalModule();
-  const config = mod.validatePayPalConfig(process.env);
-  let adapterConstructible = false;
-  if (config.configured) {
-    try { new mod.PayPalPayoutsAdapter({ env: process.env }); adapterConstructible = true; }
-    catch { adapterConstructible = false; }
-  }
-  return sendJson(res, 200, {
-    build: 'gmm-paypal-wired-v10',
-    paypal_sending: {
-      implemented: true, configured: config.configured && adapterConstructible,
-      activated: false, environment: config.environment,
-      missing_env_names: config.missing_env_names, invalid: config.invalid,
-      adapter_constructible: adapterConstructible,
-      processor: 'gmm_inside_superwoman_controls',
-      source_role: 'destination_pathway_execute_bound_gmm_decision_return_evidence',
-      secret_handling: 'architecture_03_internal_retrieval_short_lived_no_static_keys',
-      send_endpoint: 'POST /v1/superwoman/paypal-send',
-      status_endpoint: 'POST /v1/superwoman/paypal-status',
-      values_exposed: false,
-    },
-  });
+  return sendJson(res, 200, { build: 'gmm-paypal-disabled-v1',
+    paypal_sending: { implemented: false, configured: false, activated: false,
+      environment: 'disabled', blocker: 'PAYPAL_OUT_OF_SCOPE',
+      send_endpoint: null, status_endpoint: null, values_exposed: false } });
 }
 async function handlePayPalSend(req, res) {
   if (!authorize(req, res)) return;
+  return sendJson(res, 409, { error: 'PAYPAL_OUT_OF_SCOPE',
+    nothing_reserved: true, nothing_moved: true });
   let body;
   try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
@@ -7882,7 +7866,9 @@ function classifyIncreaseDispatchError(e) {
 }
 async function handleExternalOutDoorReadiness(req, res) {
   if (!authorize(req, res)) return;
-  const { config, test_double } = await externalPayPalAdapter();
+  const config = { configured: false, environment: 'disabled',
+    missing_env_names: [], invalid: [] };
+  const test_double = false;
   return sendJson(res, 200, { build: 'gmm-welcome-delivery-door-v22',
     external_out_door: {
       implemented: true, controls: 'superwoman',
@@ -7890,20 +7876,16 @@ async function handleExternalOutDoorReadiness(req, res) {
       processor_capabilities: GMM_EXTERNAL_PROCESSOR_CAPABILITIES,
       architecture_03: 'no_static_keys_dynamic_workload_identity_short_lived_secret_retrieval',
       static_keys: false, money_source: 'gmm_balance',
-      institution: { name: 'Welcome to Any and Everything Banking',
-        inside_gmm: true, third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
-        distinct_approver_required: false,
-        controls: 'superwoman_both_ledgers',
-        routing_number: welcomeCredentials().routingNumber,
-        account_number: welcomeCredentials().accountMasked,
-        credentials_status: 'issued_by_welcome_inside_gmm' },
-      external_banking: { implemented: true, configured: true,
-        activated: true, blocker: null,
+      institution: { name: 'Welcome internal ledger subaccount',
+        inside_gmm: true, third_party: null, other_third_parties: 'none', sponsor_required: true,
+        distinct_approver_required: true, controls: 'superwoman_after_authorized_institution',
+        routing_number: null, account_number: null,
+        credentials_status: 'not_issued_external_institution_required' },
+      external_banking: { implemented: false, configured: false,
+        activated: false, blocker: 'AUTHORIZED_BANKING_PARTNER_AND_EXTERNAL_RAIL_NOT_CONFIGURED',
         route: { destination_kind: 'external_bank_account',
-          rail: 'welcome_institution_inside_gmm',
-          routing: 'welcome_to_any_and_everything_banking_inside_gmm',
-          sponsor_gate: 'none_no_third_parties',
-          settlement_rule: 'welcome_internal_settled_reconcile_receipt_last_external_recognition_separate_not_claimed' } }, 
+          rail: null, sponsor_gate: 'sponsor_bank_approval_required',
+          settlement_rule: 'no_external_dispatch_until_authorized_provider_is_connected' } }, 
       send_endpoint: 'POST /v1/superwoman/external-send',
       status_endpoint: 'POST /v1/superwoman/external-status',
       destinations: {
@@ -7912,26 +7894,25 @@ async function handleExternalOutDoorReadiness(req, res) {
           environment: config.environment,
           missing_env_names: config.missing_env_names || [],
           invalid: config.invalid || [], test_double: !!test_double,
-          known_blocker: 'PAYPAL_PAYOUTS_NOT_APPROVED',
-          known_blocker_detail: 'PayPal Payouts application not approved for Growth Mastery Minds account per 2026-12-23 diagnosis; rechecked by bound dispatch evidence, never assumed delivered.',
+          known_blocker: 'PAYPAL_OUT_OF_SCOPE',
+          known_blocker_detail: 'PayPal payout integration is disabled for this GMM build.',
           pathway_role: 'execute_bound_gmm_decision_return_evidence_only' },
-        external_bank_account: { implemented: true, validation: true,
-          rail: 'welcome_institution_inside_gmm',
-          institution: 'Welcome to Any and Everything Banking',
-          third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
-          configured: true, activated: true, blocker: null,
-          direct_ready: true, direct_missing: [],
-          delivery_door: welcomeDeliveryDoor(),
-          money_source: 'welcome_balance',
-          raw_account_numbers_accepted: 'same_request_external_send_only_encrypted_at_rest_never_stored_or_returned_plaintext',
-          destination_enrollment: 'same_page_same_request_no_separate_vault',
-          pathway_role: 'gmm_processes_inside_superwoman_controls_both_ledgers' },
+        external_bank_account: { implemented: false, validation: true,
+          rail: null, institution: null, third_party: null, other_third_parties: 'none', sponsor_required: true,
+          configured: false, activated: false,
+          blocker: 'AUTHORIZED_BANKING_PARTNER_AND_EXTERNAL_RAIL_NOT_CONFIGURED',
+          direct_ready: false,
+          direct_missing: ['SPONSOR_BANK_APPROVAL_REQUIRED', 'ABA_ROUTING_NUMBER_NOT_ASSIGNED', 'EXTERNAL_ACCOUNT_NUMBER_NOT_ISSUED'],
+          delivery_door: welcomeDeliveryDoor(), money_source: null,
+          raw_account_numbers_accepted: false,
+          destination_enrollment: 'disabled_until_authorized_bank_adapter_is_connected',
+          pathway_role: 'superwoman_orchestrates_authorized_provider_only' },
         venmo_handle: { implemented: true, validation: true,
           configured: false, activated: false,
           blocker: 'VENMO_PATHWAY_NOT_CONFIGURED',
           blocker_detail: 'No Venmo delivery pathway/adapter is configured in the extracted code; handle is validated and refused before reserve. No fake delivery.' },
       },
-      settlement_rule: 'welcome_internal_settled_balanced_reconcile_receipt_last_external_recognition_separate_not_claimed',
+      settlement_rule: 'internal_ledger_entries_are_not_external_bank_settlement',
       values_exposed: false } });
 }
 async function handleExternalSend(req, res) {
@@ -9105,18 +9086,17 @@ function handleSuperwomanSendPage(req, res) {
   '<input id="token" type="password" autocomplete="off">' +
   '<label for="name">Recipient name</label>' +
   '<input id="name" type="text" autocomplete="off">' +
-  '<label for="email">Recipient email (PayPal/GMM) or Venmo handle</label>' +
+  '<label for="email">Recipient email or Venmo handle</label>' +
   '<input id="email" type="email" autocomplete="off">' +
   '<label for="route">Route</label>' +
   '<select id="route" style="width:100%;padding:12px;font-size:16px">' +
   '<option value="gmm_account">Recipient GMM account</option>' +
-  '<option value="paypal_email">Out door: PayPal email</option>' +
   '<option value="venmo_handle">Out door: Venmo handle</option>' +
   '<option value="external_bank_account">Out door: External bank account</option>' +
   '<option value="out_door">Out door reserve only (external recognition separate)</option></select>' +
   '<label for="routing">Routing number (external bank only)</label>' +
   '<input id="routing" type="text" inputmode="numeric" autocomplete="off">' +
-  '<label for="acctnum">Full account number (Venmo direct deposit — password field, sent with this same request, encrypted at rest, answered masked last4 only)</label>' +
+  '<label for="acctnum">Full destination account number (bank sends disabled until sponsor and rail are authorized)</label>' +
   '<input id="acctnum" type="password" inputmode="numeric" autocomplete="off">' +
   '<label for="acctoken">Enrolled destination token (optional, filled after enrollment)</label>' +
   '<input id="acctoken" type="text" autocomplete="off">' +
