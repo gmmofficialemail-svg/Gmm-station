@@ -76,8 +76,9 @@ export class UnitApiClient {
     return document;
   }
 
-  async createDepositAccount({ customerId, depositProduct = 'checking', idempotencyKey }) {
+  async createDepositAccount({ customerId, customerType = 'customer', depositProduct = 'checking', idempotencyKey }) {
     if (typeof customerId !== 'string' || !customerId.trim()) throw new Error('UNIT_CUSTOMER_ID_REQUIRED');
+    if (!['customer','individualCustomer','businessCustomer'].includes(customerType)) throw new Error('UNIT_CUSTOMER_TYPE_INVALID');
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 16 || idempotencyKey.length > 128) {
       throw new Error('UNIT_IDEMPOTENCY_KEY_INVALID');
     }
@@ -91,7 +92,7 @@ export class UnitApiClient {
           type: 'depositAccount',
           attributes: { depositProduct, idempotencyKey },
           relationships: {
-            customer: { data: { type: 'customer', id: customerId } }
+            customer: { data: { type: customerType, id: customerId } }
           }
         }
       }
@@ -233,7 +234,7 @@ export class UnitBankingService {
     await this.requireIssuanceApproval();
     const customer = await this.repository.findUnitCustomer(ownerId, customerId);
     if (!customer || customer.status !== 'active') throw new Error('UNIT_CUSTOMER_NOT_VERIFIED');
-    const account = await this.api.createDepositAccount({ customerId, depositProduct, idempotencyKey });
+    const account = await this.api.createDepositAccount({ customerId, customerType:customer.customerType, depositProduct, idempotencyKey });
     await this.repository.insertUnitAccountLink({
       ownerId,
       customerId,
@@ -249,7 +250,9 @@ export class UnitBankingService {
     if (ownerId !== this.ownerId) throw new Error('UNIT_ACCOUNT_OWNER_MISMATCH');
     const link = await this.repository.findUnitAccountLink(ownerId, unitAccountId);
     if (!link) throw new Error('UNIT_ACCOUNT_NOT_FOUND');
-    return this.api.getDepositAccount(unitAccountId);
+    const account = await this.api.getDepositAccount(unitAccountId);
+    if (account.unitAccountId !== unitAccountId) throw new Error('UNIT_ACCOUNT_IDENTITY_MISMATCH');
+    return account;
   }
 
   async processWebhookEvent(item) {
@@ -266,9 +269,12 @@ export class UnitBankingService {
         return { ignored: true, reason: 'UNIT_CUSTOMER_NOT_OWNED_BY_CONFIGURED_OWNER' };
       }
       if (!customerId) throw new Error('UNIT_CUSTOMER_RESOURCE_ID_MISSING');
+      const customerType = String(relationships.customer?.data?.type ?? '');
+      if (!['individualCustomer','businessCustomer','customer'].includes(customerType)) throw new Error('UNIT_CUSTOMER_TYPE_INVALID');
       await this.repository.insertUnitCustomer({
         ownerId: this.ownerId,
         unitCustomerId: customerId,
+        customerType,
         status: 'active'
       });
       return { customerId, mapped: true };
