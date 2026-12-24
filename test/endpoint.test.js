@@ -2783,7 +2783,8 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
       receiver_email: 'not-an-email', destination_kind: 'paypal_email',
       consent_reference: 'test-consent' }) });
-  assert.equal(badEmail.status, 422);
+  assert.equal(badEmail.status, 409);
+  assert.equal((await badEmail.json()).error, 'PAYPAL_OUT_OF_SCOPE');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
   assert.equal(ready.build, 'gmm-welcome-delivery-door-v22');
