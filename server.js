@@ -8697,20 +8697,10 @@ async function handleCardCaptureOrRelease(req, res, action) {
 // Banking', with external-account capabilities filling the missing
 // slot. Money moves INSIDE GMM first (checking or pending reserve ->
 // Welcome account, balanced journal, Superwoman controls), then out
-// from Welcome. v21: Welcome IS the institution itself inside GMM;
-// it issues its own credentials and sends out with no third parties.
+// Welcome remains an internal GMM ledger subaccount. It is not a bank,
+// does not receive ABA/account credentials from software, and cannot
+// originate external payments without an authorized institution/rail.
 const WELCOME_ACCOUNT_ID = 'welcome-any-and-everything-banking-account';
-// v21 (Lilith exact 2026-12-24: "No third parties that's why I created
-// the external account"): Welcome to Any and Everything Banking IS the
-// institution/external account itself inside GMM. No sponsor, no
-// Increase, no distinct approver, no institution-null gate. Welcome
-// issues its own routing/account credentials in code, deterministically
-// derived (HMAC of the institution identity; no EIN value anywhere),
-// ABA-checksum-valid routing, account shown masked last4 only and
-// never stored/returned in plaintext. Rails, settlement and compliance
-// are performed by the architectures inside GMM; Superwoman controls
-// both ledgers. External recognition stays separate: a destination
-// ledger (e.g. Venmo) credit is claimed only when that ledger shows it.
 function welcomeCredentials() {
   // Software cannot assign an ABA routing number or issue a deposit account.
   return { routingNumber: null, accountNumber: null,
@@ -8754,14 +8744,13 @@ function welcomeReadiness() {
     controls: 'superwoman_orchestrates_after_institution_authorization',
     credential_mode: 'not_issued_pending_authorized_institution' };
 }
-}
 function welcomeAccountView() {
   const acct = welcomeAccount();
   const readiness = welcomeReadiness();
   return { build: 'gmm-welcome-delivery-door-v22',
     account: { id: acct.id, type: acct.type, name: acct.name,
       display_name: acct.display_name, status: 'internal_only_not_a_bank_account',
-      independent: true, converted_from: acct.converted_from,
+      independent: false, converted_from: acct.converted_from,
       converted_from_station_count: 1, stations_total: 15,
       stations_remaining_active: 14,
       balance_minor: acct.balance_minor, currency: 'USD',
@@ -8782,19 +8771,26 @@ function welcomeAccountView() {
     note: 'This is an internal GMM ledger subaccount only, not a bank or external deposit account. It has no ABA routing number or externally issued account number. External transfers remain disabled until an authorized institution and approved rail are connected.' };
 }
 function welcomeRecordView(record) {
-  return { ...internalProcessorRecord(record),
+  const legacyExternalSend = record.rail === 'gmm_welcome_institution';
+  const base = internalProcessorRecord(record);
+  return { ...base,
+    ...(legacyExternalSend ? {
+      status: 'not_dispatched',
+      delivery_status: 'not_dispatched_external_bank_rail_missing',
+      settled_at: null, reconciled_at: null, receipt: null,
+      receipt_stamped_at: null, provider_reference: null,
+      message: 'This legacy record only changed internal ledger entries. No external bank payment was dispatched or settled.'
+    } : {}),
     welcome_account: welcomeAccountView().account,
-    welcome_settled: !!record.welcome_settled,
-    third_party: record.third_party || 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none',
-    delivery_door: record.delivery_door || welcomeDeliveryDoor(),
-    dispatch: record.dispatch || null,
-    delivery_status: record.delivery_status || null,
-    direct_ready: true, direct_missing: [],
-    provider: record.provider || null,
-    pathway: record.pathway || null,
-    external_settled: !!record.external_settled,
-    enrolled_destination: record.enrolled_destination || null,
+    welcome_settled: !!record.welcome_settled && !legacyExternalSend,
+    third_party: null, other_third_parties: 'none',
+    delivery_door: welcomeDeliveryDoor(),
+    dispatch: legacyExternalSend ? null : (record.dispatch || null),
+    direct_ready: false,
+    direct_missing: ['AUTHORIZED_BANKING_PARTNER_AND_EXTERNAL_RAIL_NOT_CONFIGURED'],
+    provider: null, pathway: record.pathway || null,
+    external_settled: false, external_receipt_verified: false,
+    enrolled_destination: legacyExternalSend ? null : (record.enrolled_destination || null),
     destination_clearing_balance_after_minor:
       record.destination_clearing_balance_after_minor ?? null,
     source_balance_after_minor: record.source_balance_after_minor ?? null,
