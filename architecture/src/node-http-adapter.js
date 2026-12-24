@@ -8,8 +8,8 @@ const MAX_BODY_BYTES = 64 * 1024;
  * Creates the Superwoman API HTTP server. Owner authentication is supplied by
  * the GMM-native session module; the adapter refuses a memory-backed engine.
  */
-export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
-  const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor });
+export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, unitWebhookInbox = null, unitBanking = null, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
+  const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, unitWebhookInbox, unitBanking, gmmGateway, destinationEndpoints, superwomanExecutor });
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -36,7 +36,7 @@ export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadines
         });
       }
 
-      const parsed = await readRequestBody(req);
+      const parsed = await readRequestBody(req, { maxBytes: pathname === '/v1/superwoman/webhooks/unit' ? 1024 * 1024 : MAX_BODY_BYTES });
       const result = await handle({
         method: req.method,
         path: url.pathname,
@@ -61,18 +61,18 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function readRequestBody(req) {
+async function readRequestBody(req, { maxBytes = MAX_BODY_BYTES } = {}) {
   if (!['POST', 'PUT', 'PATCH'].includes(String(req.method).toUpperCase())) return { body:{}, rawBody:'' };
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error('REQUEST_BODY_TOO_LARGE');
+    if (size > maxBytes) throw new Error('REQUEST_BODY_TOO_LARGE');
     chunks.push(chunk);
   }
   if (size === 0) return { body:{}, rawBody:'' };
   const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  if (type !== 'application/json') throw new Error('INVALID_JSON_BODY');
+  if (!['application/json','application/vnd.api+json'].includes(type)) throw new Error('INVALID_JSON_BODY');
   const rawBody = Buffer.concat(chunks).toString('utf8');
   try {
     const value = JSON.parse(rawBody);
