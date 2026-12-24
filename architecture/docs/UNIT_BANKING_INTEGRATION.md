@@ -50,14 +50,17 @@ The row must have:
 - an accurate future `expires_at`
 
 The API refuses issuance when the row is missing, expired, suspended, or does
-not match the configured evidence references.
+not match the configured evidence references. Set `GMM_RECOVERY_WORKER_ENABLED=true`
+so verified customer/account lifecycle events are processed from the durable inbox.
 
 ## Endpoints
 
 - `POST /v1/superwoman/unit/accounts` — authenticated owner request.
   Requires `customer_id`, optional `deposit_product` (default `checking`),
   and an `Idempotency-Key` header of 16–128 characters. The customer must
-  already have been mapped from a verified Unit `customer.created` webhook.
+  already have been mapped from a verified Unit `customer.created` webhook. The
+  actual Unit customer resource type (`individualCustomer` or `businessCustomer`)
+  is retained and reused in the account-creation relationship.
 - `GET /v1/superwoman/unit/accounts?account_id=<Unit account id>` —
   authenticated owner retrieval. Full account details are fetched from Unit;
   the application database stores only the Unit account ID, routing number,
