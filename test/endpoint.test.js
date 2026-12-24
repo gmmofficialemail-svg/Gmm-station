@@ -3051,6 +3051,33 @@ test('v17 unified card network: retail/online fails closed without bound partner
   assert.equal(cards.cards[0].pan, null); assert.equal(cards.cards[0].cvv, null);
 });
 
+test('cards projector/checkout display: fields truthful, nothing fake to type', async () => {
+  const coll = require('../server.js')._collections();
+  coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
+  const j = await (await fetch(base + '/v1/superwoman/cards', { headers: auth })).json();
+  assert.equal(j.cards.length, 2);
+  for (const c of j.cards) {
+    assert.equal(c.online_checkout_ready, false);
+    assert.equal(c.expiry, null); assert.equal(c.network_brand, null);
+    assert.equal(c.checkout_fields.card_number, 'not_issued');
+    assert.equal(c.checkout_fields.cvv, 'not_issued');
+    assert.ok(c.missing_for_online_checkout.includes('issuer_issued_card_number'));
+    assert.ok(c.missing_for_online_checkout.includes('SPONSOR_ISSUER_APPROVAL_REQUIRED'));
+  }
+  assert.equal(j.cards[1].limit_minor, 15000000);
+  const page = await (await fetch(base + '/superwoman/cards')).text();
+  assert.match(page, /renderCards/);
+  assert.match(page, /Online checkout ready/);
+  assert.match(page, /nothing fake to type at checkout/);
+  const online = await fetch(base + '/v1/superwoman/card-authorize', { method: 'POST',
+    headers: { ...auth, 'Idempotency-Key': 'cards-online-walmart-001' },
+    body: JSON.stringify({ superwoman_authorized: true, card_id: 'sponsor-credit',
+      merchant_name: 'Walmart', channel: 'online', amount_minor: 1000 }) });
+  assert.equal(online.status, 409);
+  assert.equal((await online.json()).error, 'ISSUER_PROCESSOR_NETWORK_NOT_READY');
+  assert.equal(coll.accounts.find((x) => x.id === 'checking').balance_minor, 100000);
+});
+
 test('v18 Welcome external account: converted station, transfer in balanced/idempotent, out fails closed', async () => {
   const srv = require('../server.js');
   const coll = srv._collections();
