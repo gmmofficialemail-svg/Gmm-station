@@ -38,6 +38,9 @@ test('Unit webhook inbox stores each batch event once using Unit event IDs', asy
   const headers = { 'X-Unit-Signature':sign(rawBody, secret) };
   const first = await inbox.accept({ headers, rawBody });
   const second = await inbox.accept({ headers, rawBody });
+  const storedAccountEvent = rows.get('unit:evt-2');
+  assert.equal(storedAccountEvent.rawPayload.attributes.accountNumber, undefined);
+  assert.equal(storedAccountEvent.rawPayload.attributes.accountNumberLast4, '9012');
   assert.deepEqual([first.received, first.inserted, first.duplicates], [2,2,0]);
   assert.deepEqual([second.received, second.inserted, second.duplicates], [2,0,2]);
 });
@@ -54,7 +57,7 @@ test('Unit API client sends the documented deposit-account JSON:API request', as
         status:201,
         json:async()=>({ data:{ id:'acct-42', type:'depositAccount', attributes:{
           status:'Open', depositProduct:'checking', routingNumber:'123456789',
-          accountNumber:'1234567890', currency:'USD'
+          accountNumber:'12345678901234567', currency:'USD'
         }}})
       };
     }
@@ -72,7 +75,7 @@ test('Unit API client sends the documented deposit-account JSON:API request', as
   assert.equal(body.data.attributes.idempotencyKey, 'idempotency-key-123456');
   assert.deepEqual(body.data.relationships.customer.data, { type:'individualCustomer', id:'customer-7' });
   assert.equal(account.routingNumber, '123456789');
-  assert.equal(account.accountNumber, '1234567890');
+  assert.equal(account.accountNumber, '12345678901234567');
 });
 
 test('Unit account issuance requires separate active sponsor approval and a mapped Unit customer', async () => {
