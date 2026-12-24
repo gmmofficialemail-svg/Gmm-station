@@ -17,6 +17,8 @@
 import { verifyDynamicAssertion, createDynamicWorkloadIdentity } from './no-static-keys.js';
 import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
+import { verifyEvidenceObject, evidenceObjectGateReport } from './evidence-object.js';
+export { verifyEvidenceObject, evidenceObjectGateReport };
 
 export const EVIDENCE_AUDIENCES = Object.freeze({
   inbound: 'gmm-inbound-evidence',

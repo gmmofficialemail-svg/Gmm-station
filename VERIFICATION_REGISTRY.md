@@ -1,3 +1,101 @@
+# Superwoman GMM — Verification Registry (every money gate, named)
+
+Regenerated 2026-12-24 for v31 `gmm-copycat-batch-integrated-v31`
+(local only; live v30 until Lilith approves push/merge/manual deploy).
+
+Copycatting: GMM -> Welcome to Any and Everything Banking outside
+recognition/third party -> destination. PayPal copycat capability only,
+no partnership/payout authority. Station: authenticated
+`GET /v1/verification` and `verification_registry` inside
+`GET /v1/readiness`. Internal machinery, configured/self-attested env
+state, and signed external confirmation are separate.
+`externally_verified` is never claimed from env alone, and in v31
+self-attested state is not acceptance: it flips no recognition,
+settlement, direct_ready, or spendable gate. Nothing is hidden:
+blockers are named before any reserve.
+
+## Gates (37 = 33 prior + Welcome / v27 / v28 / v31)
+| # | Gate | Area |
+|---|---|---|
+| 1 | `station_identity` | identity |
+| 2 | `station_identity_rotation` | identity |
+| 3 | `api_owner_auth` | api |
+| 4 | `api_routes` | api |
+| 5 | `funding_rail` | funding |
+| 6 | `outgoing_payout` | outgoing |
+| 7 | `payout_evidence_pipeline` | payout |
+| 8 | `recipient_provider_verification` | identity |
+| 9 | `kyc_identity_verification` | identity |
+| 10 | `custody` | funding |
+| 11 | `sponsor_external_confirmation` | funding |
+| 12 | `account_identity_internal` | routing |
+| 13 | `external_aba_routing` | routing |
+| 14 | `increase_external_account` | routing |
+| 15 | `virtual_debit_issuer` | cards |
+| 16 | `virtual_debit_google_wallet` | google_pay |
+| 17 | `sponsor_credit_150k` | credit |
+| 18 | `sponsor_credit_google_wallet` | google_pay |
+| 19 | `billpay_provider` | billpay |
+| 20 | `check_deposit_verifier` | deposit |
+| 21 | `alternate_rail_failover` | outgoing |
+| 22 | `limits_fees_provider_schedule` | outgoing |
+| 23 | `collect_earning_rate` | funding |
+| 24 | `station_backup` | api |
+| 25 | `outside_certification` | certification |
+| 26 | `steel_internal_machinery` | steel |
+| 27 | `growth_mastery_minds_activation` | institution |
+| 28 | `delivery_receipt_evidence` | delivery |
+| 29 | `external_financial_activation_layer` | external_activation |
+| 30 | `outbound_money_movement_layer` | outgoing |
+| 31 | `execution_command_layer` | execution |
+| 32 | `function_operation_control_layer` | function_operation |
+| 33 | `welcome_real_numbers_settlement` | welcome |
+| 34 | `v27_capabilities_bound_evidence` | capabilities |
+| 35 | `v28_card_network_bound_evidence` | cards |
+| 36 | `v31_signed_evidence_object` | evidence |
+| 37 | `builder_implementation_transparency` | transparency |
+
+## v31 gates in detail
+- `welcome_real_numbers_settlement`: real institution-issued Welcome
+  routing/account bound same-request (encrypted at rest, masked last4
+  only) + Fed-directory listing + recognized settlement access (ODFI
+  agreement / Fed master account / correspondent settlement account),
+  each on signed GMM_EVIDENCE_OBJECT v1. `direct_ready` false until all
+  bound. No invented numbers; legacy string-evidence state does not count.
+- `v27_capabilities_bound_evidence`: all 17 v27 modules copied inside
+  GMM/Welcome, each pending signed bound evidence per record,
+  direct_ready false, no fake settled.
+- `v28_card_network_bound_evidence`: sponsor/BIN/processor/network/
+  settlement/compliance + issued active card + controlled live txn, each
+  a distinct signed evidence object from a trusted fingerprint with a
+  distinct approver. Env string refs alone are never spendable.
+- `v31_signed_evidence_object`: GMM_EVIDENCE_OBJECT v1 — Ed25519 dynamic
+  assertion, trusted fingerprint allowlist
+  `GMM_EVIDENCE_TRUSTED_FINGERPRINTS` (empty fails closed, gates pending),
+  gate/subject/amount/last4/settlement-kind binding, expiry (max 30
+  days), self-approval rejection. Also reports `persistence_mode`
+  (persistent_disk only under a real /var/data mount; otherwise
+  ephemeral — see DEPLOY.md for the exact paid Render disk steps).
+
+## Evidence rules (v31)
+- Signed object fields: object_type GMM_EVIDENCE_OBJECT, version 1, gate,
+  subject_id, amount_minor, currency, account_last4, routing_last4,
+  evidence_reference, settlement_kind, approver_id, issued_at,
+  expires_at, event_id, assertion, public_key. Canonical payload hash is
+  bound in the assertion claims (aud gmm-evidence-object-v1).
+- Approver must be external and distinct: GMM/Superwoman/Welcome/owner/
+  self/internal and approver == subject are rejected.
+- Delivery proves by signed bound destination-credit evidence (exact
+  amount/USD, destination last4, gate/subject binding) plus ledger
+  reconciliation; receipt stamped last, never awaited. API acceptance
+  alone is not delivery. Bill-pay/deposit per-item confirmation likewise.
+- Env names only in .env.example / DEPLOY.md tables; values on Render,
+  never chat/git/proof. Full account/card numbers never stored plain,
+  logged, or returned — masked last4 only.
+
+---
+# Historical registry notes (pre-v31, kept for traceability)
+
 # Superwoman GMM™ — Verification Registry (every money gate, named)
 
 One registry inside her architectures names every verification gate that can

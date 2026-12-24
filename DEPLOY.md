@@ -1,3 +1,513 @@
+# Copycatting batch v31 — station deploy + current tables (regenerated 2026-12-24)
+
+Build: `gmm-copycat-batch-integrated-v31` (local only in this batch: no
+push/merge/deploy/money). Live before this batch: v30
+`gmm-copycat-batch-integrated-v30` (PR42, commit 6b4b589, manually deployed).
+
+Copycatting model, every architecture action: GMM -> Welcome to Any and
+Everything Banking as outside recognition / third party -> destination.
+PayPal is a copycat capability source only: no partnership, PayPal must
+not do payouts or hold money for a payout, no PayPal approval/balance/
+settlement authority. Truthful pending: no fake settled, no fake
+direct_ready, destination credit only when the destination shows it on
+signed bound evidence.
+
+## What v31 changes
+- Real Welcome numbers/settlement binding: `bind-real-numbers` same-request,
+  routing+account encrypted at rest (AES-256-GCM), answered masked last4
+  only. Fed-directory listing and recognized settlement access (ODFI
+  agreement / Fed master account / correspondent settlement account) are
+  separate signed-evidence gates. `direct_ready` stays false until real
+  numbers + Fed-directory + settlement are all bound with signed evidence.
+  No real numbers are invented in code, docs, or proof.
+- Signed evidence object: `GMM_EVIDENCE_OBJECT` v1 replaces invented string
+  evidence refs / self-attested acceptance at every flip gate (Welcome
+  bind, Fed-directory, settlement access, v27 capability evidence, payout
+  destination credit, Welcome delivery-door events, v28 card-network
+  gates). Ed25519 dynamic assertion (architecture 03, no static keys),
+  trusted fingerprint allowlist `GMM_EVIDENCE_TRUSTED_FINGERPRINTS`
+  (comma-separated SHA-256 hex of signer public keys, non-secret);
+  empty allowlist fails closed — gates return pending. Binding: gate,
+  subject_id, amount_minor, account_last4, routing_last4, settlement_kind,
+  evidence_reference, expiry (max 30 days). Self-approval rejected
+  (approver cannot be GMM/Superwoman/Welcome/owner/self/internal or the
+  subject). A typed `evidence_reference` string alone flips nothing.
+- Persistence readiness: root, `/v1/readiness`, Welcome view, and the
+  verification registry report `persistence_mode` (`persistent_disk` only
+  when the data file is under a real non-tmpfs mount at `/var/data`, or at
+  `GMM_PERSISTENT_DISK_MOUNT_PATH`; otherwise `ephemeral`) plus
+  `persistence` detail. Code never claims a disk is mounted.
+- Docs regenerated: this file's route/env tables, VERIFICATION_REGISTRY.md
+  (37 items: 33 prior + Welcome/v27/v28/v31 gates), CHANGE_MANIFEST
+  v19-v31 appendix, `.env.example` names only, split station/architecture.
+
+## Render deploy (later, only on Lilith's approval — NOT done in v31 batch)
+Render auto-deploy never works for GMM. After every merge:
+1. Render dashboard -> service `gmm-station` -> Manual Deploy ->
+   Deploy latest commit. Wait until status is Live.
+2. Verify `GET https://gmm-station.onrender.com/` root build marker changed
+   to `gmm-copycat-batch-integrated-v31` and check `persistence_mode`.
+3. Authenticated checks (no money): `GET /v1/readiness`,
+   `GET /v1/superwoman/welcome-routing-account` (direct_ready truthful),
+   `GET /v1/verification` (37 items).
+4. Do not send money as a deploy check. Destination credit is claimed
+   only when the destination shows it.
+
+## Render persistent disk — exact steps still needed (paid)
+State is wiped on deploy/restart until this is done; v31 reports
+`persistence_mode: ephemeral` until then and does not claim otherwise.
+1. Render dashboard -> `gmm-station` -> Settings -> Disks -> Add Disk
+   (persistent disks require a paid instance type; free instances cannot
+   attach one). Name e.g. `gmm-station-data`, mount path `/var/data`,
+   size 1 GB is enough for the JSON data file.
+2. Environment -> add `GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json`
+   (name only here; the value is that path, not a secret).
+3. Manual Deploy latest commit (auto-deploy never works), wait Live.
+4. Verify root `persistence_mode` is now `persistent_disk`,
+   `persistence.mountpoint_detected` is `/var/data`, and
+   `survives_deploy_restart` is true. Then redeploy once more and confirm
+   records/balances survive.
+Note: attaching a disk pins the service to one instance and disks are
+not included in free tier; that billing choice is Lilith's.
+
+## Signed evidence setup (when real evidence exists)
+1. The external approver (institution/ODFI/correspondent/issuer — never
+   GMM itself) generates an Ed25519 keypair and signs GMM_EVIDENCE_OBJECT
+   v1 objects per gate (see architecture/src/evidence-object.js).
+2. Put only the signer's public-key SHA-256 fingerprint (hex) in Render
+   env `GMM_EVIDENCE_TRUSTED_FINGERPRINTS`. No private key, no static
+   secret, ever in env/chat/git.
+3. Submit objects in the `evidence_object` field of the existing
+   endpoints; card-network gate objects go in the
+   `GMM_CARD_*_EVIDENCE_OBJECT_JSON` env names (see .env.example).
+
+## Current station routes (89, extracted from server.js)
+| Method | Path |
+|---|---|
+| GET | `/healthz` |
+| GET | `/health` |
+| GET | `/` |
+| GET | `/superwoman/send` |
+| GET | `/superwoman/cards` |
+| GET | `/v1/internal-processor/readiness` |
+| POST | `/v1/superwoman/internal-send` |
+| POST | `/v1/superwoman/internal-status` |
+| GET | `/v1/paypal/readiness` |
+| GET | `/v1/external-out-door/readiness` |
+| POST | `/v1/superwoman/external-send` |
+| POST | `/v1/superwoman/external-status` |
+| POST | `/v1/superwoman/release-reserve-to-gmm` |
+| GET | `/v1/external-account/profile` |
+| POST | `/v1/superwoman/welcome-transfer-in` |
+| POST | `/v1/superwoman/welcome-send-out` |
+| POST | `/v1/superwoman/welcome-send-out/status` |
+| POST | `/v1/superwoman/welcome-delivery-door/events` |
+| GET | `/v1/superwoman/welcome-routing-account` |
+| POST | `/v1/superwoman/welcome-routing-account/bind-real-numbers` |
+| POST | `/v1/superwoman/welcome-routing-account/direct-deposit-enroll` |
+| POST | `/v1/superwoman/welcome-routing-account/ach-originate` |
+| POST | `/v1/superwoman/welcome-routing-account/settlement-evidence` |
+| GET | `/v1/superwoman/capabilities-v27` |
+| GET | `/v1/superwoman/capabilities-v27/phone-client` |
+| POST | `/v1/superwoman/capabilities-v27/initiate` |
+| POST | `/v1/superwoman/capabilities-v27/evidence` |
+| POST | `/v1/superwoman/capabilities-v27/status` |
+| GET | `/v1/card-network/readiness` |
+| GET | `/v1/superwoman/cards` |
+| POST | `/v1/superwoman/card-authorize` |
+| POST | `/v1/superwoman/card-capture` |
+| POST | `/v1/superwoman/card-release` |
+| GET | `/v1/superwoman/payout-capability` |
+| POST | `/v1/superwoman/payout-capability/send-out` |
+| POST | `/v1/superwoman/payout-capability/status` |
+| POST | `/v1/superwoman/payout-capability/evidence` |
+| GET | `/v1/identity/probe` |
+| GET | `/v1/outgoing/readiness` |
+| GET | `/v1/readiness` |
+| GET | `/v1/account-identity/readiness` |
+| POST | `/v1/account-identity/register` |
+| GET | `/v1/verification` |
+| GET | `/v1/verification/readiness` |
+| GET | `/v1/wallet/readiness` |
+| GET | `/v1/credit-card/sponsor-gates` |
+| POST | `/v1/credit-card/credential-check` |
+| GET | `/v1/external-payouts/queue` |
+| GET | `/v1/credit-card/readiness` |
+| GET | `/v1/credit-card` |
+| GET | `/v1/credit-card/issuance` |
+| GET | `/v1/debit-card/issuance` |
+| POST | `/v1/credit-card/issue` |
+| POST | `/v1/credit-card/activate` |
+| POST | `/v1/credit-card/retrieve` |
+| POST | `/v1/credit-card/credential-session` |
+| POST | `/v1/debit-card/issue` |
+| POST | `/v1/debit-card/activate` |
+| POST | `/v1/debit-card/retrieve` |
+| POST | `/v1/debit-card/credential-session` |
+| GET | `/v1/credit-card/usability` |
+| GET | `/v1/debit-card/usability` |
+| GET | `/v1/cards/usability` |
+| POST | `/v1/credit-card/verify` |
+| POST | `/v1/debit-card/verify` |
+| POST | `/v1/credit-card/usability-activate` |
+| POST | `/v1/debit-card/usability-activate` |
+| POST | `/v1/credit-card/status` |
+| POST | `/v1/debit-card/status` |
+| POST | `/v1/credit-card/authorize-purchase` |
+| POST | `/v1/debit-card/authorize-purchase` |
+| POST | `/v1/cards/activate-both` |
+| POST | `/v1/credit-card/activation-check` |
+| POST | `/v1/credit-card/issuance-check` |
+| POST | `/v1/credit-card/available-credit-check` |
+| POST | `/v1/settlements/preflight` |
+| POST | `/v1/preflight` |
+| POST | `/api/v1/outbound/preflight` |
+| POST | `/v1/transfers/preflight` |
+| POST | `/v1/settlements` |
+| POST | `/settlements` |
+| POST | `/v1/transfers` |
+| POST | `/v1/payouts` |
+| POST | `/v1/send` |
+| POST | `/api/v1/settlements` |
+| ANY | `/internal/secret-retrieval` |
+| ANY | `/v1/superwoman/paypal-settlement* (410 PAYPAL_AUTHORITY_REMOVED)` |
+| ANY | `/v1/superwoman/paypal-send (410)` |
+| ANY | `/v1/superwoman/paypal-status (410)` |
+
+## Station env names (192, names only — values on Render, never chat/git)
+| Name |
+|---|
+| `GMM_ACCOUNT_ID` |
+| `GMM_ACCOUNT_IDENTITY_VERIFICATION_REF` |
+| `GMM_ACCOUNT_IDENTITY_VERIFIED_AT` |
+| `GMM_API_BASE_URL` |
+| `GMM_API_EXPECTED_MS` |
+| `GMM_API_FUNDING_EVIDENCE_REF` |
+| `GMM_BILLPAY_PROVIDER_CONFIGURED` |
+| `GMM_BILLPAY_PROVIDER_EVIDENCE_REF` |
+| `GMM_BILLPAY_PROVIDER_REF` |
+| `GMM_CARDHOLDER_NAME` |
+| `GMM_CARD_AUTH_SETTLEMENT_EVIDENCE_REF` |
+| `GMM_CARD_AUTH_SETTLEMENT_VERIFIED` |
+| `GMM_CARD_AVAILABLE_CREDIT_MINOR` |
+| `GMM_CARD_BIN_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_BIN_EVIDENCE_REF` |
+| `GMM_CARD_COMPLIANCE_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_COMPLIANCE_EVIDENCE_REF` |
+| `GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_CREDENTIAL_VERIFIED` |
+| `GMM_CARD_CUSTOMER_ID` |
+| `GMM_CARD_EXPIRY` |
+| `GMM_CARD_ISSUANCE_EVIDENCE_REF` |
+| `GMM_CARD_ISSUED_ACTIVE_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_ISSUER_ACTIVATION_CONFIRMED` |
+| `GMM_CARD_ISSUER_API_BASE_URL` |
+| `GMM_CARD_ISSUER_API_CREDENTIAL` |
+| `GMM_CARD_ISSUER_CARD_ID` |
+| `GMM_CARD_ISSUER_CONTRACT_EVIDENCE_REF` |
+| `GMM_CARD_ISSUER_CONTRACT_VERIFIED` |
+| `GMM_CARD_ISSUER_CREDENTIAL_REF` |
+| `GMM_CARD_ISSUER_CUSTOMER_ID` |
+| `GMM_CARD_ISSUER_ID` |
+| `GMM_CARD_ISSUER_NAME` |
+| `GMM_CARD_ISSUER_PROGRAM_APPROVED` |
+| `GMM_CARD_ISSUER_PROGRAM_EVIDENCE_REF` |
+| `GMM_CARD_ISSUER_PROGRAM_ID` |
+| `GMM_CARD_LAST4` |
+| `GMM_CARD_LEDGER_SYNC_EVIDENCE_REF` |
+| `GMM_CARD_LEDGER_SYNC_VERIFIED` |
+| `GMM_CARD_NETWORK` |
+| `GMM_CARD_NETWORK_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_NETWORK_EVIDENCE_REF` |
+| `GMM_CARD_PROCESSOR_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_PROCESSOR_EVIDENCE_REF` |
+| `GMM_CARD_PROGRAM_APPROVER` |
+| `GMM_CARD_SETTLEMENT_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_SETTLEMENT_EVIDENCE_REF` |
+| `GMM_CARD_SPONSOR_EVIDENCE_OBJECT_JSON` |
+| `GMM_CARD_SPONSOR_EVIDENCE_REF` |
+| `GMM_CARD_VERIFICATION_REF` |
+| `GMM_CARD_VERIFIED_AT` |
+| `GMM_CUSTODIAL_BANK_EVIDENCE_REF` |
+| `GMM_CUSTODIAL_BANK_NAME` |
+| `GMM_CUSTODIAL_BANK_REF` |
+| `GMM_CUSTODIAL_BANK_VERIFIED` |
+| `GMM_DEBIT_CARD_CUSTOMER_ID` |
+| `GMM_DEBIT_CARD_ISSUER_CARD_ID` |
+| `GMM_DEBIT_LAST4` |
+| `GMM_DELIVERY_MAX_ATTEMPTS` |
+| `GMM_DEPOSIT_PROVIDER_REF` |
+| `GMM_DEPOSIT_VERIFIER_CONFIGURED` |
+| `GMM_DUPLICATE_WINDOW_MS` |
+| `GMM_EVIDENCE_SECRET` |
+| `GMM_EVIDENCE_TRUSTED_FINGERPRINTS` |
+| `GMM_EXECUTION_COMPLETION_AND_PROOF` |
+| `GMM_EXECUTION_REPAIR_AND_COMPENSATION` |
+| `GMM_EXTERNAL_ABA_EVIDENCE_REF` |
+| `GMM_EXTERNAL_ABA_ROUTING_NUMBER` |
+| `GMM_EXTERNAL_ABA_VERIFIED` |
+| `GMM_EXTERNAL_ACTIVATION_CONTROL` |
+| `GMM_EXTERNAL_BANK_LINKED` |
+| `GMM_EXTERNAL_BANK_LINK_REF` |
+| `GMM_EXTERNAL_BANK_PATHWAY_REF` |
+| `GMM_EXTERNAL_BANK_VERIFIED` |
+| `GMM_EXTERNAL_CERTIFICATION_REF` |
+| `GMM_EXTERNAL_CERTIFICATION_VERIFIED` |
+| `GMM_EXTERNAL_FINANCIAL_STATE_RECONCILIATION` |
+| `GMM_EXTERNAL_FUNDING_VERIFICATION` |
+| `GMM_EXTERNAL_PROVIDER_CONNECTION` |
+| `GMM_EXTERNAL_RAIL_EXECUTION` |
+| `GMM_FINANCIAL_EVIDENCE_ATTESTATION` |
+| `GMM_FUNCTION_OPERATION_MAPPING` |
+| `GMM_GOOGLE_WALLET_PROVISIONED` |
+| `GMM_GOOGLE_WALLET_TOKEN_REF` |
+| `GMM_IDENTITY_PROVIDER_AUTHENTICATED` |
+| `GMM_IDENTITY_PROVIDER_EVIDENCE_REF` |
+| `GMM_INCREASE_ACCOUNT_REF` |
+| `GMM_INCREASE_AGREEMENT_REF` |
+| `GMM_INCREASE_APPROVER_REF` |
+| `GMM_INCREASE_EVIDENCE_REF` |
+| `GMM_INCREASE_EXTERNAL_VERIFIED` |
+| `GMM_INCREASE_LIVE_API_KEY` |
+| `GMM_INSTITUTIONAL_AUTHORITY_REF` |
+| `GMM_INSTITUTIONAL_AUTHORITY_VERIFIED` |
+| `GMM_INSTITUTION_CONNECTED` |
+| `GMM_INSTITUTION_EVIDENCE_REF` |
+| `GMM_INTERNAL_ACCOUNTS_AND_NUMBERING` |
+| `GMM_ISSUER_ACCOUNT_REFERENCE` |
+| `GMM_ISSUER_ACTIVATION` |
+| `GMM_KYC_PROVIDER_REF` |
+| `GMM_KYC_VERIFIER_CONFIGURED` |
+| `GMM_LEDGER` |
+| `GMM_MULTI_STAGE_EXECUTION_ORCHESTRATOR` |
+| `GMM_MUTUAL_TLS_CONFIGURED` |
+| `GMM_MUTUAL_TLS_EVIDENCE_REF` |
+| `GMM_MUTUAL_TLS_SUPPORTED` |
+| `GMM_OUTBOUND_BLOCKER_IDENTIFICATION` |
+| `GMM_OUTBOUND_FEE_BPS` |
+| `GMM_OUTBOUND_FEE_FLAT_MINOR` |
+| `GMM_OUTBOUND_FUNDING_SOURCE` |
+| `GMM_OUTBOUND_LIMIT_MINOR` |
+| `GMM_OUTBOUND_PAYMENT_AUTHORIZATION` |
+| `GMM_OUTBOUND_RECIPIENT_VERIFICATION` |
+| `GMM_OUTBOUND_TRANSACTION_RECONCILIATION` |
+| `GMM_OWNED_INCREASE_CAPABILITY` |
+| `GMM_OWNER_ID` |
+| `GMM_OWNER_PASSWORD` |
+| `GMM_PARALLEL_EXECUTION_PRIORITY_CONTROL` |
+| `GMM_PERSISTENT_DISK_MOUNT_PATH` |
+| `GMM_PERSISTENT_EXECUTION_RECOVERY` |
+| `GMM_PROCESSOR_EVIDENCE_REF` |
+| `GMM_PROCESSOR_NAME` |
+| `GMM_PROCESSOR_REF` |
+| `GMM_PROCESSOR_VERIFIED` |
+| `GMM_PRODUCTION_TESTS_PASSED` |
+| `GMM_PRODUCTION_TEST_EVIDENCE_REF` |
+| `GMM_PROVIDER_MTLS_CONFIGURED` |
+| `GMM_PROVIDER_MTLS_SUPPORTED` |
+| `GMM_RAIL_2_EXPECTED_MS` |
+| `GMM_RAIL_2_FUNDING_VERIFIED` |
+| `GMM_RAIL_2_PROVIDER_EVIDENCE_REF` |
+| `GMM_RAIL_2_PROVIDER_REF` |
+| `GMM_RAIL_EXPECTED_MS` |
+| `GMM_RAIL_FUNDING_VERIFIED` |
+| `GMM_RAIL_NOT_SECURELY_CONFIGURED` |
+| `GMM_RAIL_PROVIDER_EVIDENCE_REF` |
+| `GMM_RAIL_PROVIDER_REF` |
+| `GMM_RAIL_STATUS_URL` |
+| `GMM_RAIL_SUPPORTED_DESTINATIONS` |
+| `GMM_RAIL_WEBHOOK_SECRET` |
+| `GMM_RAIL_WEBHOOK_SECRET_2` |
+| `GMM_RAIL_WEBHOOK_URL` |
+| `GMM_RAIL_WEBHOOK_URL_2` |
+| `GMM_RATE_LIMIT_PER_MIN` |
+| `GMM_RECIPIENT_PROVIDER_REF` |
+| `GMM_RECIPIENT_RECEIPT_CONFIRMATION` |
+| `GMM_RECIPIENT_RECEIPT_VERIFICATION` |
+| `GMM_RECIPIENT_VERIFIER_CONFIGURED` |
+| `GMM_RETRY_BACKOFF_MS` |
+| `GMM_SOURCE_ROUTING_CODE` |
+| `GMM_SPONSOR_AGREEMENT_REF` |
+| `GMM_SPONSOR_APPROVED_CAPABILITIES` |
+| `GMM_SPONSOR_APPROVER_REF` |
+| `GMM_SPONSOR_BANK_EVIDENCE_REF` |
+| `GMM_SPONSOR_BANK_NAME` |
+| `GMM_SPONSOR_BANK_REF` |
+| `GMM_SPONSOR_BANK_VERIFIED` |
+| `GMM_SPONSOR_CREDIT_APPROVAL_REF` |
+| `GMM_SPONSOR_CREDIT_APPROVED` |
+| `GMM_SPONSOR_CREDIT_APPROVED_LIMIT_MINOR` |
+| `GMM_SPONSOR_EVIDENCE_REF` |
+| `GMM_SPONSOR_FUNDING_EVIDENCE_REF` |
+| `GMM_SPONSOR_FUNDING_FACILITY_REF` |
+| `GMM_SPONSOR_FUNDING_LIMIT_MINOR` |
+| `GMM_SPONSOR_FUNDING_VERIFIED` |
+| `GMM_SPONSOR_NAME` |
+| `GMM_SPONSOR_PROGRAM_STATUS` |
+| `GMM_SPONSOR_REF` |
+| `GMM_SPONSOR_REQUESTED_CAPABILITIES` |
+| `GMM_SPONSOR_VERIFIED` |
+| `GMM_STALE_PROCESSING_MS` |
+| `GMM_STATION_BACKUP_EVIDENCE_REF` |
+| `GMM_STATION_BACKUP_VERIFIED` |
+| `GMM_STATION_DATA_FILE` |
+| `GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE` |
+| `GMM_TRUST_PROXY` |
+| `GMM_UPSTREAM_TIMEOUT_MS` |
+| `GMM_WAKE_TIMEOUT_MS` |
+| `GMM_WORKLOAD_IDENTITY` |
+| `GMM_WORKLOAD_IDENTITY_ROTATED_VERIFIED` |
+| `GMM_WORKLOAD_IDENTITY_ROTATION_REF` |
+| `GMM_ZERO_DUPLICATE_EXECUTION` |
+| `INCREASE_ACCOUNT_ID` |
+| `INCREASE_CREDENTIAL_REF` |
+| `INCREASE_ENTITY_ID` |
+| `INCREASE_ENVIRONMENT` |
+| `PAYPAL_AUTHORITY_REMOVED` |
+| `PAYPAL_PAYOUTS_NOT_APPROVED` |
+| `PORT` |
+| `SETTLEMENT_NOT_CONFIRMED` |
+| `SETTLEMENT_VERIFICATION` |
+| `SETTLEMENT_WEBHOOKS_AND_LIFECYCLE` |
+
+## Architecture env names (131, names only)
+| Name |
+|---|
+| `DATABASE_URL` |
+| `GMM_ACCOUNT_CURRENCY_UNSUPPORTED` |
+| `GMM_ACCOUNT_IDEMPOTENCY_CONFLICT` |
+| `GMM_ACCOUNT_NUMBER_CONFLICT` |
+| `GMM_API_KEY` |
+| `GMM_BANKING_RAIL_EVIDENCE_JSON` |
+| `GMM_CAPABILITY_IDEMPOTENCY_DELETE_FORBIDDEN` |
+| `GMM_CAPABILITY_IDEMPOTENCY_REPOINT_FORBIDDEN` |
+| `GMM_CARD_AUTHORIZATION_NOT_HELD` |
+| `GMM_CARD_AUTHORIZATION_REFERENCE_CONFLICT` |
+| `GMM_CARD_AUTHORIZATION_REQUEST_NOT_VERIFIED` |
+| `GMM_CARD_BIN_SPONSOR_REF` |
+| `GMM_CARD_CLOSED` |
+| `GMM_CARD_EVIDENCE_CONFLICT` |
+| `GMM_CARD_FULL_CARD_NUMBER_FORBIDDEN` |
+| `GMM_CARD_IDEMPOTENCY_CONFLICT` |
+| `GMM_CARD_ISSUANCE_CONFLICT` |
+| `GMM_CARD_ISSUANCE_NOT_PROVISIONED` |
+| `GMM_CARD_ISSUER_ACTIVATE_PATH` |
+| `GMM_CARD_ISSUER_BASE_URL` |
+| `GMM_CARD_ISSUER_BASE_URL_INVALID_URL` |
+| `GMM_CARD_ISSUER_BASE_URL_MUST_USE_HTTPS` |
+| `GMM_CARD_ISSUER_CREATE_PATH` |
+| `GMM_CARD_ISSUER_FREEZE_PATH` |
+| `GMM_CARD_ISSUER_STATUS_PATH` |
+| `GMM_CARD_ISSUER_WORKLOAD_IDENTITY` |
+| `GMM_CARD_NETWORK_DOOR_CLOSED` |
+| `GMM_CARD_NETWORK_JSON` |
+| `GMM_CARD_NETWORK_NOT_PROVISIONED` |
+| `GMM_CARD_PROGRAM_REF` |
+| `GMM_CARD_TOKEN_ALREADY_BOUND` |
+| `GMM_CHECK_DEPOSIT` |
+| `GMM_CHECK_MAILING` |
+| `GMM_DATABASE_CA_CERT` |
+| `GMM_DATABASE_CERTIFICATE_VERIFICATION_REQUIRED_FOR_PUBLIC_HOST` |
+| `GMM_DATABASE_SSL` |
+| `GMM_DATABASE_SSL_REJECT_UNAUTHORIZED` |
+| `GMM_DATABASE_TLS_REQUIRED_FOR_PUBLIC_HOST` |
+| `GMM_DECISION_ENVELOPE_REQUIRED_SOURCE_CANNOT_AUTHORIZE` |
+| `GMM_DOOR_RECOGNITION_EVIDENCE_JSON` |
+| `GMM_ENTITY_IDEMPOTENCY_CONFLICT` |
+| `GMM_ENTITY_IDENTITY_VERIFIER_NOT_PROVISIONED` |
+| `GMM_ENTITY_NOT_PENDING_VERIFICATION` |
+| `GMM_ENTITY_NOT_VERIFIED` |
+| `GMM_ENTITY_RAW_GOVERNMENT_ID_FORBIDDEN` |
+| `GMM_EVIDENCE_TRUSTED_FINGERPRINTS` |
+| `GMM_FUNDING_SOURCE_ACCOUNT_REF` |
+| `GMM_HOST_ADAPTER_MODULE` |
+| `GMM_INBOUND_ACTIVATION_INPUTS_INCOMPLETE` |
+| `GMM_INBOUND_CLEARING_ACCOUNT_ID` |
+| `GMM_INBOUND_CLEARING_FUNDS_NOT_AVAILABLE` |
+| `GMM_INBOUND_EVIDENCE_CONFLICT` |
+| `GMM_INBOUND_IDEMPOTENCY_CONFLICT` |
+| `GMM_INBOUND_JOURNAL_ALREADY_EXISTS` |
+| `GMM_INBOUND_SOURCE_REFERENCE_CONFLICT` |
+| `GMM_INBOUND_STATE_NOT_POSTABLE` |
+| `GMM_INCREASE_LIVE_API_KEY` |
+| `GMM_INSTITUTION_NOT_PROVISIONED` |
+| `GMM_INTERNAL_INCREASE_CAPABILITIES` |
+| `GMM_INTERNAL_TRANSFER_CURRENCY_MISMATCH` |
+| `GMM_INTERNAL_TRANSFER_NOT_AUTHORIZED` |
+| `GMM_INVALID_PORT` |
+| `GMM_LOCKBOX_ADDRESS_CONFLICT` |
+| `GMM_LOCKBOX_IDEMPOTENCY_CONFLICT` |
+| `GMM_LOCKBOX_NOT_ACTIVE` |
+| `GMM_LOCKBOX_PAYMENT` |
+| `GMM_OWNER_ID` |
+| `GMM_OWNER_PASSWORD_HASH` |
+| `GMM_PAYPAL_LIVE_CLIENT_ID` |
+| `GMM_PAYPAL_LIVE_CLIENT_SECRET` |
+| `GMM_RAIL_AMOUNT_EXCEEDS_POLICY_LIMIT` |
+| `GMM_RAIL_NOT_ENABLED_BY_INSTITUTION_POLICY` |
+| `GMM_RAIL_RAW_BANK_DETAILS_FORBIDDEN` |
+| `GMM_RAIL_STATUS_URL` |
+| `GMM_RAIL_SUPPORTED_DESTINATIONS` |
+| `GMM_RAIL_TRANSFER` |
+| `GMM_RAIL_TYPE_UNSUPPORTED` |
+| `GMM_RAIL_WEBHOOK_SECRET` |
+| `GMM_RAIL_WEBHOOK_URL` |
+| `GMM_RECIPIENT_ENROLLMENT_PATH` |
+| `GMM_RECOVERY_WORKER_ENABLED` |
+| `GMM_RECOVERY_WORKER_INTERVAL_MS` |
+| `GMM_SECRET_RETRIEVAL_ENDPOINT` |
+| `GMM_SECRET_RETRIEVAL_ENDPOINT_INVALID_URL` |
+| `GMM_SECRET_RETRIEVAL_ENDPOINT_MUST_USE_HTTPS` |
+| `GMM_SECRET_RETRIEVAL_IDENTITY` |
+| `GMM_SECRET_RETRIEVAL_TRUSTED_FINGERPRINTS` |
+| `GMM_SETTLEMENT_ACCOUNT_ID` |
+| `GMM_SETTLEMENT_FEED_URL` |
+| `GMM_SPONSORSHIP_JSON` |
+| `GMM_SPONSOR_AUTHORIZATION_REF` |
+| `GMM_STATIC_API_KEY` |
+| `GMM_STATION_API_BASE_URL` |
+| `GMM_STATION_STATUS_PATH` |
+| `GMM_STATION_TRANSFER_PATH` |
+| `GMM_STATION_VERIFY_PATH` |
+| `GMM_UNIFIED_SUPERWOMAN` |
+| `GMM_WEBHOOK_EVENT_MISMATCH` |
+| `GMM_WEBHOOK_SECRET` |
+| `GMM_WEBHOOK_TIMESTAMP_OUT_OF_RANGE` |
+| `GMM_WORKLOAD_IDENTITY` |
+| `INCREASE_ACCOUNTS_PATH` |
+| `INCREASE_ACCOUNT_ID` |
+| `INCREASE_ACH_REFERENCE_MISSING` |
+| `INCREASE_ACH_TRANSFERS_PATH` |
+| `INCREASE_API_KEY` |
+| `INCREASE_BASE_URL` |
+| `INCREASE_CARDS_PATH` |
+| `INCREASE_CREDENTIAL_REF` |
+| `INCREASE_ENTITY_ID` |
+| `INCREASE_ENVIRONMENT` |
+| `INCREASE_ENVIRONMENT_MUST_BE_SANDBOX_OR_PRODUCTION` |
+| `INCREASE_WEBHOOK_SECRET_REF` |
+| `PAYPAL_BATCH_REFERENCE_MISSING` |
+| `PAYPAL_BUSINESS_ACCOUNT_REF` |
+| `PAYPAL_CLIENT_SECRET` |
+| `PAYPAL_CREDENTIAL_REF` |
+| `PAYPAL_ENVIRONMENT` |
+| `PAYPAL_ENVIRONMENT_MUST_BE_SANDBOX_OR_LIVE` |
+| `PAYPAL_SETTLEMENT_ACCOUNT_ID` |
+| `PAYPAL_WEBHOOK_ID` |
+| `PORT` |
+| `RAIL_ACCEPTANCE_UNCONFIRMED` |
+| `RAIL_API_KEY` |
+| `RAIL_GATEWAY_URL` |
+| `RAIL_WORKLOAD_IDENTITY` |
+| `SETTLEMENT_ACCOUNT_MUST_DIFFER_FROM_SOURCE` |
+| `SETTLEMENT_EVIDENCE_NOT_VERIFIED` |
+| `SETTLEMENT_JOURNAL_CONFLICT` |
+| `SETTLEMENT_JOURNAL_MISSING` |
+| `SETTLEMENT_RAIL_BASE_URL` |
+
+---
+# Historical deploy notes (pre-v31, kept for traceability)
+
 # Exact diff vs current station + deploy steps
 
 ## Basis of comparison

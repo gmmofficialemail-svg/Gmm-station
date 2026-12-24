@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
-const BUILD = 'gmm-copycat-batch-integrated-v30'; // copycatting: GMM -> Welcome outside recognition/third party -> destination
+const BUILD = 'gmm-copycat-batch-integrated-v31'; // copycatting: GMM -> Welcome outside recognition/third party -> destination
 
 const PORT = Number(process.env.PORT || 8080);
 // v22 persistence: Render app dir is ephemeral across deploy/restart
@@ -51,6 +51,159 @@ const DATA_FILE = process.env.GMM_STATION_DATA_FILE ||
   (fs.existsSync('/var/data')
     ? '/var/data/gmm-station-data.json'
     : path.join(__dirname, 'data.json'));
+
+// v31 copycatting: signed evidence object + persistence readiness.
+// GMM -> Welcome to Any and Everything Banking outside recognition/third
+// party -> destination. PayPal copycat capability only, no partnership,
+// no payout authority. A typed evidence_reference string, an env ref, or
+// self-attested acceptance NEVER flips recognition/settlement/direct_ready/
+// spendable. Only a GMM_EVIDENCE_OBJECT v1 signed with an Ed25519 dynamic
+// assertion by a fingerprint in GMM_EVIDENCE_TRUSTED_FINGERPRINTS does.
+// Empty allowlist = fail closed (pending), by design.
+const EVIDENCE_OBJECT_TYPE = 'GMM_EVIDENCE_OBJECT';
+const EVIDENCE_OBJECT_VERSION = 1;
+const EVIDENCE_OBJECT_AUDIENCE = 'gmm-evidence-object-v1';
+const EVIDENCE_OBJECT_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const EVIDENCE_SELF_APPROVERS = new Set(['gmm','superwoman','lilith','self',
+  'owner','internal','gmm-superwoman','superwoman-gmm','welcome',
+  'welcome_to_any_and_everything_banking','welcome to any and everything banking']);
+function trustedEvidenceFingerprints(env = process.env) {
+  return [...new Set(String(env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS || '')
+    .split(',').map((x) => x.trim().toLowerCase())
+    .filter((x) => /^[0-9a-f]{64}$/.test(x)))];
+}
+function evidenceObjectCanonical(o) {
+  // Fixed field order; assertion/public_key excluded (they sign this).
+  return JSON.stringify({
+    object_type: o.object_type, version: o.version, gate: o.gate,
+    subject_id: o.subject_id, amount_minor: o.amount_minor ?? null,
+    currency: o.currency ?? null, account_last4: o.account_last4 ?? null,
+    routing_last4: o.routing_last4 ?? null,
+    evidence_reference: o.evidence_reference,
+    settlement_kind: o.settlement_kind ?? null,
+    approver_id: o.approver_id, issued_at: o.issued_at,
+    expires_at: o.expires_at, event_id: o.event_id ?? null,
+  });
+}
+function verifyEvidenceObject(obj, expected = {}, env = process.env) {
+  try {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    if (obj.object_type !== EVIDENCE_OBJECT_TYPE ||
+        obj.version !== EVIDENCE_OBJECT_VERSION) return null;
+    const trusted = trustedEvidenceFingerprints(env);
+    if (!trusted.length) return null; // empty allowlist: fail closed
+    const str = (v, max=200) => typeof v === 'string' && v.trim().length > 0 &&
+      v.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(v);
+    if (!str(obj.gate, 120) || !str(obj.subject_id) ||
+        !str(obj.evidence_reference) || !str(obj.approver_id, 120)) return null;
+    // Self-approval rejection: approver cannot be the subject or GMM/Welcome itself.
+    const approver = obj.approver_id.trim().toLowerCase();
+    if (EVIDENCE_SELF_APPROVERS.has(approver) ||
+        approver === obj.subject_id.trim().toLowerCase()) return null;
+    if (obj.amount_minor != null &&
+        (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor < 0)) return null;
+    for (const k of ['account_last4','routing_last4']) {
+      if (obj[k] != null && !/^\d{4}$/.test(String(obj[k]))) return null;
+    }
+    const issued = Date.parse(obj.issued_at || '');
+    const expires = Date.parse(obj.expires_at || '');
+    const now = Date.now();
+    if (!Number.isFinite(issued) || !Number.isFinite(expires) ||
+        issued > now + 5 * 60 * 1000 || expires <= now ||
+        expires - issued > EVIDENCE_OBJECT_MAX_TTL_MS || expires <= issued) return null;
+    // Gate / subject / amount / last4 binding to the exact expected record.
+    if (expected.gate && obj.gate !== expected.gate) return null;
+    if (expected.subject_id && obj.subject_id !== expected.subject_id) return null;
+    if (expected.amount_minor != null && obj.amount_minor !== expected.amount_minor) return null;
+    if (expected.account_last4 && obj.account_last4 !== expected.account_last4) return null;
+    if (expected.routing_last4 && obj.routing_last4 !== expected.routing_last4) return null;
+    if (expected.settlement_kind && obj.settlement_kind !== expected.settlement_kind) return null;
+    if (expected.evidence_reference &&
+        obj.evidence_reference !== expected.evidence_reference) return null;
+    if (obj.amount_minor != null && obj.currency !== 'USD') return null;
+    // Ed25519 dynamic assertion, fingerprint allowlist, payload hash bound.
+    if (typeof obj.assertion !== 'string' || typeof obj.public_key !== 'string') return null;
+    const pubDer = Buffer.from(obj.public_key, 'base64url');
+    const fingerprint = crypto.createHash('sha256').update(pubDer).digest('hex');
+    if (!trusted.includes(fingerprint)) return null;
+    const parts = obj.assertion.split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const key = { key: pubDer, format: 'der', type: 'spki' };
+    if (!crypto.verify(null, Buffer.from(parts[0]), key,
+        Buffer.from(parts[1], 'base64url'))) return null;
+    const claims = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const nowSec = Math.floor(now / 1000);
+    if (claims.aud !== EVIDENCE_OBJECT_AUDIENCE || claims.architecture !== 3 ||
+        claims.gate !== obj.gate || claims.subject_id !== obj.subject_id ||
+        claims.sub !== obj.approver_id) return null;
+    if (!Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+        claims.iat > nowSec + 300 || claims.exp <= nowSec ||
+        claims.exp * 1000 > expires + 1000) return null;
+    const hash = crypto.createHash('sha256')
+      .update(evidenceObjectCanonical(obj)).digest('hex');
+    if (claims.payload_sha256 !== hash) return null;
+    return { gate: obj.gate, subject_id: obj.subject_id,
+      amount_minor: obj.amount_minor ?? null, currency: obj.currency ?? null,
+      account_last4: obj.account_last4 ?? null,
+      routing_last4: obj.routing_last4 ?? null,
+      evidence_reference: obj.evidence_reference,
+      settlement_kind: obj.settlement_kind ?? null,
+      approver_id: obj.approver_id, signer_fingerprint: fingerprint,
+      expires_at: obj.expires_at, signed_evidence_verified: true };
+  } catch { return null; }
+}
+function evidenceObjectGateView(env = process.env) {
+  const trusted = trustedEvidenceFingerprints(env);
+  return { object_type: EVIDENCE_OBJECT_TYPE, version: EVIDENCE_OBJECT_VERSION,
+    audience: EVIDENCE_OBJECT_AUDIENCE, signature: 'ed25519_dynamic_assertion',
+    trusted_fingerprint_allowlist_configured: trusted.length > 0,
+    trusted_fingerprint_count: trusted.length,
+    empty_allowlist_fails_closed: true,
+    string_evidence_reference_accepted: false,
+    self_attested_acceptance: false, self_approval_rejected: true,
+    binding: ['gate','subject_id','amount_minor','account_last4','routing_last4','expiry'],
+    status: trusted.length ? 'pending_signed_evidence_per_gate'
+      : 'pending_trusted_fingerprint_allowlist_empty' };
+}
+// Persistence readiness, externally provable: mode is persistent_disk only
+// when the data file sits under a real non-root mountpoint (read from
+// /proc/mounts where available); otherwise ephemeral. Code never claims a
+// Render disk is mounted. Exact Render steps are in DEPLOY.md.
+function persistenceReadiness() {
+  const dir = path.dirname(path.resolve(DATA_FILE));
+  let mountpoint = null;
+  try {
+    // Only a real (non-tmpfs) mount at /var/data, or at the mount path
+    // named in GMM_PERSISTENT_DISK_MOUNT_PATH, counts. A tmpfs /tmp or
+    // the container root overlay is ephemeral, never a claimed disk.
+    const candidates = ['/var/data',
+      String(process.env.GMM_PERSISTENT_DISK_MOUNT_PATH || '').trim()]
+      .filter(Boolean);
+    const mounts = fs.readFileSync('/proc/mounts', 'utf8').split('\n')
+      .map((l) => { const f = l.split(' ');
+        return { at: (f[1] || '').replace(/\\040/g, ' '), type: f[2] || '' }; })
+      .filter((m) => m.at && !['tmpfs','ramfs','proc','sysfs','devpts']
+        .includes(m.type));
+    for (const c of candidates) {
+      if ((dir === c || dir.startsWith(c + '/')) &&
+          mounts.some((m) => m.at === c)) mountpoint = c;
+    }
+  } catch {}
+  let dirExists = false, dirWritable = false;
+  try { dirExists = fs.statSync(dir).isDirectory(); } catch {}
+  if (dirExists) { try { fs.accessSync(dir, fs.constants.W_OK); dirWritable = true; } catch {} }
+  const mode = mountpoint ? 'persistent_disk' : 'ephemeral';
+  return { persistence_mode: mode, mode,
+    data_file_env_name: 'GMM_STATION_DATA_FILE',
+    data_file_configured_via_env: !!process.env.GMM_STATION_DATA_FILE,
+    data_file_under_var_data: dir === '/var/data' || dir.startsWith('/var/data/'),
+    mountpoint_detected: mountpoint, disk_mounted_claimed: !!mountpoint,
+    data_directory_exists: dirExists, data_directory_writable: dirWritable,
+    survives_deploy_restart: mode === 'persistent_disk',
+    required_render_disk: mode === 'persistent_disk' ? null :
+      'paid Render persistent disk mounted at /var/data + GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json (see DEPLOY.md); not claimed mounted' };
+}
+
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
 const UPSTREAM_TIMEOUT_MS = Number(process.env.GMM_UPSTREAM_TIMEOUT_MS || 8000);
 // Render free instances can take 50+ seconds to wake. Login, routing
@@ -231,14 +384,22 @@ function welcomeCapabilityState() {
 function welcomeRoutingAccountView() {
   const st = welcomeCapabilityState();
   const numbersBound = !!(st.aba_routing_issuance.routing_last4 &&
-    st.account_issuance.account_last4);
+    st.account_issuance.account_last4 &&
+    st.account_issuance.signed_evidence_verified === true);
+  // v31: legacy string-evidence state never counts as recognized.
   const recognized = st.aba_routing_issuance.fed_directory_listed === true &&
-    st.settlement_access.status === 'bound_with_evidence';
+    st.aba_routing_issuance.signed_evidence_verified === true &&
+    st.settlement_access.status === 'bound_with_evidence' &&
+    st.settlement_access.signed_evidence_verified === true;
   const directReady = numbersBound && recognized;
   const missing = [];
   if (!numbersBound) missing.push('welcome_real_routing_account_numbers_not_bound');
   if (!st.aba_routing_issuance.fed_directory_listed) missing.push('welcome_routing_not_fed_directory_listed_with_evidence');
-  if (st.settlement_access.status !== 'bound_with_evidence') missing.push('welcome_recognized_settlement_access_not_bound');
+  if (st.settlement_access.status !== 'bound_with_evidence' ||
+      st.settlement_access.signed_evidence_verified !== true)
+    missing.push('welcome_recognized_settlement_access_not_bound');
+  if (!trustedEvidenceFingerprints().length)
+    missing.push('gmm_evidence_trusted_fingerprint_allowlist_empty');
   if (st.direct_deposit_enrollment.status === 'not_enrolled') missing.push('welcome_direct_deposit_not_enrolled');
   missing.push('destination_ledger_credit_not_confirmed');
   return { build: BUILD,
@@ -261,6 +422,9 @@ function welcomeRoutingAccountView() {
       reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
     direct_ready: directReady, direct_missing: directReady ? ['destination_ledger_credit_not_confirmed'] : missing,
     recognized_origination: recognized,
+    persistence_mode: persistenceReadiness().persistence_mode,
+    persistence: persistenceReadiness(),
+    evidence_object: evidenceObjectGateView(),
     note: 'Copycatting capability inside GMM/Welcome. Real recognized routing/account and settlement are pending bound evidence; no fake real claim.' };
 }
 function nachaPad(value, len, fill=' ', align='left') {
@@ -315,19 +479,31 @@ async function handleWelcomeBindRealNumbers(req, res) {
   body.account_number = ''; body.routing_number = '';
   if (!abaRoutingValid(routing)) return sendJson(res, 422, { error: 'ROUTING_NUMBER_INVALID', message: 'Nothing bound.' });
   if (!/^\d{4,17}$/.test(account)) return sendJson(res, 422, { error: 'ACCOUNT_NUMBER_INVALID', message: 'Nothing bound.' });
-  if (!String(body.evidence_reference || '').trim()) return sendJson(res, 422, { error: 'EVIDENCE_REFERENCE_REQUIRED', message: 'Institution issuance evidence reference required. Nothing bound.' });
+  // v31: typed string evidence is not acceptance. Signed object bound to
+  // this exact routing/account last4, same request, or nothing binds.
+  const signed = verifyEvidenceObject(body.evidence_object, {
+    gate: 'welcome_real_numbers_issuance',
+    subject_id: 'welcome_to_any_and_everything_banking',
+    account_last4: account.slice(-4), routing_last4: routing.slice(-4) });
+  if (!signed) return sendJson(res, 422, { error: 'SIGNED_EVIDENCE_OBJECT_REQUIRED',
+    applied: false, direct_ready: false,
+    message: 'GMM_EVIDENCE_OBJECT v1 signed by a trusted fingerprint, bound to gate/subject/routing_last4/account_last4, required. String evidence_reference alone binds nothing; direct_ready stays false.',
+    evidence_object: evidenceObjectGateView() });
   const token = 'welcome_routing_account';
   const encryption = encryptDestinationAccount(token, routing, account);
   if (!encryption) return sendJson(res, 503, { error: 'ENCRYPTION_NOT_CONFIGURED', message: 'Nothing stored.' });
   const st = welcomeCapabilityState(); const now = new Date().toISOString();
   st.aba_routing_issuance = { status: 'bound_pending_recognition_evidence',
     routing_number: null, routing_last4: routing.slice(-4), aba_format_valid: true,
-    fed_directory_listed: false, evidence_reference: String(body.evidence_reference).trim(),
+    fed_directory_listed: false, evidence_reference: signed.evidence_reference,
+    signed_evidence_verified: true, signer_fingerprint: signed.signer_fingerprint,
     institution_name: String(body.institution_name || '').trim().slice(0,120) || null, bound_at: now };
   st.account_issuance = { status: 'bound_pending_recognition_evidence',
     account_number: 'masked_last4_only', account_last4: account.slice(-4),
     account_type: String(body.account_type || 'checking').toLowerCase(),
-    encryption, evidence_reference: String(body.evidence_reference).trim(), bound_at: now };
+    encryption, evidence_reference: signed.evidence_reference,
+    signed_evidence_verified: true, signer_fingerprint: signed.signer_fingerprint,
+    bound_at: now };
   saveRecords();
   return sendJson(res, 200, welcomeRoutingAccountView());
 }
@@ -438,10 +614,26 @@ async function handleWelcomeSettlementEvidence(req, res) {
   if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
   const eventId = String(body.event_id || '').trim();
   const type = String(body.type || '').trim();
-  const ref = String(body.evidence_reference || '').trim();
-  if (!eventId || !type || !ref) return sendJson(res, 422, { error: 'EVENT_ID_TYPE_EVIDENCE_REFERENCE_REQUIRED' });
+  if (!eventId || !type) return sendJson(res, 422, { error: 'EVENT_ID_AND_TYPE_REQUIRED' });
   if (processedEvents.includes('welcome-capability:' + eventId))
     return sendJson(res, 200, { duplicate: true, applied: false, event_id: eventId, ...welcomeRoutingAccountView() });
+  // v31: Fed-directory listing and settlement access (ODFI / Fed master /
+  // correspondent) flip only on signed evidence bound to Welcome + last4.
+  const gateFor = { recognized_routing_fed_directory: 'welcome_fed_directory_listing',
+    recognized_settlement_access: 'welcome_recognized_settlement_access' }[type];
+  const stPre = welcomeCapabilityState();
+  const signed = gateFor ? verifyEvidenceObject(body.evidence_object, {
+    gate: gateFor, subject_id: 'welcome_to_any_and_everything_banking',
+    routing_last4: stPre.aba_routing_issuance.routing_last4 || undefined,
+    account_last4: stPre.account_issuance.account_last4 || undefined,
+    settlement_kind: type === 'recognized_settlement_access'
+      ? String(body.settlement_kind || '').trim() : undefined }) : null;
+  if (!signed) return sendJson(res, 422, { error: 'SIGNED_EVIDENCE_OBJECT_REQUIRED',
+    applied: false, direct_ready: false,
+    message: 'Pending: signed GMM_EVIDENCE_OBJECT v1 from a trusted fingerprint required; string evidence_reference is not accepted.',
+    evidence_object: evidenceObjectGateView(),
+    ...welcomeRoutingAccountView() });
+  const ref = signed.evidence_reference;
   const st = welcomeCapabilityState();
   if (type === 'recognized_routing_fed_directory') {
     if (!st.aba_routing_issuance.routing_last4 ||
@@ -450,15 +642,20 @@ async function handleWelcomeSettlementEvidence(req, res) {
     st.aba_routing_issuance.fed_directory_listed = true;
     st.aba_routing_issuance.status = 'recognized_with_bound_evidence';
     st.aba_routing_issuance.evidence_reference = ref;
+    st.aba_routing_issuance.signed_evidence_verified = true;
+    st.aba_routing_issuance.signer_fingerprint = signed.signer_fingerprint;
   } else if (type === 'recognized_settlement_access') {
     const kind = String(body.settlement_kind || '').trim();
     if (!['odfi_agreement','fed_master_account','correspondent_settlement_account'].includes(kind))
       return sendJson(res, 422, { error: 'SETTLEMENT_KIND_INVALID', applied: false });
     st.settlement_access = { status: 'bound_with_evidence', kind, evidence_reference: ref,
+      signed_evidence_verified: true, signer_fingerprint: signed.signer_fingerprint,
       bound_at: new Date().toISOString() };
     st.ach_origination.status = 'recognized_settlement_bound_pending_submission';
   } else return sendJson(res, 422, { error: 'EVIDENCE_TYPE_INVALID', applied: false });
-  st.evidence.push({ event_id: eventId, type, evidence_reference: ref, at: new Date().toISOString() });
+  st.evidence.push({ event_id: eventId, type, evidence_reference: ref,
+    signed_evidence_verified: true, signer_fingerprint: signed.signer_fingerprint,
+    at: new Date().toISOString() });
   processedEvents.push('welcome-capability:' + eventId);
   saveRecords();
   return sendJson(res, 200, { duplicate: false, applied: true, event_id: eventId, ...welcomeRoutingAccountView() });
@@ -520,12 +717,15 @@ function v27RecordView(r){return{build:BUILD,id:r.id,capability:r.capability,sta
 async function handleV27Status(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND'});return sendJson(res,200,v27RecordView(r));}
 async function handleV27Evidence(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
- const eventId=String(body.event_id||'').trim(),ref=String(body.evidence_reference||'').trim(),type=String(body.type||'').trim();
- if(!eventId||!validEvidenceRef(ref)||!['settled','failed','verified'].includes(type))return sendJson(res,422,{error:'EVENT_TYPE_EVIDENCE_REQUIRED'});
+ const eventId=String(body.event_id||'').trim(),type=String(body.type||'').trim();
+ if(!eventId||!['settled','failed','verified'].includes(type))return sendJson(res,422,{error:'EVENT_TYPE_REQUIRED'});
  if(processedEvents.includes('v27:'+eventId))return sendJson(res,200,{duplicate:true,applied:false,event_id:eventId});
  const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND',applied:false});
  if(body.amount_minor!==r.amount_minor)return sendJson(res,422,{error:'EVIDENCE_NOT_BOUND_AMOUNT',applied:false});
  if(r.destination&&r.destination.account_last4&&String(body.account_last4||'')!==r.destination.account_last4)return sendJson(res,422,{error:'EVIDENCE_NOT_BOUND_ACCOUNT',applied:false});
+ const signed=verifyEvidenceObject(body.evidence_object,{gate:'v27_capability_'+type,subject_id:r.id,amount_minor:r.amount_minor,account_last4:(r.destination&&r.destination.account_last4)||undefined});
+ if(!signed)return sendJson(res,422,{error:'SIGNED_EVIDENCE_OBJECT_REQUIRED',applied:false,status:r.status,message:'Pending: string evidence_reference is not acceptance in v31.',evidence_object:evidenceObjectGateView()});
+ const ref=signed.evidence_reference;
  if(['settled','failed_reserve_released'].includes(r.status))return sendJson(res,409,{error:'TERMINAL_STATE_IMMUTABLE',applied:false});
  if(type==='settled'&&(r.amount_minor<=0||['cards','google_pay','compliance_kyc','fraud','statements','notifications','phone_client'].includes(r.capability)))return sendJson(res,422,{error:'CAPABILITY_CANNOT_SETTLE',applied:false});
  const now=new Date().toISOString();
@@ -5850,6 +6050,26 @@ function verificationRegistry(env = process.env) {
     item('function_operation_control_layer', 'function_operation', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'GMM Function, Operation, and Mapping integrated with everything else under Growth Mastery Minds plus GMM_FUNCTION_AND_OPERATION_CONTROL_LAYER: 31 functions with owners and contracts, exact 10-step operation lifecycle, complete function-to-operation mapping, path FUNCTION -> OPERATION -> EXECUTION ENGINE -> PROVIDER VERIFICATION -> GMM LEDGER, ledger only after a verified event. Per-operation verified event decides ledger update.'),
+    item('welcome_real_numbers_settlement', 'welcome', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      welcomeRoutingAccountView().direct_ready ? selfAttested : pending,
+      ['welcome_direct_ready', 'external_bank_routing'],
+      welcomeRoutingAccountView().direct_missing,
+      'Copycatting: GMM -> Welcome to Any and Everything Banking outside recognition/third party -> destination. Real institution-issued routing/account bound same-request (encrypted, masked last4 only) with signed GMM_EVIDENCE_OBJECT v1, Fed-directory listing signed evidence, and recognized settlement access (ODFI agreement / Fed master account / correspondent settlement) signed evidence. direct_ready false until all bound; no invented numbers.'),
+    item('v27_capabilities_bound_evidence', 'capabilities', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      pending, ['v27_module_settled_claim'],
+      ['signed_evidence_object_per_v27_record'],
+      'Copycatting v27: cards/Google Pay/ATM/ACH/RTP/FedNow/wires/direct deposit/bill pay/checks/settlement/reconciliation/KYC/fraud/statements/notifications/phone client copied inside GMM/Welcome; each module pending signed bound evidence, direct_ready false, no fake settled.'),
+    item('v28_card_network_bound_evidence', 'cards', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      cardNetworkReadiness().spendable_retail_online ? selfAttested : pending,
+      ['card_retail_online_spendable_claim'],
+      cardNetworkReadiness().blockers,
+      'Copycatting v28: sponsor/BIN/processor/network/settlement/compliance gates + issued active card + controlled live txn, each a distinct signed GMM_EVIDENCE_OBJECT v1 from a trusted fingerprint with distinct approver; env string refs alone never spendable.'),
+    item('v31_signed_evidence_object', 'evidence', 'GMM_IMPLEMENTATION_ARCHITECTURE',
+      pending, ['recognition_settlement_direct_ready_spendable_flips'],
+      trustedEvidenceFingerprints(env).length
+        ? ['signed_evidence_object_per_gate']
+        : ['gmm_evidence_trusted_fingerprint_allowlist_empty'],
+      'GMM_EVIDENCE_OBJECT v1: Ed25519 dynamic assertion, trusted fingerprint allowlist (empty fails closed), gate/subject/amount/last4 binding, expiry, self-approval rejection. String evidence refs and self-attested acceptance flip nothing. Persistence_mode is reported on root/readiness; Render disk steps in DEPLOY.md, disk never claimed mounted by code.'),
     item('builder_implementation_transparency', 'transparency', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY v1.0.0 integrated with everything else under Growth Mastery Minds: builder controls, implementation tracking, required disclosure, exact 8 implementation states, change manifest, requirement traceability, computed completion percentage with denominator stated, and false-completion blocking. Internal machinery verified; requirement states decide completion, never an invented percentage.'),
@@ -5862,7 +6082,11 @@ function verificationRegistry(env = process.env) {
     architectures_total: 31,
     gmm_expansion: 'Growth Mastery Minds',
     externally_verified: false,
-    note: 'Internal machinery, self-attested env evidence, and external confirmation are separate. No gate is hidden; blockers are named before reserve.',
+    build: BUILD,
+    persistence_mode: persistenceReadiness().persistence_mode,
+    persistence: persistenceReadiness(),
+    evidence_object: evidenceObjectGateView(),
+    note: 'Internal machinery, configured/self-attested env state, and signed external confirmation are separate; self-attested state is not acceptance and flips no v31 gate. No gate is hidden; blockers are named before reserve.',
     total: items.length,
     verified_count: items.filter((i) => i.verified).length,
     pending_count: items.filter((i) => !i.verified).length,
@@ -7715,6 +7939,15 @@ async function handlePayoutCapabilityEvidence(req,res){
     return sendJson(res,422,{error:'DESTINATION_CREDIT_EVIDENCE_NOT_BOUND',applied:false});
   if(processedEvents.includes('payout-capability:'+eventId))
     return sendJson(res,200,{duplicate:true,applied:false,event_id:eventId});
+  const signed=verifyEvidenceObject(body.evidence_object,{
+    gate:'destination_credit',subject_id:record.id,
+    amount_minor:record.amount_minor,
+    account_last4:(record.destination&&record.destination.account_last4)||undefined,
+    evidence_reference:ref});
+  if(!signed)return sendJson(res,422,{error:'SIGNED_EVIDENCE_OBJECT_REQUIRED',
+    applied:false,status:record.status,
+    message:'Pending destination recognition: signed GMM_EVIDENCE_OBJECT v1 required; typed destination_reference alone settles nothing.',
+    evidence_object:evidenceObjectGateView()});
   const now=new Date().toISOString();
   const clearing=gmmNamedAccount(record.clearing_account_id||
     'welcome-destination-clearing',
@@ -8570,27 +8803,48 @@ const CARD_NETWORK_GATES = [
   ['settlement_enabled','GMM_CARD_SETTLEMENT_EVIDENCE_REF','CARD_SETTLEMENT_NOT_ENABLED'],
   ['compliance_approved','GMM_CARD_COMPLIANCE_EVIDENCE_REF','CARD_COMPLIANCE_NOT_APPROVED'],
 ];
+function signedEvidenceFromEnv(envName, expected) {
+  const raw = String(process.env[envName] || '').trim();
+  if (!raw) return null;
+  try { return verifyEvidenceObject(JSON.parse(raw), expected); }
+  catch { return null; }
+}
 function cardNetworkReadiness() {
-  // v28 copycatting batch repair: env ref alone never spendable.
-  // Valid + distinct evidence refs, distinct approver, settlement,
-  // issued active card, controlled live txn all required.
+  // v28 copycatting + v31 signed evidence: env string refs alone are
+  // NEVER spendable. Each gate needs a distinct signed GMM_EVIDENCE_OBJECT
+  // v1 (env JSON name below) from a trusted fingerprint, distinct approver
+  // (self-approval rejected in the verifier), plus signed issued-active
+  // and controlled-live-txn objects.
   const approver = String(process.env.GMM_CARD_PROGRAM_APPROVER || '').trim();
   const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal)$/i.test(approver);
   const gates = {}; const blockers = []; const seen = new Set();
   for (const [gate, envName, blocker] of CARD_NETWORK_GATES) {
     const ref = String(process.env[envName] || '').trim();
-    const valid = validEvidenceRef(ref); const distinct = valid && !seen.has(ref);
-    if (valid) seen.add(ref);
-    const ok = valid && distinct && Boolean(approver) && !selfApprover;
+    const objectEnvName = envName.replace(/_EVIDENCE_REF$/, '_EVIDENCE_OBJECT_JSON');
+    const signed = signedEvidenceFromEnv(objectEnvName, {
+      gate: 'card_network_' + gate, subject_id: 'welcome_card_program' });
+    const distinct = !!signed && !seen.has(signed.evidence_reference);
+    if (signed) seen.add(signed.evidence_reference);
+    const ok = !!signed && distinct && Boolean(approver) && !selfApprover &&
+      signed.approver_id === approver;
     gates[gate] = { ready: ok, evidence_ref_present: Boolean(ref),
-      evidence_ref_valid: valid, evidence_ref_distinct: distinct,
-      evidence_env_name: envName, blocker: ok ? null : blocker };
+      evidence_ref_valid: false, evidence_ref_distinct: distinct,
+      string_evidence_ref_accepted: false,
+      signed_evidence_verified: !!signed,
+      evidence_env_name: envName, evidence_object_env_name: objectEnvName,
+      blocker: ok ? null : blocker };
     if (!ok) blockers.push(blocker);
   }
   if (!approver) blockers.push('CARD_PROGRAM_DISTINCT_APPROVER_REQUIRED');
   if (selfApprover) blockers.push('CARD_PROGRAM_SELF_APPROVAL_REJECTED');
-  const issuedActive = validEvidenceRef(process.env.GMM_CARD_ISSUED_ACTIVE_EVIDENCE_REF);
-  const liveTxn = validEvidenceRef(process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF);
+  if (!trustedEvidenceFingerprints().length)
+    blockers.push('GMM_EVIDENCE_TRUSTED_FINGERPRINT_ALLOWLIST_EMPTY');
+  const issuedActive = !!signedEvidenceFromEnv(
+    'GMM_CARD_ISSUED_ACTIVE_EVIDENCE_OBJECT_JSON',
+    { gate: 'card_issued_active', subject_id: 'welcome_card_program' });
+  const liveTxn = !!signedEvidenceFromEnv(
+    'GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_OBJECT_JSON',
+    { gate: 'card_controlled_live_txn', subject_id: 'welcome_card_program' });
   if (!issuedActive) blockers.push('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED');
   if (!liveTxn) blockers.push('CONTROLLED_LIVE_TXN_NOT_VERIFIED');
   const gatesReady = CARD_NETWORK_GATES.every(([g]) => gates[g].ready);
@@ -8611,7 +8865,8 @@ function cardNetworkReadiness() {
     merchant_acceptance_claimed: spendable,
     external_network_recognition: spendable ? 'bound_evidence_present' : 'welcome_to_any_and_everything_banking',
     credential_mode: 'references_only_dynamic_workload_identity_no_static_keys',
-    note: 'Copycatting: spendable only with valid distinct bound evidence, issued active card, controlled live transaction settled/reconciled. Env ref alone is not spendable.' };
+    evidence_object: evidenceObjectGateView(),
+    note: 'Copycatting: spendable only with distinct signed GMM_EVIDENCE_OBJECT v1 evidence per gate, issued active card, controlled live transaction settled/reconciled. Env string ref alone is never spendable.' };
 }
 function architectureCardsView() {
   const ensured = ensureGmmCheckingBalance('checking');
@@ -9378,10 +9633,8 @@ async function handleWelcomeDeliveryDoorEvents(req, res) {
   if (!record) return sendJson(res, 404, {
     error: 'WELCOME_SEND_OUT_NOT_FOUND', applied: false });
   const now = new Date().toISOString();
-  record.delivery_events = Array.isArray(record.delivery_events)
-    ? record.delivery_events : [];
-  record.delivery_events.push({ event_id: eventId, type, at: now });
-  if (type === 'destination_ledger_credit_confirmed') {
+  if (type === 'destination_ledger_credit_confirmed' ||
+      type === 'destination_recognition_failed') {
     const bound = body.amount_minor === record.amount_minor &&
       String(body.account_last4 || '') ===
         String(record.destination?.account_last4 || '') &&
@@ -9389,6 +9642,22 @@ async function handleWelcomeDeliveryDoorEvents(req, res) {
     if (!bound) return sendJson(res, 422, {
       error: 'DESTINATION_CREDIT_EVIDENCE_NOT_BOUND', applied: false,
       message: 'Exact amount + account last4 + destination reference required. External credit not claimed.' });
+    const signed = verifyEvidenceObject(body.evidence_object, {
+      gate: type === 'destination_ledger_credit_confirmed'
+        ? 'destination_credit' : 'destination_recognition_failed',
+      subject_id: record.id, amount_minor: record.amount_minor,
+      account_last4: record.destination?.account_last4 || undefined,
+      evidence_reference: String(body.destination_reference).trim() });
+    if (!signed) return sendJson(res, 422, {
+      error: 'SIGNED_EVIDENCE_OBJECT_REQUIRED', applied: false,
+      status: record.status,
+      message: 'Pending: signed GMM_EVIDENCE_OBJECT v1 required; typed reference alone settles/releases nothing.',
+      evidence_object: evidenceObjectGateView() });
+  }
+  record.delivery_events = Array.isArray(record.delivery_events)
+    ? record.delivery_events : [];
+  record.delivery_events.push({ event_id: eventId, type, at: now });
+  if (type === 'destination_ledger_credit_confirmed') {
     record.external_settled = true; record.status = 'settled';
     record.settled_at = now; record.welcome_settled = true;
     record.internal_settled = true; record.welcome_reserved = false;
@@ -9596,7 +9865,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/') {
-      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD });
+      return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD,
+        persistence_mode: persistenceReadiness().persistence_mode,
+        persistence: persistenceReadiness(),
+        evidence_object: evidenceObjectGateView(),
+        direct_ready: welcomeRoutingAccountView().direct_ready });
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -9770,8 +10043,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/v1/readiness') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, {
+        build: BUILD,
         station: 'ok',
         identity: 'proven',
+        persistence_mode: persistenceReadiness().persistence_mode,
+        persistence: persistenceReadiness(),
+        evidence_object: evidenceObjectGateView(),
         api_configured: !!(process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD),
         api_base_url: SUPERWOMAN_API_BASE_URL,
         api_endpoints: SUPERWOMAN_API_ENDPOINTS,
@@ -10087,7 +10364,10 @@ if (require.main === module) {
     }
   });
 }
-module.exports = { server, _records: () => records, _collections: () => collections,
+module.exports = { server, BUILD, verifyEvidenceObject, trustedEvidenceFingerprints,
+  evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
+  welcomeRoutingAccountView,
+  _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,
   creditCardReadiness, walletReadiness, realCardIssuanceConfig,
   realCardIssuanceBlocker, realCardIssuanceReadiness, createRealCardIssuer,
