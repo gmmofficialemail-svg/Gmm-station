@@ -159,3 +159,55 @@ sends. Station tests: 69/69 (`npm test`).
   - Added assertions for all eight scan sources, genuine outbound blocker visibility, external-verification fail-closed behavior, and preservation of the 31-architecture count.
 - Validation: CI syntax checks passed on the first run; the first station test run exposed a compatibility assertion, which was corrected. The latest full CI run for the current commit is pending at the time of this manifest update.
 - Not done: no production deployment, no bank/issuer/provider activation, no payment submission, and no claim of externally verified settlement.
+
+
+## Copycatting station batch v19-v31 (appended 2026-12-24)
+Model throughout: GMM -> Welcome to Any and Everything Banking outside
+recognition/third party -> destination. PayPal copycat capability only,
+no partnership/payout authority. Truthful pending, no fake settled or
+direct_ready. Render auto-deploy never works: manual deploy after merge,
+verify root build marker. Proof PDFs/txt in workspace/gmm/extraction/.
+- v19 destination enrollment: same-page same-request routing+full account,
+  encrypted at rest, masked last4 only.
+- v20 Increase ACH rail capability copied inside GMM (capability source,
+  not a third party in the Welcome model).
+- v21 Welcome institution: Welcome to Any and Everything Banking as the
+  third-party external institution inside GMM.
+- v22 Welcome delivery door: welcome-send-out, exact Welcome debit,
+  reserve pending destination recognition, persistence via data file.
+- v23 Welcome truthful pending: no settled claim without bound
+  destination credit; status/events truthful.
+- v24 PayPal business settlement capability reference only; PayPal
+  authority removed (410), no payout/balance/settlement authority.
+- v25 payout capability inside GMM: intent/authorize/reserve/dispatch/
+  destination_credit/evidence/receipt through Welcome.
+- v26 Welcome routing/account capability: institution identity, ABA
+  issuance record, masked account issuance, direct-deposit enrollment,
+  Nacha generation (not submitted), settlement/reconciliation gates;
+  direct_ready false until real numbers + settlement bound.
+- v27 all-capabilities copycat batch: 17 modules (cards, Google Pay,
+  ATM, ACH, RTP, FedNow, wires, direct deposit, bill pay, checks,
+  settlement, reconciliation, KYC, fraud, statements, notifications,
+  phone client) pending bound evidence.
+- v28 full-app batch repair: card-network gates require distinct
+  evidence + distinct approver + issued active + controlled live txn;
+  env refs alone never spendable.
+- v29 Welcome outside recognition: external_recognition =
+  welcome_to_any_and_everything_banking, role third_party.
+- v30 copycat batch integrated: single BUILD marker
+  gmm-copycat-batch-integrated-v30 across station; merged PR42 commit
+  6b4b589, manually deployed Live.
+- v31 signed evidence + persistence + docs (LOCAL ONLY, not pushed/
+  merged/deployed, no money): GMM_EVIDENCE_OBJECT v1 (Ed25519 dynamic
+  assertions, trusted fingerprint allowlist empty=fail closed,
+  gate/subject/amount/last4 binding, expiry, self-approval rejection)
+  replaces string evidence refs/self-attested acceptance at Welcome
+  bind/Fed-directory/settlement, v27, payout, Welcome door, and v28
+  card-network gates; persistence_mode readiness (disk vs ephemeral,
+  exact paid Render /var/data disk steps in DEPLOY.md, disk never
+  claimed mounted); DEPLOY route/env tables regenerated;
+  VERIFICATION_REGISTRY 37 items (33 + Welcome/v27/v28/v31);
+  .env.example names only split station/architecture. Blockers remain:
+  real Welcome numbers + Fed-directory + ODFI/Fed master/correspondent
+  settlement signed evidence, trusted approver fingerprints, Render
+  persistent disk.

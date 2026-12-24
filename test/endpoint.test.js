@@ -24,6 +24,48 @@ test.after(() => server.close());
 
 const auth = { 'Authorization': 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
+
+// v31 signed evidence helper: Ed25519 dynamic assertion, trusted
+// fingerprint allowlist set per signed object (empty = fail closed).
+const _crypto = require('node:crypto');
+const _evPair = _crypto.generateKeyPairSync('ed25519');
+function signEvidence(fields, approverId = 'external-approver-1', ttlMs = 3600000) {
+  const now = Date.now();
+  const obj = { object_type: 'GMM_EVIDENCE_OBJECT', version: 1,
+    gate: fields.gate, subject_id: fields.subject_id,
+    amount_minor: fields.amount_minor ?? null,
+    currency: fields.currency ?? (fields.amount_minor != null ? 'USD' : null),
+    account_last4: fields.account_last4 ?? null,
+    routing_last4: fields.routing_last4 ?? null,
+    evidence_reference: fields.evidence_reference,
+    settlement_kind: fields.settlement_kind ?? null,
+    approver_id: approverId, issued_at: new Date(now).toISOString(),
+    expires_at: new Date(now + ttlMs).toISOString(),
+    event_id: fields.event_id ?? null };
+  const canonical = JSON.stringify({ object_type: obj.object_type,
+    version: obj.version, gate: obj.gate, subject_id: obj.subject_id,
+    amount_minor: obj.amount_minor, currency: obj.currency,
+    account_last4: obj.account_last4, routing_last4: obj.routing_last4,
+    evidence_reference: obj.evidence_reference,
+    settlement_kind: obj.settlement_kind, approver_id: obj.approver_id,
+    issued_at: obj.issued_at, expires_at: obj.expires_at,
+    event_id: obj.event_id });
+  const claims = { iss: 'gmm-evidence-approver',
+    aud: 'gmm-evidence-object-v1', sub: approverId,
+    iat: Math.floor(now / 1000), exp: Math.floor((now + ttlMs) / 1000),
+    jti: _crypto.randomUUID(), architecture: 3, gate: obj.gate,
+    subject_id: obj.subject_id,
+    payload_sha256: _crypto.createHash('sha256').update(canonical).digest('hex') };
+  const encoded = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const pub = _evPair.publicKey.export({ type: 'spki', format: 'der' });
+  obj.assertion = encoded + '.' + _crypto.sign(null,
+    Buffer.from(encoded), _evPair.privateKey).toString('base64url');
+  obj.public_key = pub.toString('base64url');
+  process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS =
+    _crypto.createHash('sha256').update(pub).digest('hex');
+  return obj;
+}
+
 const recipient = {
   name: 'Corvette Test', kind: 'debit_card', rail: 'venmo',
   card_number: '4111110000056403', card_expiry: '12/28',
@@ -2096,7 +2138,7 @@ test('builder transparency units: completion math and false completion', () => {
 test('builder transparency in readiness and verification registry', async () => {
   const m = require('../server.js');
   const reg = m.verificationRegistry({});
-  assert.equal(reg.total, 33);
+  assert.equal(reg.total, 37);
   const gate = reg.items.find(
     (i) => i.id === 'builder_implementation_transparency');
   assert.ok(gate);
@@ -2119,7 +2161,7 @@ test('builder transparency in readiness and verification registry', async () => 
   assert.equal(vres.status, 200);
   const v = await vres.json();
   assert.equal(v.builder_transparency.denominator, 12);
-  assert.equal(v.verification_registry.total, 33);
+  assert.equal(v.verification_registry.total, 37);
 });
 
 test('command id: app-supplied accepted, generated otherwise, status by command id', async () => {
@@ -2572,7 +2614,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2691,7 +2733,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal((await badEmail.json()).error, 'RECEIVER_EMAIL_INVALID');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.paypal_settlement_authority, false);
@@ -2839,7 +2881,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -2942,7 +2984,10 @@ test('v25 email destination: payout capability inside GMM through Welcome, evide
     ev = await fetch(base + '/v1/superwoman/payout-capability/evidence',
       { method: 'POST', headers: auth, body: JSON.stringify({
         superwoman_authorized: true, id: j.id, event_id: 'v25-ev-1',
-        amount_minor: 150000, destination_reference: 'dest-credit-1' }) });
+        amount_minor: 150000, destination_reference: 'dest-credit-1',
+        evidence_object: signEvidence({ gate: 'destination_credit',
+          subject_id: j.id, amount_minor: 150000,
+          evidence_reference: 'dest-credit-1' }) }) });
     assert.equal(ev.status, 200);
     const sj = await ev.json();
     assert.equal(sj.status, 'settled');
@@ -2986,7 +3031,7 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
   assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, 'welcome_recognized_settlement_access_not_bound');
   assert.equal(ready.external_out_door.destinations.external_bank_account.rail,
@@ -3041,7 +3086,7 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   if (welcome) welcome.balance_minor = 0;
   const prof = await (await fetch(base + '/v1/external-account/profile',
     { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(prof.build, 'gmm-copycat-batch-integrated-v31');
   assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
   assert.equal(prof.account.converted_from, 'exhausted_station');
   assert.equal(prof.account.stations_remaining_active, 14);
@@ -3214,7 +3259,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
   assert.match(page, /encrypted at rest/);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   assert.match(ready.external_out_door.destinations.external_bank_account
     .destination_enrollment, /same_page_same_request/);
 });
@@ -3223,7 +3268,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
 test('v21 readiness: Welcome institution, no Increase/sponsor config needed', async () => {
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(ready.build, 'gmm-copycat-batch-integrated-v31');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
   assert.equal(bank.configured, true);
@@ -3303,7 +3348,10 @@ test('v23 Welcome truthful pending: configured in code, debit exact, status/even
       event_id: 'v22-ev-bound', type: 'destination_ledger_credit_confirmed',
       idempotency_key: 'v22-welcome-door-10000-001',
       amount_minor: 1000000, account_last4: '4333',
-      destination_reference: 'dest-ref-1' }) });
+      destination_reference: 'dest-ref-1',
+      evidence_object: signEvidence({ gate: 'destination_credit',
+        subject_id: sj.id, amount_minor: 1000000, account_last4: '4333',
+        evidence_reference: 'dest-ref-1' }) }) });
   assert.equal(bound.status, 200);
   const bj = await bound.json(); assert.equal(bj.external_settled, true); assert.equal(bj.status, 'settled');
   const dup = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
@@ -3333,7 +3381,7 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(root.build, 'gmm-copycat-batch-integrated-v31');
   let res = await fetch(base + '/v1/superwoman/payout-capability',
     { headers: auth });
   let j = await res.json();
@@ -3387,7 +3435,10 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, idempotency_key: 'v25-payout-bank-001',
       event_id: 'v25-bank-ev-1', amount_minor: 100000,
-      account_last4: '4333', destination_reference: 'bank-credit-1' }) });
+      account_last4: '4333', destination_reference: 'bank-credit-1',
+      evidence_object: signEvidence({ gate: 'destination_credit',
+        subject_id: j.id, amount_minor: 100000, account_last4: '4333',
+        evidence_reference: 'bank-credit-1' }) }) });
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.status, 'settled'); assert.equal(j.external_settled, true);
   assert.equal(j.destination_credited_minor, 100000);
@@ -3401,7 +3452,7 @@ test('v26 copycat Welcome routing/account: truthful gates, Nacha generated not s
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 200000; delete welcome.welcome_capability;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(root.build, 'gmm-copycat-batch-integrated-v31');
   let res = await fetch(base + '/v1/superwoman/welcome-routing-account',
     { headers: auth });
   let j = await res.json();
@@ -3416,12 +3467,26 @@ test('v26 copycat Welcome routing/account: truthful gates, Nacha generated not s
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, payer_name: 'Payer' }) });
   assert.equal(res.status, 409);
-  // Bind real numbers same-request: masked/encrypted, still not recognized.
+  // v31: string evidence_reference alone binds nothing.
+  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers',
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, routing_number: '011000015',
       account_number: '987654321', institution_name: 'Test Institution',
       evidence_reference: 'issuance-evidence-1' }) });
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error, 'SIGNED_EVIDENCE_OBJECT_REQUIRED');
+  // Bind real numbers same-request with signed evidence: masked/encrypted,
+  // still not recognized until Fed-directory + settlement signed evidence.
+  res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, routing_number: '011000015',
+      account_number: '987654321', institution_name: 'Test Institution',
+      evidence_object: signEvidence({
+        gate: 'welcome_real_numbers_issuance',
+        subject_id: 'welcome_to_any_and_everything_banking',
+        routing_last4: '0015', account_last4: '4321',
+        evidence_reference: 'issuance-evidence-1' }) }) });
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.aba_routing_issuance.routing_last4, '0015');
   assert.equal(j.account_issuance.account_last4, '4321');
@@ -3460,14 +3525,23 @@ test('v26 copycat Welcome routing/account: truthful gates, Nacha generated not s
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, event_id: 'v26-ev-1',
       type: 'recognized_routing_fed_directory', routing_last4: '0015',
-      evidence_reference: 'fed-dir-1' }) });
+      evidence_object: signEvidence({
+        gate: 'welcome_fed_directory_listing',
+        subject_id: 'welcome_to_any_and_everything_banking',
+        routing_last4: '0015', account_last4: '4321',
+        evidence_reference: 'fed-dir-1' }) }) });
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.direct_ready, false);
   res = await fetch(base + '/v1/superwoman/welcome-routing-account/settlement-evidence',
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, event_id: 'v26-ev-2',
       type: 'recognized_settlement_access', settlement_kind: 'odfi_agreement',
-      evidence_reference: 'odfi-1' }) });
+      evidence_object: signEvidence({
+        gate: 'welcome_recognized_settlement_access',
+        subject_id: 'welcome_to_any_and_everything_banking',
+        routing_last4: '0015', account_last4: '4321',
+        settlement_kind: 'odfi_agreement',
+        evidence_reference: 'odfi-1' }) }) });
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.direct_ready, true); assert.equal(j.recognized_origination, true);
   res = await fetch(base + '/v1/superwoman/welcome-routing-account/settlement-evidence',
@@ -3486,7 +3560,7 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 500000;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-copycat-batch-integrated-v30');
+  assert.equal(root.build, 'gmm-copycat-batch-integrated-v31');
   let res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   let j = await res.json();
   assert.equal(j.copycatting, true); assert.equal(j.direct_ready, false); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_to_welcome_outside_recognition_third_party_to_destination');
@@ -3515,14 +3589,14 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   // Unbound evidence refused; bound settles; duplicate quarantined.
   res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-0',type:'settled',record_id:rtpId,amount_minor:25000,account_last4:'9999',evidence_reference:'rtp-ack-1'})});
   assert.equal(res.status,422);
-  res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-1',type:'settled',record_id:rtpId,amount_minor:25000,account_last4:'4333',evidence_reference:'rtp-ack-1'})});
+  res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-1',type:'settled',record_id:rtpId,amount_minor:25000,account_last4:'4333',evidence_object:signEvidence({gate:'v27_capability_settled',subject_id:rtpId,amount_minor:25000,account_last4:'4333',evidence_reference:'rtp-ack-1'})})});
   assert.equal(res.status,200); j=await res.json(); assert.equal(j.external_settled,true);
   res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-1',type:'settled',record_id:rtpId,amount_minor:25000,account_last4:'4333',evidence_reference:'rtp-ack-1'})});
   assert.equal((await res.json()).duplicate,true);
   // Wire failure releases reserve.
   res=await fetch(base+'/v1/superwoman/capabilities-v27/initiate',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,capability:'wires',amount_minor:10000,recipient_name:'Dest',routing_number:'011000015',account_number:'555444333',idempotency_key:'v27-wire-001'})});
   j=await res.json(); assert.equal(welcome.balance_minor,465000);
-  res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-2',type:'failed',record_id:j.id,amount_minor:10000,account_last4:'4333',evidence_reference:'wire-return-1'})});
+  res=await fetch(base+'/v1/superwoman/capabilities-v27/evidence',{method:'POST',headers:auth,body:JSON.stringify({superwoman_authorized:true,event_id:'v27-ev-2',type:'failed',record_id:j.id,amount_minor:10000,account_last4:'4333',evidence_object:signEvidence({gate:'v27_capability_failed',subject_id:j.id,amount_minor:10000,account_last4:'4333',evidence_reference:'wire-return-1'})})});
   assert.equal(res.status,200); assert.equal(welcome.balance_minor,475000);
   const stored=fs.readFileSync(process.env.GMM_STATION_DATA_FILE,'utf8');
   assert.ok(!stored.includes('555444333'));
@@ -3539,7 +3613,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     delete process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF;
     let res=await fetch(base+'/v1/card-network/readiness',{headers:auth});
     let j=await res.json();
-    assert.equal(j.build,'gmm-copycat-batch-integrated-v30');
+    assert.equal(j.build,'gmm-copycat-batch-integrated-v31');
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.merchant_acceptance_claimed,false);
     assert.ok(j.blockers.includes('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED'));
@@ -3553,5 +3627,49 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     res=await fetch(base+'/v1/card-network/readiness',{headers:auth}); j=await res.json();
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.gates.bin_program_active.evidence_ref_distinct,false);
+    // v31: every string ref distinct + issued/live strings: still pending.
+    delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
+    names.forEach((n,i)=>process.env[n]='evidence-ref-'+i);
+    res=await fetch(base+'/v1/card-network/readiness',{headers:auth}); j=await res.json();
+    assert.equal(j.spendable_retail_online,false);
+    assert.equal(j.live_authorization_ready,false);
+    assert.equal(j.gates.sponsor_approved.string_evidence_ref_accepted,false);
+    assert.ok(j.blockers.includes('GMM_EVIDENCE_TRUSTED_FINGERPRINT_ALLOWLIST_EMPTY'));
   } finally { for(const [n,v] of Object.entries(saved)) { if(v===undefined) delete process.env[n]; else process.env[n]=v; } }
+});
+
+
+test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
+  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
+  const root = await (await fetch(base + '/')).json();
+  assert.equal(root.build, 'gmm-copycat-batch-integrated-v31');
+  assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
+  assert.equal(root.persistence.disk_mounted_claimed, false);
+  assert.equal(root.evidence_object.status,
+    'pending_trusted_fingerprint_allowlist_empty');
+  assert.equal(root.evidence_object.string_evidence_reference_accepted, false);
+  const srv = require('../server.js');
+  // Self-approval rejected even from a trusted fingerprint.
+  const selfObj = signEvidence({ gate: 'destination_credit',
+    subject_id: 'rec-1', amount_minor: 100,
+    evidence_reference: 'x-1' }, 'gmm');
+  assert.equal(srv.verifyEvidenceObject(selfObj,
+    { gate: 'destination_credit', subject_id: 'rec-1', amount_minor: 100 }),
+    null);
+  // Expired rejected.
+  const expired = signEvidence({ gate: 'destination_credit',
+    subject_id: 'rec-1', amount_minor: 100,
+    evidence_reference: 'x-1' }, 'external-approver-1', -1000);
+  assert.equal(srv.verifyEvidenceObject(expired,
+    { gate: 'destination_credit', subject_id: 'rec-1', amount_minor: 100 }),
+    null);
+  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
+  const reg = srv.verificationRegistry();
+  assert.equal(reg.total, 37);
+  for (const id of ['welcome_real_numbers_settlement',
+      'v27_capabilities_bound_evidence', 'v28_card_network_bound_evidence',
+      'v31_signed_evidence_object']) {
+    assert.ok(reg.items.some((i) => i.id === id), id);
+  }
+  assert.equal(reg.persistence_mode, 'ephemeral');
 });
