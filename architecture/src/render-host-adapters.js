@@ -128,9 +128,10 @@ export function parseDatabaseUrl(env = {}) {
  * {owner_id, entity_id, sponsor_id, program_id, account_id, account_number,
  *  internal_routing_code, mandate_reference, approval_reference,
  *  recipients:[{token,reference}] (optional references only)}
- * Sponsor = Superwoman/GMM itself. No third party, no outside sponsor bank fields,
- * no static keys, no GMM-internal send limit or recipient-registry block
- * on owner sends. Only owner/auth, valid amount, available balance and
+ * GMM's internal sponsorship record remains separate from external sponsor-bank
+ * approval. Unit deposit-account issuance requires its own evidence-backed sponsor
+ * approval and Unit API credentials. No static credentials are embedded in source.
+ * GMM-internal send limits and recipient-registry checks remain unchanged. Only owner/auth, valid amount, available balance and
  * a configured direct delivery door for the chosen destination gate a
  * send; without that door it fails closed before debit/reserve.
  */
