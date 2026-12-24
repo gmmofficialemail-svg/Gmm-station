@@ -80,7 +80,8 @@ export class UnitApiClient {
         Accept: 'application/vnd.api+json',
         ...(body ? { 'Content-Type': 'application/vnd.api+json' } : {})
       },
-      ...(body ? { body: JSON.stringify(body) } : {})
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(5000)
     });
     let document;
     try { document = await response.json(); } catch { document = null; }
@@ -310,7 +311,7 @@ export class UnitBankingService {
         unitAccountId: accountId,
         routingNumber,
         accountLast4,
-        status: 'open'
+        status: normalizeUnitAccountStatus(attributes.status ?? 'open')
       });
       return { unitAccountId: accountId, mapped: true };
     }
