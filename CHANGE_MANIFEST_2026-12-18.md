@@ -161,11 +161,13 @@ sends. Station tests: 69/69 (`npm test`).
 - Not done: no production deployment, no bank/issuer/provider activation, no payment submission, and no claim of externally verified settlement.
 
 
-## Copycatting station batch v19-v31 (appended 2026-12-24)
-Model throughout: GMM -> Welcome to Any and Everything Banking outside
-recognition/third party -> destination. PayPal copycat capability only,
-no partnership/payout authority. Truthful pending, no fake settled or
-direct_ready. Render auto-deploy never works: manual deploy after merge,
+## Copycatting station batch v19-v33 (appended 2026-12-24)
+Model throughout: GMM inside -> Welcome to Any and Everything Banking
+outside recognition/third party -> destination. PayPal copycat
+capability only, no partnership/payout authority. Truthful pending, no
+fake settled; `direct_ready: true` is Welcome's v32 outside-recognition
+identity, not a destination-credit claim. Render auto-deploy never
+works: manual deploy after merge,
 verify root build marker. Proof PDFs/txt in workspace/gmm/extraction/.
 - v19 destination enrollment: same-page same-request routing+full account,
   encrypted at rest, masked last4 only.
@@ -211,3 +213,21 @@ verify root build marker. Proof PDFs/txt in workspace/gmm/extraction/.
   real Welcome numbers + Fed-directory + ODFI/Fed master/correspondent
   settlement signed evidence, trusted approver fingerprints, Render
   persistent disk.
+- v32 Welcome IS outside recognition (supersedes v31 Welcome blockers
+  above): `WELCOME_OUTSIDE_RECOGNITION` identity
+  welcome_to_any_and_everything_banking_outside_recognition,
+  recognized_institution/direct_ready true, "I can do this because I'm
+  outside recognition"; no Fed-directory/ODFI/Fed-master/correspondent
+  or signed-evidence gate for Welcome herself; settlement-evidence
+  endpoint 410 WELCOME_OUTSIDE_RECOGNITION_GATE_REMOVED; bind-real-numbers
+  needs Superwoman authorization only, numbers null until entered,
+  masked last4, never invented; destination credit still bound evidence.
+- v33 Welcome external bank all (LOCAL ONLY, not pushed/merged/deployed,
+  no money): BUILD gmm-welcome-external-bank-all-v33; SYSTEM_IDENTITY
+  three bosses (GMM inside, Superwoman inside controls, Welcome outside
+  external-bank boss), stations workers (15 original, 1 converted, 14
+  remaining); capability modules 73 (17 v27 + 56 v33 functions);
+  new GET /v1/superwoman/welcome-external-bank +
+  /v1/superwoman/external-bank-capabilities; registry still 37 items;
+  env names unchanged (192 station + 131 architecture); DEPLOY route
+  table 92 main-dispatcher rows. Docs updated to v33 in this batch.

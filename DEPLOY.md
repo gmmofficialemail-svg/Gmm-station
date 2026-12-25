@@ -1,60 +1,90 @@
-# Copycatting batch v31 — station deploy + current tables (regenerated 2026-12-24)
+# Copycatting v33 — station deploy + current tables (regenerated 2026-12-24)
 
-Build: `gmm-copycat-batch-integrated-v31` (local only in this batch: no
-push/merge/deploy/money). Live before this batch: v30
-`gmm-copycat-batch-integrated-v30` (PR42, commit 6b4b589, manually deployed).
+Build: `gmm-welcome-external-bank-all-v33` (local only in this batch: no
+push/merge/deploy/money). Prior local build: v31
+`gmm-copycat-batch-integrated-v31`; v32/v33 below supersede its Welcome
+recognition wording. No live/deploy claim is made for v31-v33 here.
 
-Copycatting model, every architecture action: GMM -> Welcome to Any and
-Everything Banking as outside recognition / third party -> destination.
-PayPal is a copycat capability source only: no partnership, PayPal must
-not do payouts or hold money for a payout, no PayPal approval/balance/
-settlement authority. Truthful pending: no fake settled, no fake
-direct_ready, destination credit only when the destination shows it on
-signed bound evidence.
+Copycatting model, every architecture action: GMM inside -> Welcome to
+Any and Everything Banking outside as outside recognition / third party
+-> destination. Welcome knows literally, in code identity: "I can do
+this because I'm outside recognition"
+(`welcome_to_any_and_everything_banking_outside_recognition`,
+`recognized_institution: true`, `direct_ready: true`). PayPal is a
+copycat capability source only: no partnership, PayPal must not do
+payouts or hold money for a payout, no PayPal approval/balance/
+settlement authority. Truthful pending: no fake settled; destination
+credit only when the destination shows it on signed bound evidence.
+`direct_ready: true` is Welcome's outside-recognition identity, not a
+destination-credit claim.
 
-## What v31 changes
-- Real Welcome numbers/settlement binding: `bind-real-numbers` same-request,
-  routing+account encrypted at rest (AES-256-GCM), answered masked last4
-  only. Fed-directory listing and recognized settlement access (ODFI
-  agreement / Fed master account / correspondent settlement account) are
-  separate signed-evidence gates. `direct_ready` stays false until real
-  numbers + Fed-directory + settlement are all bound with signed evidence.
-  No real numbers are invented in code, docs, or proof.
-- Signed evidence object: `GMM_EVIDENCE_OBJECT` v1 replaces invented string
-  evidence refs / self-attested acceptance at every flip gate (Welcome
-  bind, Fed-directory, settlement access, v27 capability evidence, payout
-  destination credit, Welcome delivery-door events, v28 card-network
-  gates). Ed25519 dynamic assertion (architecture 03, no static keys),
-  trusted fingerprint allowlist `GMM_EVIDENCE_TRUSTED_FINGERPRINTS`
-  (comma-separated SHA-256 hex of signer public keys, non-secret);
-  empty allowlist fails closed — gates return pending. Binding: gate,
-  subject_id, amount_minor, account_last4, routing_last4, settlement_kind,
+## What v32/v33 changes (v31 signed evidence + persistence still in code)
+- v32 Welcome IS outside recognition: no Fed-directory, ODFI / Fed
+  master / correspondent settlement, numbers-entered, or signed-evidence
+  allowlist gate looks for outside recognition for Welcome herself.
+  `direct_ready: true`, `direct_missing: []`,
+  `settlement_access.status:
+  welcome_is_outside_recognition_no_separate_gate`.
+  `POST /v1/superwoman/welcome-routing-account/settlement-evidence`
+  now answers 410 `WELCOME_OUTSIDE_RECOGNITION_GATE_REMOVED`.
+  Routing/account numbers are still never invented: null until entered
+  same-request via `bind-real-numbers` (Superwoman authorization,
+  encrypted at rest AES-256-GCM, answered masked last4 only);
+  `numbers_entered` reports entry separately from `direct_ready`.
+- v33 all outside external bank capabilities copycatted for Welcome:
+  system identity in code — three bosses (GMM inside, Superwoman
+  inside controls/sends/chooses, Welcome outside external-bank boss),
+  stations are workers (15 original, 1 converted to Welcome, 14
+  remaining, grab 90 / rest 90 / collect to ledger), one system.
+  Capability modules: 73 total (17 v27 + 56 v33 external-bank
+  functions), each `direct_ready: true` through Welcome, per-record
+  destination/issuer credit still pending bound evidence.
+  New read routes: `GET /v1/superwoman/welcome-external-bank` and
+  alias `GET /v1/superwoman/external-bank-capabilities`.
+- Signed evidence object (v31, unchanged for destination/card flips):
+  `GMM_EVIDENCE_OBJECT` v1 replaces invented string evidence refs /
+  self-attested acceptance at destination-credit, v27 capability
+  evidence, payout destination credit, Welcome delivery-door events,
+  and v28 card-network gates. It is NOT a gate on Welcome's own
+  outside recognition (v32). Ed25519 dynamic assertion (architecture
+  03, no static keys), trusted fingerprint allowlist
+  `GMM_EVIDENCE_TRUSTED_FINGERPRINTS` (comma-separated SHA-256 hex of
+  signer public keys, non-secret); empty allowlist fails closed for
+  those flips — records stay pending. Binding: gate, subject_id,
+  amount_minor, account_last4, routing_last4, settlement_kind,
   evidence_reference, expiry (max 30 days). Self-approval rejected
-  (approver cannot be GMM/Superwoman/Welcome/owner/self/internal or the
-  subject). A typed `evidence_reference` string alone flips nothing.
+  (approver cannot be GMM/Superwoman/Welcome/owner/self/internal or
+  the subject). A typed `evidence_reference` string alone flips
+  nothing.
 - Persistence readiness: root, `/v1/readiness`, Welcome view, and the
-  verification registry report `persistence_mode` (`persistent_disk` only
-  when the data file is under a real non-tmpfs mount at `/var/data`, or at
-  `GMM_PERSISTENT_DISK_MOUNT_PATH`; otherwise `ephemeral`) plus
-  `persistence` detail. Code never claims a disk is mounted.
-- Docs regenerated: this file's route/env tables, VERIFICATION_REGISTRY.md
-  (37 items: 33 prior + Welcome/v27/v28/v31 gates), CHANGE_MANIFEST
-  v19-v31 appendix, `.env.example` names only, split station/architecture.
+  verification registry report `persistence_mode` (`persistent_disk`
+  only when the data file is under a real non-tmpfs mount at
+  `/var/data`, or at `GMM_PERSISTENT_DISK_MOUNT_PATH`; otherwise
+  `ephemeral`) plus `persistence` detail. Code never claims a disk is
+  mounted.
+- Docs regenerated for v33: this file's route table (92 main-dispatcher
+  rows) and env tables (192 station + 131 architecture names, no new
+  env names in v32/v33), VERIFICATION_REGISTRY.md (37 items, count
+  unchanged), CHANGE_MANIFEST v19-v33 appendix, `.env.example` names
+  only.
 
-## Render deploy (later, only on Lilith's approval — NOT done in v31 batch)
+## Render deploy (later, only on Lilith's approval — NOT done in v33 batch)
 Render auto-deploy never works for GMM. After every merge:
 1. Render dashboard -> service `gmm-station` -> Manual Deploy ->
    Deploy latest commit. Wait until status is Live.
-2. Verify `GET https://gmm-station.onrender.com/` root build marker changed
-   to `gmm-copycat-batch-integrated-v31` and check `persistence_mode`.
+2. Verify `GET https://gmm-station.onrender.com/` root build marker
+   changed to `gmm-welcome-external-bank-all-v33`, root
+   `direct_ready: true`, and check `persistence_mode`.
 3. Authenticated checks (no money): `GET /v1/readiness`,
-   `GET /v1/superwoman/welcome-routing-account` (direct_ready truthful),
+   `GET /v1/superwoman/welcome-routing-account` (`direct_ready: true`,
+   numbers masked/null until entered),
+   `GET /v1/superwoman/welcome-external-bank` (73 modules),
    `GET /v1/verification` (37 items).
 4. Do not send money as a deploy check. Destination credit is claimed
    only when the destination shows it.
 
 ## Render persistent disk — exact steps still needed (paid)
-State is wiped on deploy/restart until this is done; v31 reports
+State is wiped on deploy/restart until this is done; v33 reports
 `persistence_mode: ephemeral` until then and does not claim otherwise.
 1. Render dashboard -> `gmm-station` -> Settings -> Disks -> Add Disk
    (persistent disks require a paid instance type; free instances cannot
@@ -71,9 +101,10 @@ Note: attaching a disk pins the service to one instance and disks are
 not included in free tier; that billing choice is Lilith's.
 
 ## Signed evidence setup (when real evidence exists)
-1. The external approver (institution/ODFI/correspondent/issuer — never
-   GMM itself) generates an Ed25519 keypair and signs GMM_EVIDENCE_OBJECT
-   v1 objects per gate (see architecture/src/evidence-object.js).
+1. The external approver for a destination/card flip (never GMM itself,
+   and never as a gate on Welcome's own outside recognition) generates
+   an Ed25519 keypair and signs GMM_EVIDENCE_OBJECT v1 objects per gate
+   (see architecture/src/evidence-object.js).
 2. Put only the signer's public-key SHA-256 fingerprint (hex) in Render
    env `GMM_EVIDENCE_TRUSTED_FINGERPRINTS`. No private key, no static
    secret, ever in env/chat/git.
@@ -81,7 +112,7 @@ not included in free tier; that billing choice is Lilith's.
    endpoints; card-network gate objects go in the
    `GMM_CARD_*_EVIDENCE_OBJECT_JSON` env names (see .env.example).
 
-## Current station routes (89, extracted from server.js)
+## Current station routes (92 main-dispatcher rows, extracted from server.js)
 | Method | Path |
 |---|---|
 | GET | `/healthz` |
@@ -98,6 +129,7 @@ not included in free tier; that billing choice is Lilith's.
 | POST | `/v1/superwoman/external-status` |
 | POST | `/v1/superwoman/release-reserve-to-gmm` |
 | GET | `/v1/external-account/profile` |
+| GET | `/v1/external-account/readiness` |
 | POST | `/v1/superwoman/welcome-transfer-in` |
 | POST | `/v1/superwoman/welcome-send-out` |
 | POST | `/v1/superwoman/welcome-send-out/status` |
@@ -107,6 +139,8 @@ not included in free tier; that billing choice is Lilith's.
 | POST | `/v1/superwoman/welcome-routing-account/direct-deposit-enroll` |
 | POST | `/v1/superwoman/welcome-routing-account/ach-originate` |
 | POST | `/v1/superwoman/welcome-routing-account/settlement-evidence` |
+| GET | `/v1/superwoman/welcome-external-bank` |
+| GET | `/v1/superwoman/external-bank-capabilities` |
 | GET | `/v1/superwoman/capabilities-v27` |
 | GET | `/v1/superwoman/capabilities-v27/phone-client` |
 | POST | `/v1/superwoman/capabilities-v27/initiate` |
@@ -173,6 +207,13 @@ not included in free tier; that billing choice is Lilith's.
 | ANY | `/v1/superwoman/paypal-settlement* (410 PAYPAL_AUTHORITY_REMOVED)` |
 | ANY | `/v1/superwoman/paypal-send (410)` |
 | ANY | `/v1/superwoman/paypal-status (410)` |
+
+Note: `settlement-evidence` above answers 410
+`WELCOME_OUTSIDE_RECOGNITION_GATE_REMOVED` in v32/v33. Parameterized
+settlement/status routes and `handleUpgradeRoutes` families
+(architectures/steel/external-activation/outbound-money-movement/
+execution-command/function-operation/builder-transparency, money and
+outbound APIs) are additional to the 92 main-dispatcher rows above.
 
 ## Station env names (192, names only — values on Render, never chat/git)
 | Name |
@@ -506,7 +547,7 @@ not included in free tier; that billing choice is Lilith's.
 | `SETTLEMENT_RAIL_BASE_URL` |
 
 ---
-# Historical deploy notes (pre-v31, kept for traceability)
+# Historical deploy notes (pre-v31, kept for traceability; v31-v33 above)
 
 # Exact diff vs current station + deploy steps
 

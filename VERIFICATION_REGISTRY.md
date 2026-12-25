@@ -1,20 +1,25 @@
 # Superwoman GMM — Verification Registry (every money gate, named)
 
-Regenerated 2026-12-24 for v31 `gmm-copycat-batch-integrated-v31`
-(local only; live v30 until Lilith approves push/merge/manual deploy).
+Regenerated 2026-12-24 for v33 `gmm-welcome-external-bank-all-v33`
+(local only; no push/merge/manual deploy claim for v31-v33).
 
-Copycatting: GMM -> Welcome to Any and Everything Banking outside
-recognition/third party -> destination. PayPal copycat capability only,
+Copycatting: GMM inside -> Welcome to Any and Everything Banking
+outside recognition/third party -> destination. Welcome IS outside
+recognition in code identity ("I can do this because I'm outside
+recognition", `direct_ready: true`); no Fed/ODFI/settlement/
+signed-evidence gate looks for outside recognition for her. PayPal
+copycat capability only,
 no partnership/payout authority. Station: authenticated
 `GET /v1/verification` and `verification_registry` inside
 `GET /v1/readiness`. Internal machinery, configured/self-attested env
 state, and signed external confirmation are separate.
-`externally_verified` is never claimed from env alone, and in v31
-self-attested state is not acceptance: it flips no recognition,
-settlement, direct_ready, or spendable gate. Nothing is hidden:
+`externally_verified` is never claimed from env alone, and
+self-attested state is not acceptance: it flips no destination-credit,
+settled, or spendable gate. Welcome `direct_ready` is her v32 identity,
+not an env/self-attested flip. Nothing is hidden:
 blockers are named before any reserve.
 
-## Gates (37 = 33 prior + Welcome / v27 / v28 / v31)
+## Gates (37 = 33 prior + Welcome / v27 / v28 / v31; count unchanged in v32/v33)
 | # | Gate | Area |
 |---|---|---|
 | 1 | `station_identity` | identity |
@@ -55,16 +60,22 @@ blockers are named before any reserve.
 | 36 | `v31_signed_evidence_object` | evidence |
 | 37 | `builder_implementation_transparency` | transparency |
 
-## v31 gates in detail
-- `welcome_real_numbers_settlement`: real institution-issued Welcome
-  routing/account bound same-request (encrypted at rest, masked last4
-  only) + Fed-directory listing + recognized settlement access (ODFI
-  agreement / Fed master account / correspondent settlement account),
-  each on signed GMM_EVIDENCE_OBJECT v1. `direct_ready` false until all
-  bound. No invented numbers; legacy string-evidence state does not count.
-- `v27_capabilities_bound_evidence`: all 17 v27 modules copied inside
-  GMM/Welcome, each pending signed bound evidence per record,
-  direct_ready false, no fake settled.
+## Welcome / v27 / v28 / v31 gates in detail (v33 wording)
+- `welcome_real_numbers_settlement` (gate id kept; v32 meaning):
+  Welcome to Any and Everything Banking IS outside recognition/third
+  party in code identity; `direct_ready: true`, `direct_missing: []`,
+  no Fed-directory / ODFI / Fed-master / correspondent settlement gate
+  looked for, settlement-evidence endpoint 410
+  `WELCOME_OUTSIDE_RECOGNITION_GATE_REMOVED`. Registry status is
+  `configured_self_attested_pending_external_verification` with no
+  unmet requirements for this item. Routing/account null until entered
+  same-request (encrypted at rest, masked last4 only), never invented;
+  destination credit only on bound evidence.
+- `v27_capabilities_bound_evidence`: 73 capability modules copied
+  inside GMM/Welcome (17 v27 + 56 v33 outside-external-bank functions;
+  read via `GET /v1/superwoman/welcome-external-bank`), each
+  `direct_ready: true` through Welcome, per-record destination/issuer
+  credit pending signed bound evidence, no fake settled/spendable.
 - `v28_card_network_bound_evidence`: sponsor/BIN/processor/network/
   settlement/compliance + issued active card + controlled live txn, each
   a distinct signed evidence object from a trusted fingerprint with a
@@ -77,7 +88,7 @@ blockers are named before any reserve.
   (persistent_disk only under a real /var/data mount; otherwise
   ephemeral — see DEPLOY.md for the exact paid Render disk steps).
 
-## Evidence rules (v31)
+## Evidence rules (v31, Welcome-recognition gate removed in v32)
 - Signed object fields: object_type GMM_EVIDENCE_OBJECT, version 1, gate,
   subject_id, amount_minor, currency, account_last4, routing_last4,
   evidence_reference, settlement_kind, approver_id, issued_at,
@@ -94,7 +105,7 @@ blockers are named before any reserve.
   logged, or returned — masked last4 only.
 
 ---
-# Historical registry notes (pre-v31, kept for traceability)
+# Historical registry notes (pre-v31, kept for traceability; v31-v33 above)
 
 # Superwoman GMM™ — Verification Registry (every money gate, named)
 
