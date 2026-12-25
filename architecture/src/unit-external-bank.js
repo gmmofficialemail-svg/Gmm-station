@@ -52,7 +52,7 @@ export function createUnitExternalBankHandler({ pool, env = process.env, authent
     return document.data;
   }
 
-  return async function handleUnitExternalBank({ method, path, headers = {}, rawBody = '' }) {
+  return async function handleUnitExternalBank({ method, path, headers = {}, rawBody = '', body = {} }) {
     if (path === '/v1/unit/webhooks' && method === 'POST') {
       try {
         const events = verifyUnitWebhook({
