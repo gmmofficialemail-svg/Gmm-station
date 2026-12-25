@@ -410,7 +410,10 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         deliveryDoorMissingEnv: deliveryDoors.missingEnv,
         destinations: direct.destinations,
         directMissing: direct.missing,
-        externalProviderInCode: true,
+        // Generic adapter code and Unit webhook scaffolding are not a configured
+        // external delivery provider. Report false until a real provider door
+        // is independently recognized and enabled.
+        externalProviderInCode: false,
         unitIntegration: Object.freeze({
           adapterInCode: true,
           apiTokenConfigured: Boolean(env.UNIT_API_TOKEN),
