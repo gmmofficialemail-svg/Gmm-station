@@ -2614,7 +2614,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2733,7 +2733,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal((await badEmail.json()).error, 'RECEIVER_EMAIL_INVALID');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.paypal_settlement_authority, false);
@@ -2881,7 +2881,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -3031,7 +3031,7 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
   assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, null);
   assert.equal(ready.external_out_door.destinations.external_bank_account.direct_ready, true);
@@ -3087,7 +3087,7 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   if (welcome) welcome.balance_minor = 0;
   const prof = await (await fetch(base + '/v1/external-account/profile',
     { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-complete-out-v34');
+  assert.equal(prof.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
   assert.equal(prof.account.converted_from, 'exhausted_station');
   assert.equal(prof.account.stations_remaining_active, 14);
@@ -3267,7 +3267,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
   assert.match(page, /encrypted at rest/);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.match(ready.external_out_door.destinations.external_bank_account
     .destination_enrollment, /same_page_same_request/);
 });
@@ -3276,7 +3276,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
 test('v21 readiness: Welcome institution, no Increase/sponsor config needed', async () => {
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-complete-out-v34');
+  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
   assert.equal(bank.configured, true);
@@ -3389,7 +3389,7 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-complete-out-v34');
+  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
   let res = await fetch(base + '/v1/superwoman/payout-capability',
     { headers: auth });
   let j = await res.json();
@@ -3460,7 +3460,7 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 200000; delete welcome.welcome_capability;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-complete-out-v34');
+  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(root.direct_ready, true);
   let res = await fetch(base + '/v1/superwoman/welcome-routing-account',
     { headers: auth });
@@ -3543,7 +3543,7 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 500000;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-complete-out-v34');
+  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
   let res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   let j = await res.json();
   assert.equal(j.copycatting, true); assert.equal(j.direct_ready, true); assert.deepEqual(j.direct_missing, []); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_to_welcome_outside_recognition_third_party_to_destination');
@@ -3596,7 +3596,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     delete process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF;
     let res=await fetch(base+'/v1/card-network/readiness',{headers:auth});
     let j=await res.json();
-    assert.equal(j.build,'gmm-complete-out-v34');
+    assert.equal(j.build,'gmm-paypal-copycat-dashboard-v35');
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.merchant_acceptance_claimed,false);
     assert.ok(j.blockers.includes('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED'));
@@ -3625,7 +3625,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
 test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
   delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-complete-out-v34');
+  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
   assert.equal(root.evidence_object.status,
@@ -3662,7 +3662,7 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
   const res = await fetch(base + '/v1/superwoman/welcome-external-bank', { headers: auth });
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.build, 'gmm-complete-out-v34');
+  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(j.system_identity.bosses_total, 3);
   assert.equal(j.system_identity.bosses.gmm.part, 'inside');
   assert.equal(j.system_identity.bosses.gmm.person, 'man');
@@ -3718,7 +3718,7 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
     { headers: auth });
   assert.equal(res.status, 200);
   let j = await res.json();
-  assert.equal(j.build, 'gmm-complete-out-v34');
+  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
   assert.equal(j.outside_recognition_role, 'third_party');
   assert.equal(j.paypal_authority, false);
   assert.ok('numbers_entered' in j.gmm_numbers);
@@ -4031,10 +4031,96 @@ test('v34 restart survival: bound numbers survive a local server restart', async
       '/v1/superwoman/complete-out-v34/status', { headers: auth });
     assert.equal(res.status, 200);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-complete-out-v34');
+    assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
     assert.equal(j.gmm_numbers.numbers_entered, true);
     assert.equal(j.gmm_numbers.account_last4, '9111');
     assert.equal(j.welcome_numbers.numbers_entered, false);
     assert.equal(j.welcome_numbers.status, 'not_entered_not_invented');
   } finally { child.kill(); await new Promise((r) => child.on('exit', r)); }
+});
+
+test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gates', async () => {
+  let res = await fetch(base + '/');
+  let j = await res.json();
+  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.dashboard.page, 'GET /superwoman/dashboard');
+  assert.equal(j.dashboard.json, 'GET /v1/superwoman/dashboard-v35');
+  assert.equal(j.dashboard.paypal_authority, false);
+
+  res = await fetch(base + '/superwoman/dashboard');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/html/);
+  const html = await res.text();
+  for (const needle of ['Superwoman GMM Dashboard', 'GMM balance',
+      'Welcome to Any and Everything Banking', 'href="/superwoman/send"',
+      'href="/superwoman/send#request"', 'Recent activity',
+      'Wallet: banks and cards (masked)', 'Exact pending gates',
+      'Capabilities (73)', 'PayPal authority is false, no partnership',
+      '14 station workers', '/v1/superwoman/dashboard-v35'])
+    assert.ok(html.includes(needle), needle);
+  // No balance data server-rendered to an unauthenticated browser
+  // (client JS field names are fine; values load only after auth).
+  assert.ok(html.includes('Load to show'));
+  assert.ok(!html.includes('6,725,340'));
+  assert.ok(!html.includes('672534011'));
+
+  res = await fetch(base + '/v1/superwoman/dashboard-v35');
+  assert.equal(res.status, 401);
+
+  res = await fetch(base + '/v1/superwoman/dashboard-v35', { headers: auth });
+  assert.equal(res.status, 200);
+  j = await res.json();
+  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.copycatting, true);
+  assert.equal(j.paypal_authority, false);
+  assert.equal(j.paypal_partnership, false);
+  assert.equal(j.identity_only, 'gmm_welcome');
+  assert.equal(j.bosses.gmm.person, 'man');
+  assert.equal(j.bosses.gmm.part, 'inside');
+  assert.equal(j.bosses.superwoman.person, 'woman');
+  assert.equal(j.bosses.welcome.person, 'man');
+  assert.equal(j.bosses.welcome.part, 'outside');
+  assert.equal(j.bosses.welcome.role, 'outside_recognition_third_party');
+  assert.equal(j.station_workers.workers_remaining, 14);
+  assert.equal(j.capabilities.total, 73);
+  const catTotal = Object.values(j.capabilities.category_counts)
+    .reduce((a, b) => a + b, 0);
+  assert.equal(catTotal, 73);
+  assert.ok(j.capabilities.by_category.banking
+    .some((c) => c.id === 'ach'));
+  assert.equal(j.quick_actions.send.page, '/superwoman/send');
+  assert.ok(j.quick_actions.send.endpoints
+    .includes('POST /v1/superwoman/welcome-send-out'));
+  assert.equal(j.quick_actions.request.page, '/superwoman/send#request');
+  assert.equal(j.activity.source, 'records_store');
+  assert.ok(Array.isArray(j.activity.recent));
+  for (const a of j.activity.recent) {
+    if (!a.external_settled_claimed)
+      assert.equal(a.destination_credited_minor_claimed, 0);
+    assert.ok(!('destination' in a), 'raw destination never dumped');
+  }
+  assert.equal(j.wallet.numbers_masked_only, true);
+  assert.equal(j.wallet.full_numbers_invented, false);
+  for (const bank of j.wallet.banks) {
+    assert.equal(bank.routing_number, null);
+    assert.equal(bank.account_number, 'masked_last4_only');
+  }
+  assert.equal(j.wallet.cards.slot_count, 4);
+  for (const slot of j.wallet.cards.slots) {
+    assert.equal(slot.pan, 'never_stored');
+    assert.equal(slot.cvv, 'never_stored');
+    if (!slot.spendable_retail_online)
+      assert.ok(j.pending_gates.some((g) =>
+        g.gate === 'card_slot_' + slot.slot +
+          '_not_spendable_retail_online'));
+  }
+  assert.ok(j.pending_gates.length > 0);
+  for (const g of j.pending_gates) {
+    assert.equal(g.status, 'pending');
+    assert.ok(g.exact_next_step && g.exact_next_step.length > 10, g.gate);
+  }
+  assert.equal(j.complete_out_v34.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.balances.gmm_checking.spendable_outside_claimed, false);
+  assert.equal(j.balances.welcome.spendable_outside_claimed, false);
+  assert.equal(j.balances.welcome.direct_ready, true);
 });

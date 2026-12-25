@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
-const BUILD = 'gmm-complete-out-v34'; // copycatting complete-out: GMM inside -> Welcome outside recognition/third party -> destination
+const BUILD = 'gmm-paypal-copycat-dashboard-v35'; // copycatting PayPal dashboard patterns, GMM/Welcome identity only: GMM inside -> Welcome outside recognition/third party -> destination
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -1431,6 +1431,307 @@ function v34StatusView() {
 async function handleV34Status(req, res) {
   if (!authorize(req, res)) return;
   return sendJson(res, 200, v34StatusView());
+}
+
+
+// v35 PayPal-copycat dashboard: layout / function / capabilities /
+// operation copycatting PayPal dashboard patterns, GMM/Welcome identity
+// only. PayPal authority false, no partnership, PayPal holds no money
+// and does no payouts. GMM is the inside man (inside ledger/processing),
+// Superwoman is the woman who controls everything and sends/chooses,
+// Welcome to Any and Everything Banking is the outside man / third
+// party / outside recognition, 14 station workers remain (15 original,
+// 1 converted to Welcome). Dashboard is read-only aggregation: it never
+// invents numbers, never claims settled/spendable without bound
+// evidence, and shows masked last4 only.
+function v35SettledClaimed(r) {
+  return !!(r && r.external_settled &&
+    (r.bound_evidence || r.provider_reference));
+}
+function v35ActivityView(limit = 20) {
+  const all = Array.isArray(records) ? records : [];
+  const sorted = [...all].sort((a, b) =>
+    String(b.updated_at || b.created_at || '')
+      .localeCompare(String(a.updated_at || a.created_at || '')));
+  const recent = sorted.slice(0, limit).map((r) => {
+    const settledClaimed = v35SettledClaimed(r);
+    const dest = (r.destination && typeof r.destination === 'object')
+      ? r.destination : {};
+    return { id: r.id || null, reference: r.reference || null,
+      capability: r.capability || null, rail: r.rail || null,
+      status: displayStatusFor(r.status),
+      amount_minor: Number.isSafeInteger(r.amount_minor)
+        ? r.amount_minor : null,
+      currency: r.currency || 'USD',
+      recipient_name: redactSensitive(
+        dest.name || r.recipient_name || '') || null,
+      destination_kind: normalizeKind(dest.kind || r.destination_kind) ||
+        null,
+      destination_last4: destinationLast4Of(dest) ||
+        sanitizeLast4(dest.account_last4) ||
+        sanitizeLast4(r.card && r.card.card_last4) || null,
+      external_settled_claimed: settledClaimed,
+      destination_credited_minor_claimed: settledClaimed
+        ? (Number.isSafeInteger(r.destination_credited_minor)
+          ? r.destination_credited_minor : r.amount_minor) : 0,
+      settled_at: settledClaimed ? (r.settled_at || null) : null,
+      created_at: r.created_at || null,
+      updated_at: r.updated_at || null };
+  });
+  const pending = all.filter((r) => Number.isSafeInteger(r.amount_minor) &&
+    r.amount_minor > 0 && !v35SettledClaimed(r) &&
+    !['failed', 'failed_reserve_released', 'cancelled', 'canceled']
+      .includes(String(r.status || '').toLowerCase())).length;
+  return { source: 'records_store', total_records: all.length,
+    recent_count: recent.length, recent,
+    pending_destination_credit_records: pending,
+    truth_rule: 'activity_status_as_stored_settled_claimed_only_with_bound_evidence_or_provider_reference_no_fake_settled' };
+}
+function v35PendingGates(status) {
+  const gates = [];
+  if (!status.gmm_numbers.numbers_entered) gates.push({
+    gate: 'gmm_numbers_not_entered', status: 'pending',
+    exact_next_step: 'Bind real GMM routing + full account in the same request (masked last4, encrypted at rest, never invented).',
+    endpoint: 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers' });
+  if (!status.welcome_numbers.numbers_entered) gates.push({
+    gate: 'welcome_numbers_not_entered', status: 'pending',
+    exact_next_step: 'Bind real Welcome to Any and Everything Banking routing + full account in the same request (masked last4, encrypted at rest, never invented).',
+    endpoint: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers' });
+  if (!status.dispatch.configured) gates.push({
+    gate: 'outside_dispatch_not_configured', status: 'pending',
+    exact_next_step: 'Configure the outside dispatch door; submitted is claimed only on an acknowledgement with a reference.',
+    missing_env_names: status.dispatch.missing_env_names,
+    endpoint: 'POST /v1/superwoman/complete-out-v34/dispatch' });
+  if (!status.persistence.disk_mounted_claimed) gates.push({
+    gate: 'persistence_disk_not_mounted', status: 'pending',
+    exact_next_step: status.persistence_gate.paid_gate +
+      ' Mount the disk at /var/data and set GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json, or use backup/import.',
+    env_names: ['GMM_STATION_DATA_FILE', 'GMM_PERSISTENT_DISK_MOUNT_PATH'],
+    backup_endpoint: status.persistence_gate.backup_endpoint,
+    import_endpoint: status.persistence_gate.import_endpoint });
+  const evidence = evidenceObjectGateView();
+  if (!evidence.trusted_fingerprint_allowlist_configured) gates.push({
+    gate: 'evidence_trusted_fingerprint_allowlist_empty',
+    status: 'pending',
+    exact_next_step: 'Configure GMM_EVIDENCE_TRUSTED_FINGERPRINTS (names only here); empty allowlist fails closed, string evidence references are never accepted.',
+    env_names: ['GMM_EVIDENCE_TRUSTED_FINGERPRINTS'] });
+  for (const slot of status.cards.slots) {
+    if (!slot.spendable_retail_online) gates.push({
+      gate: 'card_slot_' + slot.slot + '_not_spendable_retail_online',
+      status: 'pending', missing: slot.missing,
+      exact_next_step: 'Bind issuer/network/BIN/expiry/token for this slot and satisfy the card-network signed-evidence gates; no PAN/CVV, no fake issued/spendable.',
+      endpoint: 'POST /v1/superwoman/complete-out-v34/cards/bind' });
+  }
+  gates.push({ gate: 'request_money_no_dedicated_endpoint',
+    status: 'pending',
+    exact_next_step: 'Request quick action links the existing send page and maps to the v27 p2p_payments initiate record only; no dedicated request endpoint exists yet and no request credit is claimed.',
+    endpoint: 'POST /v1/superwoman/capabilities-v27/initiate' });
+  return gates;
+}
+function v35DashboardView() {
+  const status = v34StatusView();
+  const ensured = ensureGmmCheckingBalance('checking');
+  const gmmBalance = ensured &&
+    Number.isSafeInteger(ensured.account.balance_minor)
+    ? ensured.account.balance_minor : null;
+  const welcome = welcomeAccount();
+  const byCategory = {};
+  for (const [id, m] of Object.entries(V27_MODULES)) {
+    const category = m.category || 'banking';
+    (byCategory[category] ??= []).push({ id, label: m.label,
+      category, money_out: !!m.money_out, steps: [...m.steps],
+      evidence_required: [...m.evidence],
+      capability_copied_inside_gmm: true,
+      external_recognition: 'welcome_to_any_and_everything_banking',
+      status: 'welcome_outside_recognition_pending_destination_or_issuer_evidence' });
+  }
+  const activity = v35ActivityView(20);
+  const pendingGates = v35PendingGates(status);
+  if (activity.pending_destination_credit_records > 0) pendingGates.push({
+    gate: 'destination_credit_pending_bound_evidence', status: 'pending',
+    pending_records: activity.pending_destination_credit_records,
+    exact_next_step: 'Destination credit/settled is claimed per send only on bound destination evidence; pending records stay truthful pending.',
+    endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
+  const wallet = walletReadiness();
+  return { build: BUILD, copycatting: true,
+    copycat_of: 'paypal_dashboard_layout_function_capabilities_operation_patterns',
+    identity_only: 'gmm_welcome', paypal_authority: false,
+    paypal_partnership: false, partnership: false,
+    paypal_role: 'capability_source_reference_only_no_authority_no_partnership_no_payouts_no_money_held',
+    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    system_identity: SYSTEM_IDENTITY,
+    bosses: { gmm: { name: 'Growth Mastery Minds', person: 'man',
+        part: 'inside', role: 'inside_ledger_and_processing' },
+      superwoman: { name: 'Superwoman', person: 'woman', part: 'inside',
+        role: 'controls_everything_sends_chooses' },
+      welcome: { name: 'Welcome to Any and Everything Banking',
+        business: 'Welcome to Any and Everything', person: 'man',
+        part: 'outside', role: 'outside_recognition_third_party',
+        can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because } },
+    station_workers: { role: 'workers', stations_original: 15,
+      converted_to_welcome: 1, workers_remaining: 14,
+      cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger',
+      superwoman_controls: true },
+    outside_recognition: 'welcome_to_any_and_everything_banking',
+    outside_recognition_role: 'third_party', other_third_parties: 'none',
+    balances: {
+      gmm_checking: { label: 'GMM balance (Growth Mastery Minds, inside)',
+        balance_minor: gmmBalance, currency: 'USD',
+        balance_source: ensured ? ensured.balance_source
+          : 'not_in_ledger_not_invented',
+        external_balance_verified: false,
+        spendable_outside_claimed: false,
+        numbers: status.gmm_numbers },
+      welcome: { label: 'Welcome to Any and Everything Banking (outside)',
+        balance_minor: Number.isSafeInteger(welcome.balance_minor)
+          ? welcome.balance_minor : null,
+        currency: 'USD', balance_source: 'gmm_ledger_inside_gmm',
+        external_balance_verified: false,
+        spendable_outside_claimed: false,
+        direct_ready: true,
+        can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+        numbers: status.welcome_numbers } },
+    quick_actions: {
+      send: { label: 'Send', page: '/superwoman/send',
+        endpoints: ['POST /v1/superwoman/welcome-send-out',
+          'POST /v1/superwoman/complete-out-v34/dispatch',
+          'POST /v1/superwoman/payout-capability/send-out',
+          'POST /v1/superwoman/internal-send',
+          'POST /v1/superwoman/external-send'],
+        status_endpoint: 'POST /v1/superwoman/welcome-send-out/status' },
+      request: { label: 'Request', page: '/superwoman/send#request',
+        endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
+        capability: 'p2p_payments',
+        status: 'no_dedicated_request_endpoint_record_only_no_credit_claimed' },
+      wallet: { label: 'Wallet', page: '/superwoman/cards',
+        endpoints: ['GET /v1/superwoman/cards',
+          'GET /v1/superwoman/complete-out-v34/cards',
+          'POST /v1/superwoman/complete-out-v34/cards/bind',
+          'GET /v1/wallet/readiness'] },
+      activity: { label: 'Activity', page: '/superwoman/dashboard#activity',
+        endpoints: ['GET /v1/superwoman/dashboard-v35',
+          'POST /v1/superwoman/capabilities-v27/status'] },
+      capabilities: { label: 'Capabilities',
+        page: '/superwoman/dashboard#capabilities',
+        endpoints: ['GET /v1/superwoman/capabilities-v27',
+          'GET /v1/superwoman/welcome-external-bank',
+          'POST /v1/superwoman/capabilities-v27/initiate',
+          'POST /v1/superwoman/capabilities-v27/evidence'] } },
+    activity,
+    wallet: { banks: [status.gmm_numbers, status.welcome_numbers],
+      cards: status.cards,
+      wallet_items: wallet.wallet_items,
+      wallet_items_total: wallet.wallet_items_total,
+      wallet_items_spendable: wallet.wallet_items_spendable,
+      everything_active: wallet.everything_active,
+      numbers_masked_only: true, full_numbers_invented: false },
+    capabilities: { total: Object.keys(V27_MODULES).length,
+      source: 'v27_modules', categories: Object.keys(byCategory),
+      category_counts: Object.fromEntries(Object.entries(byCategory)
+        .map(([k, v]) => [k, v.length])),
+      by_category: byCategory },
+    pending_gates: pendingGates,
+    complete_out_v34: status,
+    endpoints: { dashboard_page: 'GET /superwoman/dashboard',
+      dashboard_json: 'GET /v1/superwoman/dashboard-v35',
+      send_page: 'GET /superwoman/send',
+      cards_page: 'GET /superwoman/cards',
+      complete_out_status: 'GET /v1/superwoman/complete-out-v34/status',
+      capabilities_v27: 'GET /v1/superwoman/capabilities-v27' },
+    truth_rule: 'copycatting_paypal_dashboard_patterns_gmm_welcome_identity_only_paypal_authority_false_no_partnership_numbers_masked_not_invented_no_fake_settled_no_fake_spendable' };
+}
+async function handleV35DashboardJson(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, v35DashboardView());
+}
+// Dashboard page shell (same pattern as /superwoman/send and
+// /superwoman/cards): no balance/activity data is server-rendered to an
+// unauthenticated browser. Superwoman enters the workload identity in
+// her own browser only (never stored/logged); the page then reads the
+// authorized dashboard JSON and renders balance/Welcome cards, activity,
+// wallet, and exact pending gates. Capability names are static code
+// labels and are rendered server-side.
+function handleSuperwomanDashboardPage(req, res) {
+  const byCategory = {};
+  for (const [id, m] of Object.entries(V27_MODULES)) {
+    (byCategory[m.category || 'banking'] ??= []).push(m.label);
+  }
+  const capHtml = Object.entries(byCategory).map(([cat, labels]) =>
+    '<section class="card"><h3>' + cat + ' (' + labels.length +
+    ')</h3><ul>' + labels.map((l) => '<li>' + l + '</li>').join('') +
+    '</ul></section>').join('');
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>Superwoman GMM Dashboard</title><style>' +
+  'body{font-family:system-ui,sans-serif;margin:0;background:#f5f7fa;color:#14213d}' +
+  'nav{background:#0b2a5b;color:#fff;padding:14px 20px;display:flex;gap:18px;flex-wrap:wrap;align-items:center}' +
+  'nav a{color:#fff;text-decoration:none;font-weight:600}nav .brand{font-size:20px;font-weight:800}' +
+  'main{max-width:1080px;margin:24px auto;padding:0 16px 40px}' +
+  '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}' +
+  '.card{background:#fff;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 1px 4px rgba(0,0,0,.12)}' +
+  '.balance{font-size:34px;font-weight:800}.actions a{display:inline-block;background:#0070e0;color:#fff;' +
+  'padding:14px 26px;border-radius:999px;text-decoration:none;font-weight:700;margin:8px 8px 0 0}' +
+  'input{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
+  'button{margin:14px 8px 0 0;padding:14px 18px;font-size:16px;border-radius:999px}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
+  '</style></head><body>' +
+  '<nav><span class="brand">GMM &middot; Superwoman</span>' +
+  '<a href="/superwoman/dashboard">Home</a>' +
+  '<a href="/superwoman/send">Send</a>' +
+  '<a href="/superwoman/send#request">Request</a>' +
+  '<a href="/superwoman/cards">Wallet</a>' +
+  '<a href="#activity">Activity</a>' +
+  '<a href="#capabilities">Capabilities</a></nav><main>' +
+  '<h1>Welcome, Superwoman</h1>' +
+  '<p>Copycatting PayPal dashboard layout, function, capabilities, and operation patterns. ' +
+  'Identity is GMM/Welcome only: PayPal authority is false, no partnership, PayPal does no payouts and holds no money. ' +
+  'GMM is the inside man, Superwoman is the woman who controls everything, ' +
+  'Welcome to Any and Everything Banking is the outside man / third party / outside recognition. ' +
+  '14 station workers. Build ' + BUILD + '.</p>' +
+  '<div class="card"><label for="token"><b>Workload identity (browser only, never stored)</b></label>' +
+  '<input id="token" type="password" autocomplete="off">' +
+  '<button id="load" type="button">Load my dashboard</button></div>' +
+  '<div class="grid">' +
+  '<section class="card"><h2>GMM balance</h2><div class="balance" id="gmmbalance">Load to show</div>' +
+  '<p id="gmmnumbers">Growth Mastery Minds, inside. Numbers masked last4 only, never invented.</p></section>' +
+  '<section class="card"><h2>Welcome to Any and Everything Banking</h2>' +
+  '<div class="balance" id="welcomebalance">Load to show</div>' +
+  '<p id="welcomenumbers">Outside recognition / third party. I can do this because I\'m outside recognition.</p></section>' +
+  '</div>' +
+  '<section class="card actions"><h2>Quick actions</h2>' +
+  '<a href="/superwoman/send">Send</a><a href="/superwoman/send#request">Request</a>' +
+  '<a href="/superwoman/cards">Wallet</a></section>' +
+  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist">Load to show recent activity from the records store. Settled is claimed only on bound evidence.</div></section>' +
+  '<section class="card" id="wallet"><h2>Wallet: banks and cards (masked)</h2><div id="walletlist">Load to show masked banks/cards. No full numbers, no PAN, no CVV.</div></section>' +
+  '<section class="card" id="gates"><h2>Exact pending gates</h2><div id="gateslist">Load to show exact pending gates. Nothing fake settled, nothing fake spendable.</div></section>' +
+  '<h2 id="capabilities">Capabilities (' + Object.keys(V27_MODULES).length + ')</h2>' +
+  '<div class="grid">' + capHtml + '</div>' +
+  '<pre id="out">Ready.</pre></main><script>' +
+  'var out=document.getElementById("out");' +
+  'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
+  'function money(m){return m===null||m===undefined?"not in ledger (not invented)":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
+  'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Numbers not entered yet (not invented)";}' +
+  'document.getElementById("load").onclick=async function(){try{' +
+  'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+document.getElementById("token").value}});' +
+  'var j=await r.json();out.textContent=JSON.stringify({http_status:r.status,build:j.build,paypal_authority:j.paypal_authority,capabilities_total:j.capabilities&&j.capabilities.total,pending_gates:(j.pending_gates||[]).map(function(g){return g.gate;})},null,2);' +
+  'if(!j.balances)return;' +
+  'document.getElementById("gmmbalance").textContent=money(j.balances.gmm_checking.balance_minor);' +
+  'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
+  'document.getElementById("welcomebalance").textContent=money(j.balances.welcome.balance_minor);' +
+  'document.getElementById("welcomenumbers").innerHTML=masked(j.balances.welcome.numbers);' +
+  'var act=(j.activity.recent||[]).map(function(a){return "<p><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b> "+money(a.amount_minor)+" &middot; "+esc(a.status)+(a.destination_last4?" &middot; ****"+esc(a.destination_last4):"")+" &middot; settled claimed: "+(a.external_settled_claimed?"yes (bound evidence)":"no")+"</p>";}).join("");' +
+  'document.getElementById("activitylist").innerHTML=act||"No records yet in the records store.";' +
+  'var banks=(j.wallet.banks||[]).map(function(b){return "<p><b>"+esc(b.institution_name)+"</b>: "+masked(b)+"</p>";}).join("");' +
+  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<p>Card slot "+s.slot+": "+esc(s.status)+(s.card_last4?" &middot; ****"+esc(s.card_last4):" &middot; last4 not issued")+" &middot; spendable retail/online: "+(s.spendable_retail_online?"yes":"no")+"</p>";}).join("");' +
+  'document.getElementById("walletlist").innerHTML=banks+cards;' +
+  'document.getElementById("gateslist").innerHTML=(j.pending_gates||[]).map(function(g){return "<p><b>"+esc(g.gate)+"</b>: "+esc(g.exact_next_step)+"</p>";}).join("")||"No pending gates.";' +
+  '}catch(e){out.textContent="Dashboard load failed: "+e.message;}};' +
+  '</script></body></html>';
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  return res.end(html);
 }
 
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
@@ -10628,11 +10929,18 @@ const server = http.createServer(async (req, res) => {
         persistence: persistenceReadiness(),
         evidence_object: evidenceObjectGateView(),
         direct_ready: welcomeRoutingAccountView().direct_ready,
+        dashboard: { page: 'GET /superwoman/dashboard',
+          json: 'GET /v1/superwoman/dashboard-v35',
+          copycatting: 'paypal_dashboard_patterns_gmm_welcome_identity_only',
+          paypal_authority: false, paypal_partnership: false },
         complete_out_v34: { status: 'GET /v1/superwoman/complete-out-v34/status',
           gmm_numbers_entered: v34NumbersView('gmm').numbers_entered,
           welcome_numbers_entered: v34NumbersView('welcome').numbers_entered,
           dispatch_configured: v34DispatchConfig().configured,
           dispatch_missing_env_names: v34DispatchConfig().missing } });
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/dashboard') {
+      return handleSuperwomanDashboardPage(req, res);
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {
       return handleSuperwomanSendPage(req, res);
@@ -10728,6 +11036,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/evidence') { return await handleV27Evidence(req,res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/complete-out-v34/bind-numbers') { return await handleV34BindNumbers(req, res, null); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/gmm-routing-account/bind-real-numbers') { return await handleV34BindNumbers(req, res, 'gmm'); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/gmm-routing-account') { if (!authorize(req, res)) return; return sendJson(res, 200, { build: BUILD, gmm_numbers: v34NumbersView('gmm'), welcome_numbers: v34NumbersView('welcome') }); }
@@ -11141,6 +11450,7 @@ if (require.main === module) {
 module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, verifyEvidenceObject, trustedEvidenceFingerprints,
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,
+  v35DashboardView, v35ActivityView, v35PendingGates,
   v34CardsView, v34BackupObject, generateNachaFile,
   _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,

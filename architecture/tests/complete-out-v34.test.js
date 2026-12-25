@@ -13,7 +13,7 @@ const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const renderYaml = fs.readFileSync(path.join(root, 'render.yaml'), 'utf8');
 
 test('v34 build and model are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-complete-out-v34'"));
+  assert.ok(server.includes("const BUILD = 'gmm-paypal-copycat-dashboard-v35'"));
   assert.ok(server.includes(
     'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
   assert.ok(server.includes('paypal_authority: false'));
