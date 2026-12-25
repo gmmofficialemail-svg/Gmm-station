@@ -15,7 +15,7 @@ const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v35 build and dashboard routes are in code', () => {
   assert.ok(server.includes(
-    "const BUILD = 'gmm-paypal-copycat-dashboard-v35'"));
+    "const BUILD = 'gmm-paypal-blueprint-v36'"));
   assert.ok(server.includes("pathname === '/superwoman/dashboard'"));
   assert.ok(server.includes("pathname === '/v1/superwoman/dashboard-v35'"));
   assert.ok(server.includes('handleSuperwomanDashboardPage'));
@@ -41,7 +41,7 @@ test('v35 dashboard aggregates v34 status, v27 modules, records activity', () =>
   assert.ok(server.includes("source: 'records_store'"));
   assert.ok(server.includes('by_category: byCategory'));
   assert.ok(server.includes('quick_actions: {'));
-  assert.ok(server.includes("page: '/superwoman/send#request'"));
+  assert.ok(server.includes("page: '/superwoman/request'"));
   assert.ok(server.includes('pending_gates: pendingGates'));
 });
 

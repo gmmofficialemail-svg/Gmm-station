@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
-const BUILD = 'gmm-paypal-copycat-dashboard-v35'; // copycatting PayPal dashboard patterns, GMM/Welcome identity only: GMM inside -> Welcome outside recognition/third party -> destination
+const BUILD = 'gmm-paypal-blueprint-v36'; // whole-blueprint function set, GMM/Welcome identity only: GMM inside -> Welcome outside recognition/third party -> destination
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -704,9 +704,16 @@ const V27_MODULES = Object.freeze({
   audit_trail:{label:'Audit trail',category:'core',money_out:false,steps:['record','hash_chain','review','export'],evidence:['audit_export']},
 });
 
+function v27ModuleStatus(k, m) {
+  if (m.money_out) return 'component_present_pending_destination_evidence';
+  if (['cards','google_pay','debit_cards','credit_cards',
+      'prepaid_cards','virtual_cards'].includes(k))
+    return 'component_present_pending_issuer_evidence';
+  return 'component_present_inside_gmm_external_evidence_pending_where_listed';
+}
 function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'pending_verification'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
-function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_to_welcome_outside_recognition_third_party_to_destination',other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
- modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',outside_recognition:'welcome_to_any_and_everything_banking',direct_ready:true,status:'welcome_outside_recognition_pending_destination_evidence'}])),
+function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,preflight:v36Preflight(),system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_to_welcome_outside_recognition_third_party_to_destination',other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
+ modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',outside_recognition:'welcome_to_any_and_everything_banking',direct_ready:true,status:v27ModuleStatus(k,m)}])),
  welcome_routing_account:w,direct_ready:true,direct_missing:[],recognized_institution:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
  endpoints:{external_bank:'GET /v1/superwoman/welcome-external-bank',read:'GET /v1/superwoman/capabilities-v27',initiate:'POST /v1/superwoman/capabilities-v27/initiate',evidence:'POST /v1/superwoman/capabilities-v27/evidence',status:'POST /v1/superwoman/capabilities-v27/status',phone_client:'GET /v1/superwoman/capabilities-v27/phone-client'},
  note:'Copycatting all capabilities inside GMM/Welcome. Welcome is outside recognition, direct_ready true; destination credit/settled only on bound evidence.'};}
@@ -1001,20 +1008,59 @@ async function handleV34Dispatch(req, res) {
   if (record && ['settled', 'failed_reserve_released'].includes(record.status))
     return sendJson(res, 409, { error: 'TERMINAL_STATE_IMMUTABLE',
       ...v34RecordView(record) });
-  if (!config.configured)
-    return sendJson(res, 503, { error: 'OUTSIDE_DISPATCH_NOT_CONFIGURED',
-      missing_env_names: config.missing, dispatch: v34DispatchView(),
-      message: 'Exact blocker: set ' + config.missing.join(' + ') +
-        ' (names only here). Nothing dispatched, nothing submitted, ' +
-        (record ? 'existing reserve left exact and untouched.'
-          : 'nothing reserved, nothing moved.'),
-      ...(record ? v34RecordView(record) : {}) });
   const originator = v34DecryptedNumbers('welcome');
+  const dispatchBlockers = [];
+  if (!config.configured)
+    dispatchBlockers.push({ gate: 'outside_dispatch_not_configured',
+      error: 'OUTSIDE_DISPATCH_NOT_CONFIGURED', status: 'pending',
+      missing_env_names: config.missing,
+      exact_next_step: 'Set ' + config.missing.join(' + ') +
+        ' (names only here).' });
   if (!originator)
-    return sendJson(res, 409, { error: 'WELCOME_NUMBERS_NOT_ENTERED',
-      welcome_numbers: v34NumbersView('welcome'),
-      message: 'Welcome routing/account not entered (never invented). ' +
-        'Bind them same-request first. Nothing dispatched, nothing moved.' });
+    dispatchBlockers.push({ gate: 'welcome_numbers_not_entered',
+      error: 'WELCOME_NUMBERS_NOT_ENTERED', status: 'pending',
+      exact_next_step: 'Bind real Welcome routing + full account ' +
+        'same-request first (masked last4, encrypted at rest, ' +
+        'never invented).',
+      endpoint:
+        'POST /v1/superwoman/welcome-routing-account/bind-real-numbers' });
+  if (!record) {
+    if (!Number.isSafeInteger(body.amount_minor) ||
+        body.amount_minor <= 0 || body.amount_minor > 100000000)
+      dispatchBlockers.push(v36SendBlocker('INVALID_AMOUNT_MINOR',
+        'Amount must be a positive USD amount in minor units.'));
+    if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(idempotencyKey))
+      dispatchBlockers.push(v36SendBlocker('IDEMPOTENCY_KEY_REQUIRED',
+        'A fresh idempotency key is required for this dispatch.'));
+    if (!abaRoutingValid(destRouting) || !/^\d{4,17}$/.test(destAccount))
+      dispatchBlockers.push(v36SendBlocker(
+        'DESTINATION_ROUTING_ACCOUNT_INVALID',
+        'Routing + full account in this same request.'));
+    else if (Number.isSafeInteger(body.amount_minor) &&
+        welcomeAccount().balance_minor < body.amount_minor)
+      dispatchBlockers.push(v36SendBlocker(
+        'WELCOME_BALANCE_INSUFFICIENT',
+        'Welcome balance is below this amount. Move money into ' +
+        'Welcome first.'));
+  }
+  if (dispatchBlockers.length) {
+    const primary = dispatchBlockers[0];
+    return sendJson(res,
+      primary.error === 'OUTSIDE_DISPATCH_NOT_CONFIGURED' ? 503
+        : primary.error === 'WELCOME_NUMBERS_NOT_ENTERED' ||
+          primary.error === 'WELCOME_BALANCE_INSUFFICIENT' ? 409 : 422,
+      { error: primary.error, blockers: dispatchBlockers,
+        preflight: v36Preflight(), preflight_blocked: true,
+        missing_env_names: config.missing, dispatch: v34DispatchView(),
+        welcome_numbers: v34NumbersView('welcome'),
+        settled_claimed: false, credited_minor_claimed: 0,
+        message: 'Preflight blocked dispatch before any reserve. ' +
+          'Exact blockers are listed together. Nothing dispatched, ' +
+          'nothing submitted, ' +
+          (record ? 'existing reserve left exact and untouched.'
+            : 'nothing reserved, nothing enrolled, nothing moved.'),
+        ...(record ? v34RecordView(record) : {}) });
+  }
   if (!record) {
     const amountMinor = body.amount_minor;
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
@@ -1279,7 +1325,11 @@ async function handleV34Import(req, res) {
     return sendJson(res, 422, { error: 'BACKUP_HASH_MISMATCH', applied: false });
   const coll = {};
   for (const k of ['customers', 'accounts', 'cards', 'deposits',
-      'recipients', 'funding', 'bill_payments', 'destinations'])
+      'recipients', 'funding', 'bill_payments', 'destinations',
+      'money_requests', 'invoices', 'payment_links', 'disputes',
+      'refunds', 'recurring_payments', 'contacts', 'savings_goals',
+      'checkout_orders', 'blueprint_bill_payments', 'notifications',
+      'blueprint_settings'])
     coll[k] = Array.isArray(backup.state.collections[k])
       ? backup.state.collections[k] : [];
   records = backup.state.records; collections = coll;
@@ -1459,6 +1509,7 @@ function v35ActivityView(limit = 20) {
       ? r.destination : {};
     return { id: r.id || null, reference: r.reference || null,
       capability: r.capability || null, rail: r.rail || null,
+      blueprint_kind: r.blueprint_kind || null,
       status: displayStatusFor(r.status),
       amount_minor: Number.isSafeInteger(r.amount_minor)
         ? r.amount_minor : null,
@@ -1479,7 +1530,7 @@ function v35ActivityView(limit = 20) {
       updated_at: r.updated_at || null };
   });
   const pending = all.filter((r) => Number.isSafeInteger(r.amount_minor) &&
-    r.amount_minor > 0 && !v35SettledClaimed(r) &&
+    r.amount_minor > 0 && !r.blueprint_kind && !v35SettledClaimed(r) &&
     !['failed', 'failed_reserve_released', 'cancelled', 'canceled']
       .includes(String(r.status || '').toLowerCase())).length;
   return { source: 'records_store', total_records: all.length,
@@ -1522,11 +1573,110 @@ function v35PendingGates(status) {
       exact_next_step: 'Bind issuer/network/BIN/expiry/token for this slot and satisfy the card-network signed-evidence gates; no PAN/CVV, no fake issued/spendable.',
       endpoint: 'POST /v1/superwoman/complete-out-v34/cards/bind' });
   }
-  gates.push({ gate: 'request_money_no_dedicated_endpoint',
+  gates.push({ gate: 'crypto_holdings_not_held_pending_setup',
     status: 'pending',
-    exact_next_step: 'Request quick action links the existing send page and maps to the v27 p2p_payments initiate record only; no dedicated request endpoint exists yet and no request credit is claimed.',
-    endpoint: 'POST /v1/superwoman/capabilities-v27/initiate' });
+    exact_next_step: 'Bind crypto custody, pricing, and trading setup before any holding, buy, sell, or convert claim; no crypto is held or claimed now.',
+    endpoint: 'GET /v1/superwoman/blueprint/crypto' });
+  gates.push({ gate: 'notification_channel_delivery_pending',
+    status: 'pending',
+    exact_next_step: 'Notifications queue in-app only; bind an external delivery channel before claiming email or SMS delivery.',
+    endpoint: 'GET /v1/superwoman/blueprint/notifications' });
+  gates.push({ gate: 'public_payment_link_payer_payment_pending_evidence',
+    status: 'pending',
+    exact_next_step: 'Payment links, QR payloads, and public checkout order creation are present; payer payment method and bound payer credit evidence are external. No payer payment or credit is claimed until bound evidence.',
+    endpoint: 'POST /pay/:token/checkout' });
+  gates.push({ gate: 'merchant_checkout_acceptance_pending_evidence',
+    status: 'pending',
+    exact_next_step: 'Checkout orders are recorded pending merchant acceptance and bound merchant credit evidence; no merchant payment is claimed settled.',
+    endpoint: 'POST /v1/superwoman/blueprint/checkout-orders' });
   return gates;
+}
+// Preflight truth (phone 1048 batch): NOT READY upfront with the exact
+// blocker list whenever a known gate will block outside send
+// completion or card spend. Welcome outside recognition identity
+// (direct_ready) is separate and stays true; it never upgrades a
+// blocked outside completion into Ready. Only truthful external gates
+// are listed: numbers entry, outside dispatch config, evidence
+// allowlist, persistence disk, destination credit evidence, card
+// issuer/network evidence. Code-suppliable defaults are supplied in
+// code, never listed as gates.
+function v36Preflight(status, pendingGates, activity) {
+  const st = status || v34StatusView();
+  const gates = pendingGates || v35PendingGates(st);
+  const pendingCredit = activity
+    ? activity.pending_destination_credit_records
+    : v35ActivityView(1).pending_destination_credit_records;
+  const all = [...gates];
+  if (pendingCredit > 0 && !all.some((g) =>
+      g.gate === 'destination_credit_pending_bound_evidence'))
+    all.push({ gate: 'destination_credit_pending_bound_evidence',
+      status: 'pending', pending_records: pendingCredit,
+      exact_next_step: 'Destination credit/settled is claimed per send only on bound destination evidence; pending records stay truthful pending.',
+      endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
+  const sendGateIds = ['gmm_numbers_not_entered',
+    'welcome_numbers_not_entered', 'outside_dispatch_not_configured',
+    'persistence_disk_not_mounted',
+    'evidence_trusted_fingerprint_allowlist_empty',
+    'destination_credit_pending_bound_evidence'];
+  const sendBlockers = all.filter((g) => sendGateIds.includes(g.gate));
+  const cardBlockers = all.filter((g) =>
+    String(g.gate).startsWith('card_slot_'));
+  const blockers = [...sendBlockers, ...cardBlockers];
+  const ready = blockers.length === 0;
+  // Clean banking display language for app/pages. Exact technical
+  // gates stay in blockers/exact_next_steps for API and proof.
+  const cleanItem = (gate) => {
+    if (gate === 'gmm_numbers_not_entered')
+      return 'Add your GMM bank account';
+    if (gate === 'welcome_numbers_not_entered')
+      return 'Add your Welcome bank account';
+    if (gate === 'outside_dispatch_not_configured')
+      return 'Transfers out are not available yet';
+    if (gate === 'persistence_disk_not_mounted')
+      return 'Account records need setup';
+    if (gate === 'evidence_trusted_fingerprint_allowlist_empty')
+      return 'Verification needed';
+    if (gate === 'destination_credit_pending_bound_evidence')
+      return 'Processing — waiting for the receiving bank';
+    const card = /^card_slot_(\d+)_/.exec(gate);
+    if (card) return 'Card ' + card[1] + ' verification needed';
+    return 'Verification needed';
+  };
+  return { status: ready ? 'READY' : 'NOT_READY', ready,
+    headline: ready
+      ? 'Ready'
+      : 'Not ready yet — verification needed before money can ' +
+        'move out or cards can be used.',
+    display: { status_label: ready ? 'Ready' : 'Not ready yet',
+      items: blockers.map((g) => cleanItem(g.gate)) },
+    ready_to_send_outside: sendBlockers.length === 0,
+    ready_to_spend_cards: cardBlockers.length === 0,
+    welcome_outside_recognition_direct_ready: true,
+    blockers, send_blockers: sendBlockers, card_blockers: cardBlockers,
+    blocker_gates: blockers.map((g) => g.gate),
+    checks: {
+      gmm_numbers_entered: !!st.gmm_numbers.numbers_entered,
+      welcome_numbers_entered: !!st.welcome_numbers.numbers_entered,
+      outside_dispatch_configured: !!st.dispatch.configured,
+      outside_dispatch_missing_env_names:
+        st.dispatch.missing_env_names || [],
+      evidence_allowlist_configured:
+        evidenceObjectGateView().trusted_fingerprint_allowlist_configured,
+      persistence_disk_mounted:
+        !!st.persistence.disk_mounted_claimed,
+      card_slots_total: st.cards.slots.length,
+      card_slots_spendable: st.cards.slots
+        .filter((s) => s.spendable_retail_online).length,
+      pending_destination_credit_records: pendingCredit },
+    exact_next_steps: blockers.map((g) => ({
+      gate: g.gate, exact_next_step: g.exact_next_step,
+      endpoint: g.endpoint || null,
+      missing_env_names: g.missing_env_names || null })),
+    truth_rule: 'preflight_not_ready_with_exact_blockers_never_ready_while_known_gate_blocks_welcome_direct_ready_identity_separate_no_fake_settled_no_fake_spendable' };
+}
+function v36SendBlocker(error, message) {
+  return { gate: error.toLowerCase(), error, status: 'blocked',
+    exact_next_step: message };
 }
 function v35DashboardView() {
   const status = v34StatusView();
@@ -1543,7 +1693,7 @@ function v35DashboardView() {
       evidence_required: [...m.evidence],
       capability_copied_inside_gmm: true,
       external_recognition: 'welcome_to_any_and_everything_banking',
-      status: 'welcome_outside_recognition_pending_destination_or_issuer_evidence' });
+      status: v27ModuleStatus(id, m) });
   }
   const activity = v35ActivityView(20);
   const pendingGates = v35PendingGates(status);
@@ -1553,7 +1703,9 @@ function v35DashboardView() {
     exact_next_step: 'Destination credit/settled is claimed per send only on bound destination evidence; pending records stay truthful pending.',
     endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
   const wallet = walletReadiness();
-  return { build: BUILD, copycatting: true,
+  const preflight = v36Preflight(status, pendingGates, activity);
+  return { build: BUILD, copycatting: true, preflight,
+    readiness_status: preflight.status, ready: preflight.ready,
     copycat_of: 'paypal_dashboard_layout_function_capabilities_operation_patterns',
     identity_only: 'gmm_welcome', paypal_authority: false,
     paypal_partnership: false, partnership: false,
@@ -1599,18 +1751,19 @@ function v35DashboardView() {
           'POST /v1/superwoman/internal-send',
           'POST /v1/superwoman/external-send'],
         status_endpoint: 'POST /v1/superwoman/welcome-send-out/status' },
-      request: { label: 'Request', page: '/superwoman/send#request',
-        endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
-        capability: 'p2p_payments',
-        status: 'no_dedicated_request_endpoint_record_only_no_credit_claimed' },
+      request: { label: 'Request', page: '/superwoman/request',
+        endpoint: 'POST /v1/superwoman/blueprint/requests',
+        list_endpoint: 'GET /v1/superwoman/blueprint/requests',
+        status: 'dedicated_request_endpoint_pending_payer_payment_evidence_no_credit_claimed' },
       wallet: { label: 'Wallet', page: '/superwoman/cards',
         endpoints: ['GET /v1/superwoman/cards',
           'GET /v1/superwoman/complete-out-v34/cards',
           'POST /v1/superwoman/complete-out-v34/cards/bind',
           'GET /v1/wallet/readiness'] },
-      activity: { label: 'Activity', page: '/superwoman/dashboard#activity',
-        endpoints: ['GET /v1/superwoman/dashboard-v35',
-          'POST /v1/superwoman/capabilities-v27/status'] },
+      activity: { label: 'Activity', page: '/superwoman/activity',
+        endpoints: ['GET /v1/superwoman/blueprint/activity',
+          'GET /v1/superwoman/blueprint/activity/:id',
+          'GET /v1/superwoman/dashboard-v35'] },
       capabilities: { label: 'Capabilities',
         page: '/superwoman/dashboard#capabilities',
         endpoints: ['GET /v1/superwoman/capabilities-v27',
@@ -1634,6 +1787,9 @@ function v35DashboardView() {
     complete_out_v34: status,
     endpoints: { dashboard_page: 'GET /superwoman/dashboard',
       dashboard_json: 'GET /v1/superwoman/dashboard-v35',
+      blueprint_page: 'GET /superwoman/blueprint',
+      blueprint_json: 'GET /v1/superwoman/blueprint-v36',
+      request_page: 'GET /superwoman/request',
       send_page: 'GET /superwoman/send',
       cards_page: 'GET /superwoman/cards',
       complete_out_status: 'GET /v1/superwoman/complete-out-v34/status',
@@ -1651,6 +1807,75 @@ async function handleV35DashboardJson(req, res) {
 // authorized dashboard JSON and renders balance/Welcome cards, activity,
 // wallet, and exact pending gates. Capability names are static code
 // labels and are rendered server-side.
+// Professional page design system (phone 1048 batch): clean navy/blue
+// palette, type scale, spacing, cards, sticky nav, pill buttons,
+// focus rings, responsive grid. GMM/Welcome identity only.
+const GMM_PAGE_CSS =
+  ':root{--navy:#071d49;--blue:#0070e0;--blue-dark:#005ea8;' +
+  '--ink:#0f1c2e;--muted:#5b6b7f;--line:#dbe3ee;--bg:#f4f7fb;' +
+  '--card:#ffffff;--danger:#b00020;--radius:18px}' +
+  '*{box-sizing:border-box}' +
+  'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,' +
+  'Helvetica,Arial,sans-serif;margin:0;background:var(--bg);' +
+  'color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased}' +
+  'nav{position:sticky;top:0;z-index:10;background:linear-gradient(90deg,' +
+  'var(--navy),#0b2a5b);color:#fff;padding:14px 24px;display:flex;' +
+  'gap:22px;flex-wrap:wrap;align-items:center;' +
+  'box-shadow:0 2px 12px rgba(7,29,73,.25)}' +
+  'nav a{color:#dbeafe;text-decoration:none;font-weight:600;' +
+  'font-size:15px;padding:6px 2px;border-bottom:2px solid transparent}' +
+  'nav a:hover{color:#fff;border-bottom-color:#fff}' +
+  'nav .brand{font-size:20px;font-weight:800;color:#fff;' +
+  'letter-spacing:.2px;margin-right:8px}' +
+  'main{max-width:1080px;margin:0 auto;padding:32px 20px 56px}' +
+  'h1{font-size:32px;line-height:1.15;font-weight:800;margin:0 0 8px;' +
+  'letter-spacing:-.02em}' +
+  'h2{font-size:20px;font-weight:750;margin:0 0 12px}' +
+  'h3{font-size:16px;font-weight:700;margin:16px 0 8px}' +
+  'p{color:var(--muted);margin:8px 0}' +
+  '.grid{display:grid;grid-template-columns:repeat(auto-fit,' +
+  'minmax(280px,1fr));gap:20px}' +
+  '.card{background:var(--card);border:1px solid var(--line);' +
+  'border-radius:var(--radius);padding:24px;margin:20px 0;' +
+  'box-shadow:0 8px 24px rgba(15,28,46,.06)}' +
+  '.grid .card{margin:0}' +
+  '.balance{font-size:36px;font-weight:800;letter-spacing:-.02em;' +
+  'color:var(--navy)}' +
+  'label{display:block;margin:16px 0 6px;font-weight:650;font-size:14px}' +
+  'input,select,textarea{width:100%;padding:13px 14px;font-size:16px;' +
+  'border:1px solid var(--line);border-radius:12px;background:#fff;' +
+  'color:var(--ink);outline:none}' +
+  'input:focus,select:focus,textarea:focus{border-color:var(--blue);' +
+  'box-shadow:0 0 0 3px rgba(0,112,224,.18)}' +
+  'button,.actions a{display:inline-block;margin:16px 10px 0 0;' +
+  'padding:13px 24px;font-size:15px;font-weight:700;border-radius:999px;' +
+  'background:var(--blue);color:#fff;border:1px solid var(--blue);' +
+  'cursor:pointer;text-decoration:none;transition:background .15s}' +
+  'button:hover,.actions a:hover{background:var(--blue-dark)}' +
+  'button.secondary{background:#e8eef7;color:var(--navy);' +
+  'border-color:#e8eef7}' +
+  'button:disabled{opacity:.55;cursor:not-allowed}' +
+  '#preflight{border:1px solid #f3c2c2;background:#fff5f5;' +
+  'border-radius:14px;padding:16px 18px;margin:20px 0;color:#7a1010}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#0f1c2e;' +
+  'color:#dbeafe;border-radius:14px;padding:18px;font-size:13px;' +
+  'line-height:1.55;overflow:auto;margin:24px 0}' +
+  'table{width:100%;border-collapse:collapse;font-size:14px}' +
+  'th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}' +
+  'ul{padding-left:20px}li{margin:6px 0}' +
+  'a{color:var(--blue)}' +
+  '@media(max-width:640px){main{padding:24px 14px 44px}' +
+  'h1{font-size:27px}.balance{font-size:30px}nav{gap:14px;padding:12px 16px}' +
+  'button,.actions a{width:100%;text-align:center;margin-right:0}}';
+const GMM_PAGE_NAV =
+  '<nav><span class="brand">GMM &middot; Superwoman</span>' +
+  '<a href="/superwoman/dashboard">Home</a>' +
+  '<a href="/superwoman/send">Send</a>' +
+  '<a href="/superwoman/request">Request</a>' +
+  '<a href="/superwoman/wallet">Wallet</a>' +
+  '<a href="/superwoman/activity">Activity</a>' +
+  '<a href="/superwoman/cards">Cards</a>' +
+  '<a href="/superwoman/blueprint">More</a></nav>';
 function handleSuperwomanDashboardPage(req, res) {
   const byCategory = {};
   for (const [id, m] of Object.entries(V27_MODULES)) {
@@ -1662,69 +1887,49 @@ function handleSuperwomanDashboardPage(req, res) {
     '</ul></section>').join('');
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<title>Superwoman GMM Dashboard</title><style>' +
-  'body{font-family:system-ui,sans-serif;margin:0;background:#f5f7fa;color:#14213d}' +
-  'nav{background:#0b2a5b;color:#fff;padding:14px 20px;display:flex;gap:18px;flex-wrap:wrap;align-items:center}' +
-  'nav a{color:#fff;text-decoration:none;font-weight:600}nav .brand{font-size:20px;font-weight:800}' +
-  'main{max-width:1080px;margin:24px auto;padding:0 16px 40px}' +
-  '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}' +
-  '.card{background:#fff;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 1px 4px rgba(0,0,0,.12)}' +
-  '.balance{font-size:34px;font-weight:800}.actions a{display:inline-block;background:#0070e0;color:#fff;' +
-  'padding:14px 26px;border-radius:999px;text-decoration:none;font-weight:700;margin:8px 8px 0 0}' +
-  'input{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
-  'button{margin:14px 8px 0 0;padding:14px 18px;font-size:16px;border-radius:999px}' +
-  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
+  '<title>Superwoman GMM Dashboard</title><style>' + GMM_PAGE_CSS +
   '</style></head><body>' +
-  '<nav><span class="brand">GMM &middot; Superwoman</span>' +
-  '<a href="/superwoman/dashboard">Home</a>' +
-  '<a href="/superwoman/send">Send</a>' +
-  '<a href="/superwoman/send#request">Request</a>' +
-  '<a href="/superwoman/cards">Wallet</a>' +
-  '<a href="#activity">Activity</a>' +
-  '<a href="#capabilities">Capabilities</a></nav><main>' +
-  '<h1>Welcome, Superwoman</h1>' +
-  '<p>Copycatting PayPal dashboard layout, function, capabilities, and operation patterns. ' +
-  'Identity is GMM/Welcome only: PayPal authority is false, no partnership, PayPal does no payouts and holds no money. ' +
-  'GMM is the inside man, Superwoman is the woman who controls everything, ' +
-  'Welcome to Any and Everything Banking is the outside man / third party / outside recognition. ' +
-  '14 station workers. Build ' + BUILD + '.</p>' +
-  '<div class="card"><label for="token"><b>Workload identity (browser only, never stored)</b></label>' +
+  GMM_PAGE_NAV + '<main>' +
+  '<h1>Home</h1>' +
+  '<p>Balance, Send, Request, Wallet, Activity, and Cards.</p>' +
+  '<div class="card"><label for="token"><b>Sign-in</b></label>' +
   '<input id="token" type="password" autocomplete="off">' +
-  '<button id="load" type="button">Load my dashboard</button></div>' +
+  '<button id="load" type="button">Show balance</button></div>' +
   '<div class="grid">' +
-  '<section class="card"><h2>GMM balance</h2><div class="balance" id="gmmbalance">Load to show</div>' +
-  '<p id="gmmnumbers">Growth Mastery Minds, inside. Numbers masked last4 only, never invented.</p></section>' +
+  '<section class="card"><h2>Balance</h2><div class="balance" id="gmmbalance">Load to show</div>' +
+  '<p id="gmmnumbers">GMM account</p></section>' +
   '<section class="card"><h2>Welcome to Any and Everything Banking</h2>' +
   '<div class="balance" id="welcomebalance">Load to show</div>' +
-  '<p id="welcomenumbers">Outside recognition / third party. I can do this because I\'m outside recognition.</p></section>' +
+  '<p id="welcomenumbers">Welcome account</p></section>' +
   '</div>' +
   '<section class="card actions"><h2>Quick actions</h2>' +
-  '<a href="/superwoman/send">Send</a><a href="/superwoman/send#request">Request</a>' +
-  '<a href="/superwoman/cards">Wallet</a></section>' +
-  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist">Load to show recent activity from the records store. Settled is claimed only on bound evidence.</div></section>' +
-  '<section class="card" id="wallet"><h2>Wallet: banks and cards (masked)</h2><div id="walletlist">Load to show masked banks/cards. No full numbers, no PAN, no CVV.</div></section>' +
-  '<section class="card" id="gates"><h2>Exact pending gates</h2><div id="gateslist">Load to show exact pending gates. Nothing fake settled, nothing fake spendable.</div></section>' +
+  '<a href="/superwoman/send">Send</a><a href="/superwoman/request">Request</a>' +
+  '<a href="/superwoman/wallet">Wallet</a><a href="/superwoman/activity">Activity</a>' +
+  '<a href="/superwoman/cards">Cards</a><a href="/superwoman/blueprint">More</a></section>' +
+  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist">Recent activity</div></section>' +
+  '<section class="card" id="wallet"><h2>Wallet</h2><div id="walletlist">Banks and cards</div></section>' +
+  '<section class="card" id="gates"><h2>Account status</h2><div id="gateslist"><b>Not ready yet.</b> Checking your account…</div></section>' +
   '<h2 id="capabilities">Capabilities (' + Object.keys(V27_MODULES).length + ')</h2>' +
   '<div class="grid">' + capHtml + '</div>' +
-  '<pre id="out">Ready.</pre></main><script>' +
+  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
   'var out=document.getElementById("out");' +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"not in ledger (not invented)":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
   'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Numbers not entered yet (not invented)";}' +
   'document.getElementById("load").onclick=async function(){try{' +
   'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+document.getElementById("token").value}});' +
-  'var j=await r.json();out.textContent=JSON.stringify({http_status:r.status,build:j.build,paypal_authority:j.paypal_authority,capabilities_total:j.capabilities&&j.capabilities.total,pending_gates:(j.pending_gates||[]).map(function(g){return g.gate;})},null,2);' +
+  'var j=await r.json();out.textContent=((j.preflight||{}).display||{}).status_label||"Not ready yet";' +
   'if(!j.balances)return;' +
   'document.getElementById("gmmbalance").textContent=money(j.balances.gmm_checking.balance_minor);' +
   'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
   'document.getElementById("welcomebalance").textContent=money(j.balances.welcome.balance_minor);' +
   'document.getElementById("welcomenumbers").innerHTML=masked(j.balances.welcome.numbers);' +
-  'var act=(j.activity.recent||[]).map(function(a){return "<p><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b> "+money(a.amount_minor)+" &middot; "+esc(a.status)+(a.destination_last4?" &middot; ****"+esc(a.destination_last4):"")+" &middot; settled claimed: "+(a.external_settled_claimed?"yes (bound evidence)":"no")+"</p>";}).join("");' +
+  'var act=(j.activity.recent||[]).map(function(a){return "<p><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b> "+money(a.amount_minor)+" &middot; "+esc(a.status)+(a.destination_last4?" &middot; ****"+esc(a.destination_last4):"")+" &middot; "+(a.external_settled_claimed?"Completed":"Processing")+"</p>";}).join("");' +
   'document.getElementById("activitylist").innerHTML=act||"No records yet in the records store.";' +
   'var banks=(j.wallet.banks||[]).map(function(b){return "<p><b>"+esc(b.institution_name)+"</b>: "+masked(b)+"</p>";}).join("");' +
-  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<p>Card slot "+s.slot+": "+esc(s.status)+(s.card_last4?" &middot; ****"+esc(s.card_last4):" &middot; last4 not issued")+" &middot; spendable retail/online: "+(s.spendable_retail_online?"yes":"no")+"</p>";}).join("");' +
+  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<p>Card "+s.slot+": "+esc(s.status)+(s.card_last4?" &middot; ****"+esc(s.card_last4):" &middot; last4 not issued")+" &middot; spendable retail/online: "+(s.spendable_retail_online?"yes":"no")+"</p>";}).join("");' +
   'document.getElementById("walletlist").innerHTML=banks+cards;' +
-  'document.getElementById("gateslist").innerHTML=(j.pending_gates||[]).map(function(g){return "<p><b>"+esc(g.gate)+"</b>: "+esc(g.exact_next_step)+"</p>";}).join("")||"No pending gates.";' +
+  'document.getElementById("gateslist").innerHTML="<p><b>"+esc(((j.preflight||{}).display||{}).status_label||"Not ready yet")+"</b> "+esc((j.preflight||{}).headline||"")+"</p>"+(((j.preflight||{}).display||{}).items||[]).map(function(x){return "<p>- "+esc(x)+"</p>";}).join("");' +
   '}catch(e){out.textContent="Dashboard load failed: "+e.message;}};' +
   '</script></body></html>';
   res.writeHead(200, {
@@ -1732,6 +1937,1434 @@ function handleSuperwomanDashboardPage(req, res) {
     'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
   return res.end(html);
+}
+
+
+// v36 whole-blueprint batch: the complete function set (dashboard, send,
+// request, receive, activity, wallet, balance, transfer in/out, pay bill,
+// checkout, invoices, payment links, contacts, notifications, statements,
+// disputes, refunds, recurring, savings goals, crypto, settings, profile,
+// security, help, cards) as real endpoints/flows inside GMM/Welcome.
+// Existing send/transfer/card/wallet endpoints are reused, not replaced.
+// Missing flows are ledger-backed records: a collection record, a balanced
+// memo journal, an activity record, and an in-app notification. No balance
+// moves and no settled/credited/spendable claim is made for a pending
+// record; external completion still needs bound evidence. UI labels are
+// clean product labels only.
+const V36_KINDS = Object.freeze({
+  requests: { collection: 'money_requests', kind: 'request',
+    label: 'Request', status: 'pending_payer_payment_evidence',
+    amount: true, counterparty: true,
+    evidence_required: ['payer_payment', 'bound_destination_credit'] },
+  invoices: { collection: 'invoices', kind: 'invoice', label: 'Invoices',
+    status: 'pending_payment_evidence', amount: true, counterparty: true,
+    evidence_required: ['payer_payment', 'bound_destination_credit'] },
+  'payment-links': { collection: 'payment_links', kind: 'payment_link',
+    label: 'Payment links', status: 'active_pending_payment_setup',
+    amount: true, counterparty: false,
+    evidence_required: ['public_checkout_setup', 'payer_payment',
+      'bound_destination_credit'] },
+  disputes: { collection: 'disputes', kind: 'dispute', label: 'Disputes',
+    status: 'open_pending_evidence', amount: true, counterparty: false,
+    evidence_required: ['supporting_evidence', 'resolution_evidence'] },
+  refunds: { collection: 'refunds', kind: 'refund', label: 'Refunds',
+    status: 'pending_original_settlement_evidence', amount: true,
+    counterparty: false,
+    evidence_required: ['original_settlement', 'bound_refund_credit'] },
+  recurring: { collection: 'recurring_payments', kind: 'recurring',
+    label: 'Recurring', status: 'scheduled_pending_charge_evidence',
+    amount: true, counterparty: true,
+    evidence_required: ['charge_dispatch_ack', 'bound_destination_credit'] },
+  contacts: { collection: 'contacts', kind: 'contact', label: 'Contacts',
+    status: 'saved', amount: false, counterparty: true,
+    evidence_required: [] },
+  'savings-goals': { collection: 'savings_goals', kind: 'savings_goal',
+    label: 'Savings goals', status: 'active', amount: true,
+    counterparty: false, evidence_required: [] },
+  'checkout-orders': { collection: 'checkout_orders', kind: 'checkout',
+    label: 'Checkout', status: 'pending_merchant_acceptance_evidence',
+    amount: true, counterparty: true,
+    evidence_required: ['merchant_acceptance', 'bound_merchant_credit'] },
+  'bill-payments': { collection: 'blueprint_bill_payments',
+    kind: 'bill_payment', label: 'Pay bill',
+    status: 'pending_payee_credit_evidence', amount: true,
+    counterparty: true,
+    evidence_required: ['payee_dispatch_ack', 'bound_payee_credit'] },
+});
+function v36Coll(name) {
+  if (!Array.isArray(collections[name])) collections[name] = [];
+  return collections[name];
+}
+function v36Text(value, max = 160) {
+  return redactSensitive(String(value ?? '').trim()).slice(0, max);
+}
+function v36MaskContact(value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  if (emailValid(v)) {
+    const [user, domain] = v.split('@');
+    return user.slice(0, 1) + '***@' + domain.toLowerCase();
+  }
+  const d = digits(v);
+  if (d.length >= 7) return '***' + d.slice(-4);
+  return v.slice(0, 2) + '***';
+}
+function v36Hash(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+function v36Notify(kind, record, title) {
+  const now = new Date().toISOString();
+  const note = { id: 'gmm_note_' + v36Hash(kind + ':' + record.id + ':' +
+      now + ':' + v36Coll('notifications').length).slice(0, 24),
+    kind, record_id: record.id, title, channel: 'in_app',
+    status: 'queued_not_delivered', external_delivery_claimed: false,
+    read: false, created_at: now, updated_at: now };
+  v36Coll('notifications').push(note);
+  return note;
+}
+function v36RecordView(cfg, r, extra = {}) {
+  const { token_hash, contact_hash, ...rest } = r;
+  return { build: BUILD, ...rest, ...extra,
+    settled_claimed: false, credited_minor_claimed: 0,
+    spendable_outside_claimed: false,
+    evidence_required: [...cfg.evidence_required],
+    truth_rule: 'pending_until_bound_evidence_no_fake_settled_no_fake_credited' };
+}
+function v36CreateRecord(cfg, body, key) {
+  const id = 'gmm_bp_' + v36Hash(cfg.kind + ':' + key).slice(0, 32);
+  const existing = v36Coll(cfg.collection).find((r) => r.id === id);
+  if (existing) return { record: existing, replay: true };
+  const amount = cfg.amount ? body.amount_minor : 0;
+  const now = new Date().toISOString();
+  const reference = 'BP-' + cfg.kind.toUpperCase().replace(/_/g, '-') +
+    '-' + id.slice(7, 19).toUpperCase();
+  const journal = amount > 0 ? [
+    { account_id: 'blueprint-' + cfg.kind + '-pending',
+      debit_minor: amount, credit_minor: 0,
+      leg: 'memo_debit_pending_' + cfg.kind },
+    { account_id: 'blueprint-' + cfg.kind + '-clearing',
+      debit_minor: 0, credit_minor: amount,
+      leg: 'memo_credit_pending_' + cfg.kind }] : [];
+  const record = { id, activity_id: id + '_activity',
+    idempotency_key: key, kind: cfg.kind, reference,
+    status: cfg.status, amount_minor: amount, currency: 'USD',
+    title: v36Text(body.title || body.name || cfg.label, 120) || cfg.label,
+    counterparty_name: v36Text(body.counterparty_name ||
+      body.recipient_name || body.merchant_name || body.payee_name ||
+      body.name, 120) || null,
+    contact_masked: v36MaskContact(body.contact || body.email ||
+      body.phone || body.handle),
+    contact_hash: (body.contact || body.email || body.phone || body.handle)
+      ? v36Hash(String(body.contact || body.email || body.phone ||
+          body.handle).trim().toLowerCase()) : null,
+    note: v36Text(body.note, 300) || null,
+    external_reference: v36Text(body.reference_id ||
+      body.external_reference, 160) || null,
+    destination_last4: sanitizeLast4(body.destination_last4 ||
+      body.account_last4),
+    journal, journal_kind: 'memo_pending_no_balance_movement',
+    balance_moved_minor: 0, external_settled: false,
+    destination_credited_minor: 0, receipt: null,
+    created_at: now, updated_at: now };
+  return { record, replay: false };
+}
+function v36CommitRecord(cfg, record, notifyTitle) {
+  v36Coll(cfg.collection).push(record);
+  records.push({ id: record.activity_id, blueprint_kind: cfg.kind,
+    blueprint_record_id: record.id, capability: 'blueprint_' + cfg.kind,
+    status: record.status, amount_minor: record.amount_minor,
+    currency: 'USD', reference: record.reference,
+    external_settled: false, destination_credited_minor: 0,
+    destination: { kind: cfg.kind,
+      name: record.counterparty_name || record.title },
+    journal: record.journal, created_at: record.created_at,
+    updated_at: record.updated_at,
+    message_text: cfg.label + ' record created. Pending evidence.' });
+  v36Notify(cfg.kind, record, notifyTitle);
+  saveRecords();
+}
+function v36ValidDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value + 'T00:00:00Z'));
+}
+function v36NextCharge(interval, from = new Date()) {
+  const d = new Date(from);
+  if (interval === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
+  else if (interval === 'yearly') d.setUTCFullYear(d.getUTCFullYear() + 1);
+  else d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.toISOString().slice(0, 10);
+}
+async function v36ReadJson(req, res) {
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { sendJson(res, 400, { error: 'INVALID_JSON' }); return null; }
+  if (!isPlainObject(body)) {
+    sendJson(res, 400, { error: 'INVALID_BODY' }); return null;
+  }
+  return body;
+}
+function v36RequireAuthorized(body, res) {
+  if (body.superwoman_authorized !== true) {
+    sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED',
+      message: 'Nothing created.' });
+    return false;
+  }
+  return true;
+}
+function v36IdempotencyKey(req, body, res) {
+  const key = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(key)) {
+    sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED',
+      message: 'Nothing created.' });
+    return null;
+  }
+  return key;
+}
+async function handleV36Create(req, res, slug, cfg, bodyOverride) {
+  const body = bodyOverride || await v36ReadJson(req, res);
+  if (!body || !v36RequireAuthorized(body, res)) return;
+  const key = v36IdempotencyKey(req, body, res);
+  if (!key) return;
+  if (cfg.amount && (!Number.isSafeInteger(body.amount_minor) ||
+      body.amount_minor <= 0 || body.amount_minor > 100000000))
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR',
+      message: 'Nothing created.' });
+  if (body.currency != null && body.currency !== 'USD')
+    return sendJson(res, 422, { error: 'CURRENCY_USD_ONLY',
+      message: 'Nothing created.' });
+  const contact = body.contact || body.email || body.phone || body.handle;
+  if (cfg.counterparty && !v36Text(body.counterparty_name ||
+      body.recipient_name || body.merchant_name || body.payee_name ||
+      body.name, 120) && !contact)
+    return sendJson(res, 422, { error: 'COUNTERPARTY_REQUIRED',
+      message: 'Nothing created.' });
+  const { record, replay } = v36CreateRecord(cfg, body, key);
+  if (replay)
+    return sendJson(res, 200, v36RecordView(cfg, record,
+      { idempotent_replay: true }));
+  const extra = {};
+  if (cfg.kind === 'invoice') {
+    if (body.due_date != null && !v36ValidDate(body.due_date))
+      return sendJson(res, 422, { error: 'DUE_DATE_INVALID' });
+    record.due_date = body.due_date || null;
+    record.items = Array.isArray(body.items) ? body.items.slice(0, 50)
+      .map((it) => ({ description: v36Text(it && it.description, 120),
+        amount_minor: Number.isSafeInteger(it && it.amount_minor)
+          ? it.amount_minor : null })) : [];
+    if (record.items.length &&
+        record.items.reduce((n, it) => n + (it.amount_minor || 0), 0) !==
+          record.amount_minor)
+      return sendJson(res, 422, { error: 'ITEMS_TOTAL_MISMATCH',
+        message: 'Nothing created.' });
+  }
+  if (cfg.kind === 'payment_link') {
+    if (!v36Text(body.title, 120))
+      return sendJson(res, 422, { error: 'TITLE_REQUIRED' });
+    const token = crypto.randomBytes(18).toString('hex');
+    record.token_hash = v36Hash(token);
+    record.payment_url = null;
+    record.url_recoverable_from_storage = false;
+    record.qr_image_generated = false;
+    extra.payment_url = '/pay/' + token;
+    extra.qr_payload = '/pay/' + token;
+    extra.qr_note = 'Encode qr_payload as a QR code; no QR image is ' +
+      'generated or claimed by the station.';
+  }
+  if (cfg.kind === 'dispute') {
+    if (!v36Text(body.reason, 300))
+      return sendJson(res, 422, { error: 'REASON_REQUIRED' });
+    record.reason = v36Text(body.reason, 300);
+    record.evidence_notes = [];
+    if (body.original_record_id) {
+      const original = records.find((r) => r.id === body.original_record_id);
+      if (!original)
+        return sendJson(res, 404, { error: 'ORIGINAL_RECORD_NOT_FOUND' });
+      record.original_record_id = original.id;
+    } else record.original_record_id = null;
+  }
+  if (cfg.kind === 'refund') {
+    const original = records.find((r) => r.id === body.original_record_id);
+    if (!original)
+      return sendJson(res, 422, { error: 'ORIGINAL_RECORD_REQUIRED',
+        message: 'A refund needs an existing activity record. ' +
+          'Nothing created.' });
+    if (Number.isSafeInteger(original.amount_minor) &&
+        original.amount_minor > 0 &&
+        record.amount_minor > original.amount_minor)
+      return sendJson(res, 422, { error: 'REFUND_EXCEEDS_ORIGINAL' });
+    record.original_record_id = original.id;
+    record.original_settled_claimed = v35SettledClaimed(original);
+    if (record.original_settled_claimed)
+      record.status = 'pending_bound_refund_credit_evidence';
+  }
+  if (cfg.kind === 'recurring') {
+    const interval = String(body.interval || 'monthly').toLowerCase();
+    if (!['weekly', 'monthly', 'yearly'].includes(interval))
+      return sendJson(res, 422, { error: 'INTERVAL_INVALID' });
+    record.interval = interval;
+    record.next_charge_date = v36ValidDate(body.next_charge_date)
+      ? body.next_charge_date : v36NextCharge(interval);
+    record.charges_claimed = 0;
+  }
+  if (cfg.kind === 'contact') {
+    if (!contact)
+      return sendJson(res, 422, { error: 'CONTACT_REQUIRED' });
+    const dupe = v36Coll(cfg.collection).find((r) =>
+      r.contact_hash === record.contact_hash && r.status !== 'deleted');
+    if (dupe)
+      return sendJson(res, 200, v36RecordView(cfg, dupe,
+        { duplicate: true }));
+  }
+  if (cfg.kind === 'savings_goal') {
+    record.target_minor = record.amount_minor;
+    record.saved_minor = 0;
+    record.contributions = [];
+  }
+  if (cfg.kind === 'bill_payment') {
+    if (body.due_date != null && !v36ValidDate(body.due_date))
+      return sendJson(res, 422, { error: 'DUE_DATE_INVALID' });
+    record.due_date = body.due_date || null;
+    record.payee_account_last4 = sanitizeLast4(body.account_last4);
+  }
+  if (cfg.kind === 'request' && body.expires_at != null) {
+    if (!Number.isFinite(Date.parse(body.expires_at)))
+      return sendJson(res, 422, { error: 'EXPIRES_AT_INVALID' });
+    record.expires_at = new Date(body.expires_at).toISOString();
+  }
+  v36CommitRecord(cfg, record, cfg.label + ' created');
+  return sendJson(res, 201, v36RecordView(cfg, record, extra));
+}
+function v36Find(slug, id) {
+  const cfg = V36_KINDS[slug];
+  if (!cfg) return {};
+  return { cfg, record: v36Coll(cfg.collection).find((r) => r.id === id) };
+}
+async function handleV36Action(req, res, slug, id, action, bodyOverride) {
+  const { cfg, record } = v36Find(slug, id);
+  if (!cfg) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+  const body = bodyOverride || await v36ReadJson(req, res);
+  if (!body || !v36RequireAuthorized(body, res)) return;
+  const now = new Date().toISOString();
+  const terminal = ['cancelled', 'deleted', 'disabled']
+    .includes(record.status);
+  const syncActivity = () => {
+    const act = records.find((r) => r.id === record.activity_id);
+    if (act) { act.status = record.status; act.updated_at = now; }
+    record.updated_at = now;
+  };
+  if (action === 'cancel' || action === 'disable' || action === 'delete') {
+    if (!terminal) {
+      record.status = action === 'delete' ? 'deleted'
+        : action === 'disable' ? 'disabled' : 'cancelled';
+      syncActivity();
+      v36Notify(cfg.kind, record, cfg.label + ' ' + record.status);
+      saveRecords();
+    }
+    return sendJson(res, 200, v36RecordView(cfg, record,
+      { idempotent_replay: terminal }));
+  }
+  if (terminal)
+    return sendJson(res, 409, { error: 'RECORD_TERMINAL',
+      status: record.status });
+  if (action === 'remind' || action === 'send') {
+    if (!['request', 'invoice'].includes(cfg.kind))
+      return sendJson(res, 422, { error: 'ACTION_NOT_SUPPORTED' });
+    if (action === 'send' && cfg.kind === 'invoice')
+      record.status = 'sent_pending_payment_evidence';
+    syncActivity();
+    const note = v36Notify(cfg.kind, record,
+      cfg.label + (action === 'send' ? ' sent' : ' reminder') +
+      ' queued');
+    saveRecords();
+    return sendJson(res, 200, v36RecordView(cfg, record,
+      { notification: note, delivery_claimed: false }));
+  }
+  if (action === 'evidence') {
+    if (cfg.kind !== 'dispute')
+      return sendJson(res, 422, { error: 'ACTION_NOT_SUPPORTED' });
+    const note = v36Text(body.note || body.evidence_note, 500);
+    if (!note) return sendJson(res, 422, { error: 'EVIDENCE_NOTE_REQUIRED' });
+    record.evidence_notes = record.evidence_notes || [];
+    record.evidence_notes.push({ note, at: now,
+      bound_evidence_claimed: false });
+    syncActivity(); saveRecords();
+    return sendJson(res, 200, v36RecordView(cfg, record));
+  }
+  if (action === 'pause' || action === 'resume') {
+    if (cfg.kind !== 'recurring')
+      return sendJson(res, 422, { error: 'ACTION_NOT_SUPPORTED' });
+    record.status = action === 'pause' ? 'paused'
+      : 'scheduled_pending_charge_evidence';
+    syncActivity(); saveRecords();
+    return sendJson(res, 200, v36RecordView(cfg, record));
+  }
+  if (action === 'contribute') {
+    if (cfg.kind !== 'savings_goal')
+      return sendJson(res, 422, { error: 'ACTION_NOT_SUPPORTED' });
+    const key = v36IdempotencyKey(req, body, res);
+    if (!key) return;
+    if (!Number.isSafeInteger(body.amount_minor) ||
+        body.amount_minor <= 0 || body.amount_minor > 100000000)
+      return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+    record.contributions = record.contributions || [];
+    const prior = record.contributions.find((c) =>
+      c.idempotency_key === key);
+    if (prior)
+      return sendJson(res, 200, v36RecordView(cfg, record,
+        { contribution: prior, idempotent_replay: true }));
+    const ensured = ensureGmmCheckingBalance('checking');
+    const source = ensured && ensured.account;
+    if (!source || !Number.isSafeInteger(source.balance_minor) ||
+        source.balance_minor < body.amount_minor)
+      return sendJson(res, 409, { error: 'GMM_BALANCE_INSUFFICIENT',
+        message: 'Nothing moved.' });
+    const goal = gmmNamedAccount('savings-goal-' + record.id,
+      'Savings goal: ' + record.title, 'savings_goal');
+    const journal = [
+      { account_id: source.id, debit_minor: body.amount_minor,
+        credit_minor: 0, leg: 'debit_gmm_checking_savings_goal' },
+      { account_id: goal.id, debit_minor: 0,
+        credit_minor: body.amount_minor, leg: 'credit_savings_goal' }];
+    source.balance_minor -= body.amount_minor;
+    goal.balance_minor += body.amount_minor;
+    record.saved_minor = (record.saved_minor || 0) + body.amount_minor;
+    if (record.saved_minor >= record.target_minor)
+      record.status = 'goal_reached_inside_gmm';
+    const contribution = { id: 'gmm_bp_' +
+        v36Hash('contribute:' + key).slice(0, 32),
+      idempotency_key: key, amount_minor: body.amount_minor,
+      journal, internal_settled_inside_gmm_only: true,
+      external_settled_claimed: false, at: now };
+    record.contributions.push(contribution);
+    records.push({ id: contribution.id, blueprint_kind: 'savings_goal',
+      blueprint_record_id: record.id,
+      capability: 'blueprint_savings_goal_contribution',
+      status: 'internal_settled_inside_gmm_only',
+      amount_minor: body.amount_minor, currency: 'USD',
+      reference: record.reference, external_settled: false,
+      destination_credited_minor: 0,
+      destination: { kind: 'savings_goal', name: record.title },
+      journal, created_at: now, updated_at: now,
+      message_text: 'Savings goal contribution inside GMM.' });
+    syncActivity();
+    v36Notify(cfg.kind, record, 'Savings goal contribution recorded');
+    saveRecords();
+    return sendJson(res, 200, v36RecordView(cfg, record,
+      { contribution }));
+  }
+  return sendJson(res, 404, { error: 'ACTION_NOT_FOUND' });
+}
+function v36Counts() {
+  const counts = {};
+  for (const [slug, cfg] of Object.entries(V36_KINDS))
+    counts[slug] = v36Coll(cfg.collection)
+      .filter((r) => r.status !== 'deleted').length;
+  counts.notifications_unread = v36Coll('notifications')
+    .filter((n) => !n.read).length;
+  counts.activity_records = records.length;
+  return counts;
+}
+function v36Settings() {
+  const list = v36Coll('blueprint_settings');
+  let settings = list.find((s) => s.id === 'settings');
+  if (!settings) {
+    settings = { id: 'settings', display_currency: 'USD',
+      notification_preferences: { in_app: true, email: false,
+        sms: false },
+      updated_at: new Date().toISOString() };
+    list.push(settings);
+  }
+  return settings;
+}
+function v36Statements() {
+  const byPeriod = {};
+  for (const r of records) {
+    const period = String(r.created_at || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(period)) continue;
+    const entry = byPeriod[period] ??= { period, records: 0,
+      pending_minor: 0, settled_claimed_minor: 0 };
+    entry.records += 1;
+    if (Number.isSafeInteger(r.amount_minor)) {
+      if (v35SettledClaimed(r))
+        entry.settled_claimed_minor += r.amount_minor;
+      else entry.pending_minor += r.amount_minor;
+    }
+  }
+  return Object.values(byPeriod).sort((a, b) =>
+    b.period.localeCompare(a.period));
+}
+function v36StatementDetail(period) {
+  const activity = v35ActivityView(10000).recent
+    .filter((a) => String(a.created_at || '').startsWith(period));
+  const canonical = JSON.stringify(activity);
+  return { period, currency: 'USD', activity,
+    records: activity.length,
+    pending_minor: activity.filter((a) => !a.external_settled_claimed)
+      .reduce((n, a) => n + (a.amount_minor || 0), 0),
+    settled_claimed_minor: activity
+      .filter((a) => a.external_settled_claimed)
+      .reduce((n, a) => n + (a.amount_minor || 0), 0),
+    sha256: v36Hash(canonical),
+    delivery_status: 'not_delivered_pending_channel',
+    external_statement_match_claimed: false };
+}
+function v36Functions() {
+  const fn = (id, label, page, endpoints, status) =>
+    ({ id, label, page, endpoints, operation_status: status });
+  return [
+    fn('dashboard', 'Home', '/superwoman/dashboard',
+      ['GET /v1/superwoman/blueprint-v36',
+       'GET /v1/superwoman/dashboard-v35'], 'available'),
+    fn('send', 'Send', '/superwoman/send',
+      ['POST /v1/superwoman/welcome-send-out',
+       'POST /v1/superwoman/complete-out-v34/dispatch',
+       'POST /v1/superwoman/internal-send',
+       'POST /v1/superwoman/external-send'],
+      'available_pending_destination_evidence'),
+    fn('request', 'Request', '/superwoman/request',
+      ['POST /v1/superwoman/blueprint/requests',
+       'GET /v1/superwoman/blueprint/requests'],
+      'available_pending_payer_payment_evidence'),
+    fn('receive', 'Receive', '/superwoman/blueprint#receive',
+      ['GET /v1/superwoman/blueprint/receive',
+       'POST /v1/superwoman/welcome-routing-account/direct-deposit-enroll'],
+      'available_pending_incoming_credit_evidence'),
+    fn('activity', 'Activity', '/superwoman/activity',
+      ['GET /v1/superwoman/blueprint/activity',
+       'GET /v1/superwoman/blueprint/activity/:id'], 'available'),
+    fn('wallet', 'Wallet', '/superwoman/wallet',
+      ['GET /v1/superwoman/blueprint/wallet',
+       'GET /v1/wallet/readiness',
+       'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
+       'POST /v1/superwoman/welcome-routing-account/bind-real-numbers'],
+      'available_masked_bind'),
+    fn('balance', 'Balance', '/superwoman/dashboard',
+      ['GET /v1/superwoman/blueprint/balance'], 'available'),
+    fn('transfer_in', 'Transfer in', '/superwoman/send',
+      ['POST /v1/superwoman/welcome-transfer-in'], 'available_inside_gmm'),
+    fn('transfer_out', 'Transfer out', '/superwoman/send',
+      ['POST /v1/superwoman/welcome-send-out',
+       'POST /v1/superwoman/complete-out-v34/dispatch'],
+      'available_pending_destination_evidence'),
+    fn('pay_bill', 'Pay bill', '/superwoman/blueprint#pay-bill',
+      ['POST /v1/superwoman/blueprint/bill-payments',
+       'GET /v1/superwoman/blueprint/bill-payments'],
+      'available_pending_payee_credit_evidence'),
+    fn('checkout', 'Checkout', '/superwoman/blueprint#checkout',
+      ['POST /v1/superwoman/blueprint/checkout-orders',
+       'GET /v1/superwoman/blueprint/checkout-orders'],
+      'available_pending_merchant_acceptance_evidence'),
+    fn('invoices', 'Invoices', '/superwoman/blueprint#invoices',
+      ['POST /v1/superwoman/blueprint/invoices',
+       'GET /v1/superwoman/blueprint/invoices'],
+      'available_pending_payment_evidence'),
+    fn('payment_links', 'Payment links', '/superwoman/blueprint#payment-links',
+      ['POST /v1/superwoman/blueprint/payment-links',
+       'GET /v1/superwoman/blueprint/payment-links', 'GET /pay/:token'],
+      'available_pending_public_checkout_setup'),
+    fn('contacts', 'Contacts', '/superwoman/blueprint#contacts',
+      ['POST /v1/superwoman/blueprint/contacts',
+       'GET /v1/superwoman/blueprint/contacts'], 'available_masked'),
+    fn('notifications', 'Notifications', '/superwoman/blueprint#notifications',
+      ['GET /v1/superwoman/blueprint/notifications',
+       'POST /v1/superwoman/blueprint/notifications/:id/read'],
+      'available_in_app_external_delivery_pending'),
+    fn('statements', 'Statements', '/superwoman/blueprint#statements',
+      ['GET /v1/superwoman/blueprint/statements',
+       'GET /v1/superwoman/blueprint/statements/:period'],
+      'available_delivery_pending'),
+    fn('disputes', 'Disputes', '/superwoman/blueprint#disputes',
+      ['POST /v1/superwoman/blueprint/disputes',
+       'GET /v1/superwoman/blueprint/disputes'],
+      'available_pending_evidence'),
+    fn('refunds', 'Refunds', '/superwoman/blueprint#refunds',
+      ['POST /v1/superwoman/blueprint/refunds',
+       'GET /v1/superwoman/blueprint/refunds'],
+      'available_pending_bound_refund_credit'),
+    fn('recurring', 'Recurring', '/superwoman/blueprint#recurring',
+      ['POST /v1/superwoman/blueprint/recurring',
+       'GET /v1/superwoman/blueprint/recurring'],
+      'available_pending_charge_evidence'),
+    fn('savings_goals', 'Savings goals', '/superwoman/blueprint#savings-goals',
+      ['POST /v1/superwoman/blueprint/savings-goals',
+       'POST /v1/superwoman/blueprint/savings-goals/:id/contribute'],
+      'available_inside_gmm'),
+    fn('crypto', 'Crypto', '/superwoman/blueprint#crypto',
+      ['GET /v1/superwoman/blueprint/crypto'],
+      'pending_setup_not_held'),
+    fn('cards', 'Cards', '/superwoman/cards',
+      ['GET /v1/superwoman/cards',
+       'GET /v1/superwoman/complete-out-v34/cards',
+       'POST /v1/superwoman/complete-out-v34/cards/bind'],
+      'available_pending_issuer_network_evidence'),
+    fn('settings', 'Settings', '/superwoman/blueprint#settings',
+      ['GET /v1/superwoman/blueprint/settings',
+       'POST /v1/superwoman/blueprint/settings'], 'available'),
+    fn('profile', 'Profile', '/superwoman/blueprint#settings',
+      ['GET /v1/superwoman/blueprint/profile'], 'available_masked'),
+    fn('security', 'Security', '/superwoman/blueprint#settings',
+      ['GET /v1/superwoman/blueprint/security'], 'available'),
+    fn('help', 'Help', '/superwoman/blueprint#help',
+      ['GET /v1/superwoman/blueprint/help'], 'available'),
+  ];
+}
+function v36CryptoView() {
+  return { label: 'Crypto', status: 'pending_setup_not_held',
+    holdings: [], balance_minor: null, balance_claimed: false,
+    buy_sell_convert_available: false,
+    exact_gate: 'No crypto custody, pricing, or trading setup is bound; ' +
+      'no holdings are held or claimed.',
+    truth_rule: 'truthful_pending_no_fake_holdings' };
+}
+function v36ProfileView(status) {
+  const settings = v36Settings();
+  return { label: 'Profile', display_name: 'Superwoman',
+    account_label: 'GMM', outside_account_label:
+      'Welcome to Any and Everything Banking',
+    email: null,
+    email_masked: settings.profile_email_masked || null,
+    email_status: settings.profile_email_masked
+      ? 'entered_masked_hash_only' : 'not_entered_not_invented',
+    phone: null,
+    phone_masked: settings.profile_phone_masked || null,
+    phone_status: settings.profile_phone_masked
+      ? 'entered_masked_hash_only' : 'not_entered_not_invented',
+    profile_update_endpoint: 'POST /v1/superwoman/blueprint/settings',
+    gmm_numbers: status.gmm_numbers,
+    welcome_numbers: status.welcome_numbers,
+    station_workers_remaining: 14 };
+}
+function v36SecurityView() {
+  return { label: 'Security',
+    authentication: 'dynamic_workload_identity_no_static_keys',
+    static_keys: false, numbers_masked_only: true,
+    full_numbers_stored: false, pan_cvv_stored: false,
+    evidence_object: evidenceObjectGateView(),
+    session_management: { status: 'identity_proven_this_request',
+      authentication: 'dynamic_workload_identity_no_static_keys',
+      checked_at: new Date().toISOString() },
+    persistence: persistenceReadiness() };
+}
+function v36HelpView() {
+  return { label: 'Help', topics: [
+    { id: 'send', label: 'Send money', page: '/superwoman/send' },
+    { id: 'request', label: 'Request money', page: '/superwoman/request' },
+    { id: 'wallet', label: 'Wallet and bank numbers',
+      page: '/superwoman/wallet' },
+    { id: 'activity', label: 'Activity and transaction detail',
+      page: '/superwoman/activity' },
+    { id: 'cards', label: 'Cards', page: '/superwoman/cards' },
+    { id: 'disputes', label: 'Disputes and refunds',
+      page: '/superwoman/blueprint#disputes' },
+    { id: 'pending', label: 'Pending items and exact gates',
+      page: '/superwoman/dashboard#gates' }] };
+}
+function v36BlueprintView() {
+  const dashboard = v35DashboardView();
+  const status = dashboard.complete_out_v34;
+  return { build: BUILD, copycatting: true,
+    preflight: dashboard.preflight,
+    readiness_status: dashboard.preflight.status,
+    ready: dashboard.preflight.ready,
+    copycat_of: 'paypal_whole_blueprint_layout_function_capabilities_operation_patterns',
+    identity_only: 'gmm_welcome', paypal_authority: false,
+    paypal_partnership: false, partnership: false,
+    model: dashboard.model, system_identity: SYSTEM_IDENTITY,
+    bosses: dashboard.bosses, station_workers: dashboard.station_workers,
+    functions: v36Functions(), counts: v36Counts(),
+    balances: dashboard.balances, wallet: dashboard.wallet,
+    activity: dashboard.activity,
+    capabilities: dashboard.capabilities,
+    pending_gates: dashboard.pending_gates,
+    receive: { label: 'Receive',
+      gmm_numbers: status.gmm_numbers,
+      welcome_numbers: status.welcome_numbers,
+      direct_deposit_endpoint:
+        'POST /v1/superwoman/welcome-routing-account/direct-deposit-enroll',
+      request_endpoint: 'POST /v1/superwoman/blueprint/requests',
+      payment_link_endpoint: 'POST /v1/superwoman/blueprint/payment-links',
+      incoming_credit_claimed_minor: 0,
+      status: 'pending_incoming_credit_evidence' },
+    crypto: v36CryptoView(),
+    settings: (() => { const { profile_email_hash, profile_phone_hash,
+      ...rest } = v36Settings(); return rest; })(),
+    profile: v36ProfileView(status),
+    security: v36SecurityView(), help: v36HelpView(),
+    statements: v36Statements(),
+    notifications: v36Coll('notifications').slice(-20).reverse(),
+    components: { architectures_total: 31,
+      architectures_role:
+        'capabilities_filling_missing_empty_slots_configured_only_where_used',
+      modules_total: Object.keys(V27_MODULES).length,
+      functions_total: v36Functions().length,
+      bosses: { gmm: 'inside', superwoman: 'controls_everything',
+        welcome: 'outside_recognition_third_party_external_bank' },
+      station_workers: { original: 15, converted_to_welcome: 1,
+        remaining: 14,
+        cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger' },
+      model: 'gmm_inside_superwoman_controls_welcome_outside_to_destination',
+      missing_message_rule:
+        'every_missing_pending_message_traces_to_incomplete_wiring_fixed_or_genuine_external_input_evidence_gate_upfront' },
+    phone_client: { sections: [...V36_PHONE_SECTIONS],
+      section_endpoint: 'GET/POST /v1/superwoman/blueprint-v36/{section}',
+      actions: V36_PHONE_ACTIONS,
+      truth_rule: 'alias_dispatches_to_existing_blueprint_handlers_authorized_no_fake_settled' },
+    endpoints: { blueprint_json: 'GET /v1/superwoman/blueprint-v36',
+      blueprint_section_alias:
+        'GET/POST /v1/superwoman/blueprint-v36/{section}',
+      blueprint_page: 'GET /superwoman/blueprint',
+      request_page: 'GET /superwoman/request',
+      activity_page: 'GET /superwoman/activity',
+      wallet_page: 'GET /superwoman/wallet',
+      dashboard_page: 'GET /superwoman/dashboard',
+      dashboard_json: 'GET /v1/superwoman/dashboard-v35' },
+    truth_rule: 'whole_blueprint_gmm_welcome_identity_only_paypal_authority_false_no_partnership_no_fake_settled_no_fake_credited_no_fake_spendable' };
+}
+function v36ActivityDetail(id) {
+  const found = v35ActivityView(10000).recent
+    .find((a) => a.id === id || a.reference === id);
+  if (!found) return null;
+  const raw = records.find((r) => r.id === found.id);
+  return { build: BUILD, label: 'Transaction',
+    transaction: found, journal: (raw && raw.journal) || [],
+    blueprint_kind: (raw && raw.blueprint_kind) || null,
+    blueprint_record_id: (raw && raw.blueprint_record_id) || null,
+    settled_claimed: found.external_settled_claimed,
+    credited_minor_claimed: found.destination_credited_minor_claimed };
+}
+async function handleV36Blueprint(req, res, rest, bodyOverride) {
+  if (!authorize(req, res)) return;
+  const parts = String(rest || '').split('/').filter(Boolean);
+  const slug = parts[0] || '';
+  if (!slug && req.method === 'GET')
+    return sendJson(res, 200, v36BlueprintView());
+  if (slug === 'activity' && req.method === 'GET' && parts.length === 1) {
+    const url = new URL(req.url, 'http://station');
+    const limit = Math.min(200, Math.max(1,
+      Number(url.searchParams.get('limit')) || 50));
+    return sendJson(res, 200, { build: BUILD, label: 'Activity',
+      ...v35ActivityView(limit) });
+  }
+  if (slug === 'activity' && req.method === 'GET' && parts.length === 2) {
+    const detail = v36ActivityDetail(parts[1]);
+    if (!detail) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+    return sendJson(res, 200, detail);
+  }
+  if (slug === 'balance' && req.method === 'GET') {
+    const dashboard = v35DashboardView();
+    return sendJson(res, 200, { build: BUILD, label: 'Balance',
+      balances: dashboard.balances,
+      pending_gates: dashboard.pending_gates });
+  }
+  if (slug === 'wallet' && req.method === 'GET') {
+    const dashboard = v35DashboardView();
+    return sendJson(res, 200, { build: BUILD, label: 'Wallet',
+      wallet: dashboard.wallet, balances: dashboard.balances,
+      bind_bank_endpoints: {
+        gmm: 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
+        welcome:
+          'POST /v1/superwoman/welcome-routing-account/bind-real-numbers' },
+      cards_page: '/superwoman/cards' });
+  }
+  if (slug === 'receive' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD,
+      receive: v36BlueprintView().receive });
+  if (slug === 'transfer' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD, label: 'Transfer',
+      transfer_in: { endpoint: 'POST /v1/superwoman/welcome-transfer-in',
+        status: 'available_inside_gmm' },
+      transfer_out: { endpoints: [
+        'POST /v1/superwoman/welcome-send-out',
+        'POST /v1/superwoman/complete-out-v34/dispatch'],
+        status: 'available_pending_destination_evidence' },
+      status_endpoint: 'POST /v1/superwoman/welcome-send-out/status' });
+  if (slug === 'crypto' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD, crypto: v36CryptoView() });
+  if (slug === 'crypto' && req.method === 'POST')
+    return sendJson(res, 422, { error: 'CRYPTO_PENDING_SETUP',
+      crypto: v36CryptoView(), message: 'Nothing bought, sold, or held.' });
+  if (slug === 'settings' && req.method === 'GET') {
+    const { profile_email_hash, profile_phone_hash, ...settingsView } =
+      v36Settings();
+    return sendJson(res, 200, { build: BUILD, label: 'Settings',
+      settings: settingsView });
+  }
+  if (slug === 'settings' && req.method === 'POST') {
+    const body = bodyOverride || await v36ReadJson(req, res);
+    if (!body || !v36RequireAuthorized(body, res)) return;
+    const settings = v36Settings();
+    const prefs = isPlainObject(body.notification_preferences)
+      ? body.notification_preferences : {};
+    for (const channel of ['in_app', 'email', 'sms'])
+      if (typeof prefs[channel] === 'boolean')
+        settings.notification_preferences[channel] = prefs[channel];
+    // Profile contact wiring: masked + hash only, raw never stored.
+    const profile = isPlainObject(body.profile) ? body.profile : body;
+    if (typeof profile.email === 'string' && profile.email.trim()) {
+      if (!emailValid(profile.email.trim()))
+        return sendJson(res, 422, { error: 'EMAIL_INVALID',
+          message: 'Nothing stored.' });
+      settings.profile_email_masked =
+        v36MaskContact(profile.email.trim());
+      settings.profile_email_hash =
+        v36Hash(profile.email.trim().toLowerCase());
+    }
+    if (typeof profile.phone === 'string' && profile.phone.trim()) {
+      if (digits(profile.phone).length < 7)
+        return sendJson(res, 422, { error: 'PHONE_INVALID',
+          message: 'Nothing stored.' });
+      settings.profile_phone_masked = v36MaskContact(profile.phone);
+      settings.profile_phone_hash =
+        v36Hash(digits(profile.phone));
+    }
+    settings.updated_at = new Date().toISOString();
+    saveRecords();
+    const { profile_email_hash: _eh, profile_phone_hash: _ph,
+      ...settingsOut } = settings;
+    return sendJson(res, 200, { build: BUILD, label: 'Settings',
+      settings: settingsOut,
+      external_delivery_claimed: false });
+  }
+  if (slug === 'profile' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD,
+      profile: v36ProfileView(v34StatusView()) });
+  if (slug === 'security' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD,
+      security: v36SecurityView() });
+  if (slug === 'help' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD, help: v36HelpView() });
+  if (slug === 'statements' && req.method === 'GET' &&
+      parts.length === 1)
+    return sendJson(res, 200, { build: BUILD, label: 'Statements',
+      statements: v36Statements() });
+  if (slug === 'statements' && req.method === 'GET' &&
+      parts.length === 2) {
+    if (!/^\d{4}-\d{2}$/.test(parts[1]))
+      return sendJson(res, 422, { error: 'PERIOD_INVALID' });
+    return sendJson(res, 200, { build: BUILD, label: 'Statement',
+      statement: v36StatementDetail(parts[1]) });
+  }
+  if (slug === 'notifications' && req.method === 'GET')
+    return sendJson(res, 200, { build: BUILD, label: 'Notifications',
+      notifications: [...v36Coll('notifications')].reverse(),
+      unread: v36Coll('notifications').filter((n) => !n.read).length,
+      external_delivery_claimed: false });
+  if (slug === 'notifications' && req.method === 'POST' &&
+      parts[1] === 'read-all') {
+    const body = bodyOverride || await v36ReadJson(req, res);
+    if (!body || !v36RequireAuthorized(body, res)) return;
+    for (const note of v36Coll('notifications')) note.read = true;
+    saveRecords();
+    return sendJson(res, 200, { build: BUILD, unread: 0 });
+  }
+  if (slug === 'notifications' && req.method === 'POST' &&
+      parts.length === 3 && parts[2] === 'read') {
+    const body = bodyOverride || await v36ReadJson(req, res);
+    if (!body || !v36RequireAuthorized(body, res)) return;
+    const note = v36Coll('notifications').find((n) => n.id === parts[1]);
+    if (!note) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+    note.read = true;
+    note.updated_at = new Date().toISOString();
+    saveRecords();
+    return sendJson(res, 200, { build: BUILD, notification: note });
+  }
+  const cfg = V36_KINDS[slug];
+  if (!cfg) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  if (req.method === 'GET' && parts.length === 1) {
+    const list = v36Coll(cfg.collection)
+      .filter((r) => r.status !== 'deleted')
+      .map((r) => v36RecordView(cfg, r));
+    return sendJson(res, 200, { build: BUILD, label: cfg.label,
+      kind: cfg.kind, total: list.length, records: list });
+  }
+  if (req.method === 'POST' && parts.length === 1)
+    return handleV36Create(req, res, slug, cfg, bodyOverride);
+  if (req.method === 'GET' && parts.length === 2) {
+    const { record } = v36Find(slug, parts[1]);
+    if (!record || record.status === 'deleted')
+      return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+    return sendJson(res, 200, v36RecordView(cfg, record));
+  }
+  if (req.method === 'POST' && parts.length === 3)
+    return handleV36Action(req, res, slug, parts[1], parts[2],
+      bodyOverride);
+  return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+}
+// Phone 1047 blueprint-v36 section alias: the phone client reads
+// GET /v1/superwoman/blueprint-v36/{section} and acts with POST to the
+// same path (superwoman_authorized, action, amount_minor,
+// recipient_name/contact, note, reference_id, routing+account only
+// when typed, idempotency_key). These aliases dispatch to the existing
+// blueprint/welcome handlers above; they add no new money path, store
+// no full routing/account (masked last4 / encrypted enrollment only),
+// and claim no settled/credited/spendable without bound evidence.
+const V36_PHONE_SECTIONS = Object.freeze([
+  'dashboard', 'send', 'request', 'receive', 'activity', 'wallet',
+  'transfer', 'bill-pay', 'checkout', 'invoices', 'payment-links',
+  'contacts', 'notifications', 'statements', 'disputes', 'refunds',
+  'recurring', 'savings', 'settings', 'security', 'help']);
+const V36_PHONE_ACTIONS = Object.freeze({
+  dashboard: ['refresh', 'overview', 'dashboard'], send: ['send'],
+  request: ['create_request'], receive: ['create_receive'],
+  activity: ['detail'], wallet: ['add_bank'], transfer: ['transfer'],
+  'bill-pay': ['pay_bill'], checkout: ['checkout'],
+  invoices: ['create_invoice'], 'payment-links': ['create_link'],
+  contacts: ['add_contact'], notifications: ['mark_read'],
+  statements: ['request_statement'], disputes: ['open_dispute'],
+  refunds: ['refund'], recurring: ['create_recurring'],
+  savings: ['transfer_to_savings'], settings: ['update_settings'],
+  security: ['security_check'], help: ['contact_support'] });
+const V36_PHONE_GET_SLUGS = Object.freeze({
+  request: 'requests', receive: 'receive', activity: 'activity',
+  wallet: 'wallet', transfer: 'transfer', 'bill-pay': 'bill-payments',
+  checkout: 'checkout-orders', invoices: 'invoices',
+  'payment-links': 'payment-links', contacts: 'contacts',
+  notifications: 'notifications', statements: 'statements',
+  disputes: 'disputes', refunds: 'refunds', recurring: 'recurring',
+  savings: 'savings-goals', settings: 'settings', security: 'security',
+  help: 'help' });
+
+// Every authorized phone-section answer carries the same preflight
+// truth (NOT_READY + exact blockers) and its section/action, whichever
+// existing handler produced it. No section can present Ready while a
+// known gate blocks.
+function v36AliasResponse(res, section) {
+  const fake = { destroyed: false, writableEnded: false,
+    _action: null, _code: 200,
+    setAction(action) { this._action = action; },
+    writeHead(code) { this._code = code; },
+    end(body) {
+      if (this.writableEnded) return;
+      this.writableEnded = true;
+      let obj = null;
+      try { obj = JSON.parse(body); } catch {}
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj))
+        return sendJson(res, this._code, { error: 'INVALID_RESPONSE' });
+      if (!obj.section) obj.section = section;
+      if (this._action && !obj.action) obj.action = this._action;
+      if (!obj.preflight) obj.preflight = v36Preflight();
+      if (!obj.readiness_status)
+        obj.readiness_status = obj.preflight.status;
+      if (obj.ready === undefined) obj.ready = obj.preflight.ready;
+      return sendJson(res, this._code, obj);
+    } };
+  return fake;
+}
+async function handleV36BlueprintAlias(req, res, sectionRaw) {
+  if (!authorize(req, res)) return;
+  const section = String(sectionRaw || '').trim().toLowerCase();
+  const out = v36AliasResponse(res, section);
+  if (!V36_PHONE_SECTIONS.includes(section))
+    return sendJson(out, 404, { error: 'BLUEPRINT_SECTION_NOT_FOUND',
+      sections: [...V36_PHONE_SECTIONS],
+      section_endpoint: 'GET/POST /v1/superwoman/blueprint-v36/{section}' });
+  if (req.method === 'GET') {
+    if (section === 'dashboard')
+      return sendJson(out, 200, { ...v35DashboardView(),
+        section, label: 'Home',
+        blueprint_json: 'GET /v1/superwoman/blueprint-v36' });
+    if (section === 'send') {
+      const dashboard = v35DashboardView();
+      return sendJson(out, 200, { build: BUILD, section, label: 'Send',
+        status: v36Preflight().status,
+        operation_status: 'available_pending_destination_evidence',
+        balances: dashboard.balances, wallet: dashboard.wallet,
+        pending_gates: dashboard.pending_gates,
+        endpoints: ['POST /v1/superwoman/welcome-send-out',
+          'POST /v1/superwoman/complete-out-v34/dispatch',
+          'POST /v1/superwoman/internal-send',
+          'POST /v1/superwoman/external-send'],
+        alias_endpoint: 'POST /v1/superwoman/blueprint-v36/send',
+        settled_claimed: false, credited_minor_claimed: 0,
+        spendable_outside_claimed: false,
+        truth_rule: 'send_reserves_pending_destination_recognition_credit_only_on_bound_evidence_no_fake_settled' });
+    }
+    if (section === 'receive') {
+      const cfg = V36_KINDS['payment-links'];
+      const links = v36Coll(cfg.collection)
+        .filter((r) => r.status !== 'deleted')
+        .map((r) => v36RecordView(cfg, r));
+      return sendJson(out, 200, { build: BUILD, section,
+        label: 'Receive', receive: v36BlueprintView().receive,
+        payment_links: links, total: links.length,
+        incoming_credit_claimed_minor: 0,
+        status: 'pending_incoming_credit_evidence',
+        settled_claimed: false, credited_minor_claimed: 0 });
+    }
+    if (section === 'savings') {
+      const cfg = V36_KINDS['savings-goals'];
+      const goals = v36Coll(cfg.collection)
+        .filter((r) => r.status !== 'deleted')
+        .map((r) => v36RecordView(cfg, r));
+      return sendJson(out, 200, { build: BUILD, section,
+        label: 'Savings', balances: v35DashboardView().balances,
+        savings_saved_minor_total: goals.reduce((n, g) =>
+          n + (g.saved_minor || 0), 0),
+        total: goals.length, records: goals,
+        external_settled_claimed: false,
+        truth_rule: 'savings_moves_inside_gmm_only_external_settled_not_claimed' });
+    }
+    return handleV36Blueprint(req, out, V36_PHONE_GET_SLUGS[section]);
+  }
+  if (req.method !== 'POST')
+    return sendJson(out, 405, { error: 'METHOD_NOT_ALLOWED',
+      section, allowed_methods: ['GET', 'POST'] });
+  const body = await v36ReadJson(req, out);
+  if (!body || !v36RequireAuthorized(body, out)) return;
+  const action = String(body.action || '').trim();
+  out.setAction(action || null);
+  const allowed = V36_PHONE_ACTIONS[section] || [];
+  if (!allowed.includes(action))
+    return sendJson(out, 422, { error: 'ACTION_NOT_SUPPORTED',
+      section, action: action || null, allowed_actions: [...allowed],
+      message: 'Nothing created, nothing moved.' });
+  // Destination numbers travel only in this same request. Extract,
+  // clear from the body, and pass only masked last4 to record flows;
+  // send/transfer/wallet use the existing encrypted enrollment doors.
+  const routingNumber = digits(body.routing_number || '');
+  const rawAccount = digits(body.account_number || '');
+  body.routing_number = ''; body.account_number = '';
+  const last4 = rawAccount.length >= 4 ? rawAccount.slice(-4) : undefined;
+  const stationBody = { superwoman_authorized: true,
+    idempotency_key: body.idempotency_key,
+    amount_minor: body.amount_minor, note: body.note,
+    reference_id: body.reference_id,
+    counterparty_name: body.recipient_name,
+    recipient_name: body.recipient_name,
+    merchant_name: body.recipient_name, payee_name: body.recipient_name,
+    contact: body.recipient_contact, account_last4: last4,
+    destination_last4: last4, due_date: body.due_date,
+    interval: body.interval,
+    notification_preferences: body.notification_preferences };
+  if (section === 'dashboard')
+    return sendJson(out, 200, { ...v36BlueprintView(), section, action });
+  if (section === 'send' || section === 'transfer') {
+    // Same core as POST /v1/superwoman/welcome-send-out: Welcome
+    // debited into destination clearing, pending destination
+    // recognition, external settled/credited claimed only on bound
+    // evidence. Transfer alias is transfer-out to the typed
+    // destination; transfer-in stays on its existing endpoint.
+    const sendBlockers = [];
+    if (!Number.isSafeInteger(body.amount_minor) ||
+        body.amount_minor <= 0 || body.amount_minor > 100000000)
+      sendBlockers.push(v36SendBlocker('INVALID_AMOUNT_MINOR',
+        'Amount must be a positive USD amount in minor units.'));
+    const key = String(req.headers['idempotency-key'] ||
+      body.idempotency_key || '').trim();
+    if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(key))
+      sendBlockers.push(v36SendBlocker('IDEMPOTENCY_KEY_REQUIRED',
+        'A fresh idempotency key is required for this send.'));
+    if (!v36Text(body.recipient_name, 120))
+      sendBlockers.push(v36SendBlocker('RECIPIENT_NAME_REQUIRED',
+        'Recipient name is required.'));
+    if (!routingNumber && !rawAccount)
+      sendBlockers.push(v36SendBlocker(
+        'DESTINATION_FULL_ACCOUNT_REQUIRED',
+        'Type routing + full destination account number in this ' +
+        'same request; last4 alone cannot know the destination.'));
+    else {
+      if (!abaRoutingValid(routingNumber))
+        sendBlockers.push(v36SendBlocker('ROUTING_NUMBER_INVALID',
+          'Routing number must be a valid 9-digit ABA number.'));
+      if (!/^\d{4,17}$/.test(rawAccount))
+        sendBlockers.push(v36SendBlocker('ACCOUNT_NUMBER_INVALID',
+          'Account number must be 4-17 digits.'));
+    }
+    if (Number.isSafeInteger(body.amount_minor) &&
+        body.amount_minor > 0 &&
+        welcomeAccount().balance_minor < body.amount_minor)
+      sendBlockers.push(v36SendBlocker('WELCOME_BALANCE_INSUFFICIENT',
+        'Welcome balance is below this amount. Move money into ' +
+        'Welcome first.'));
+    if (sendBlockers.length)
+      return sendJson(out, sendBlockers.some((b) =>
+          b.error === 'WELCOME_BALANCE_INSUFFICIENT') ? 409 : 422,
+        { error: sendBlockers[0].error, blockers: sendBlockers,
+          preflight_blocked: true, section, action,
+          alias_of: 'POST /v1/superwoman/welcome-send-out',
+          settled_claimed: false, credited_minor_claimed: 0,
+          spendable_outside_claimed: false,
+          destination_last4: rawAccount.length >= 4
+            ? rawAccount.slice(-4) : null,
+          enrolled_destination: null,
+          message: 'Preflight blocked this send before any reserve ' +
+            'or enrollment. Nothing reserved, nothing enrolled, ' +
+            'nothing moved, nothing faked.' });
+    const venmo = validateVenmoHandle(body.recipient_contact || '');
+    const result = welcomeInstitutionSendOut({
+      amountMinor: body.amount_minor,
+      recipientName: v36Text(body.recipient_name, 120),
+      venmoHandleMasked: venmo.valid ? venmo.masked : null,
+      routingNumber, rawAccount, externalAccountToken: '',
+      accountType: 'checking', idempotencyKey: key,
+      intentPrefix: section === 'send' ? 'welcome-send-out'
+        : 'blueprint-v36-transfer',
+      via: section === 'send' ? 'blueprint_v36_send_alias'
+        : 'blueprint_v36_transfer_alias' });
+    return sendJson(out, result.http, { ...result.payload,
+      section, action,
+      alias_of: 'POST /v1/superwoman/welcome-send-out',
+      settled_claimed: !!(result.payload.external_settled &&
+        result.payload.provider_reference),
+      credited_minor_claimed: result.payload.external_settled
+        ? (result.payload.destination_credited_minor || 0) : 0,
+      spendable_outside_claimed: false });
+  }
+  if (section === 'wallet') {
+    // Add bank enrolls the typed destination encrypted (masked last4
+    // only). It never binds/overwrites GMM or Welcome numbers and
+    // claims no bank verification or balance.
+    if (!v36Text(body.recipient_name, 120))
+      return sendJson(out, 422, { error: 'COUNTERPARTY_REQUIRED',
+        section, action, message: 'Nothing enrolled.' });
+    if (!abaRoutingValid(routingNumber))
+      return sendJson(out, 422, { error: 'ROUTING_NUMBER_INVALID',
+        section, action, message: 'Nothing enrolled, nothing invented.' });
+    if (!/^\d{4,17}$/.test(rawAccount))
+      return sendJson(out, 422, { error: 'ACCOUNT_NUMBER_INVALID',
+        section, action, message: 'Nothing enrolled, nothing invented.' });
+    const fingerprint = destinationAccountFingerprint(routingNumber,
+      rawAccount);
+    const existed = (collections.destinations || [])
+      .some((d) => d && d.fingerprint === fingerprint);
+    const dest = enrollDestinationInRequest({
+      kind: 'external_bank_account',
+      recipientName: v36Text(body.recipient_name, 120),
+      venmoHandleMasked: null, routingNumber,
+      accountNumber: rawAccount, accountType: 'checking' });
+    if (!dest)
+      return sendJson(out, 503, {
+        error: 'DESTINATION_ENCRYPTION_NOT_CONFIGURED', section, action,
+        message: 'Nothing stored, nothing enrolled.' });
+    return sendJson(out, existed ? 200 : 201, { build: BUILD,
+      section, action, label: 'Wallet',
+      status: 'bank_enrolled_encrypted_masked_pending_bank_verification',
+      duplicate: existed, enrolled_destination: destinationView(dest),
+      wallet: v35DashboardView().wallet, balance_moved_minor: 0,
+      bank_verification_claimed: false, settled_claimed: false,
+      credited_minor_claimed: 0, spendable_outside_claimed: false,
+      exact_gate: 'Bank ownership/balance not verified; numbers are ' +
+        'encrypted at rest and shown masked last4 only. GMM/Welcome ' +
+        'bound numbers were not changed.' });
+  }
+  if (section === 'activity') {
+    const id = String(body.reference_id || '').trim();
+    if (!id)
+      return sendJson(out, 422, { error: 'REFERENCE_ID_REQUIRED',
+        section, action, message: 'Nothing changed.' });
+    const detail = v36ActivityDetail(id);
+    if (!detail)
+      return sendJson(out, 404, { error: 'RECORD_NOT_FOUND',
+        section, action });
+    return sendJson(out, 200, { ...detail, section, action });
+  }
+  if (section === 'notifications') {
+    const id = String(body.reference_id || '').trim();
+    if (!id)
+      return sendJson(out, 422, { error: 'REFERENCE_ID_REQUIRED',
+        section, action, message: 'Nothing changed.' });
+    if (id === 'all')
+      return handleV36Blueprint(req, out, 'notifications/read-all',
+        stationBody);
+    if (!/^[\w-]+$/.test(id))
+      return sendJson(out, 404, { error: 'RECORD_NOT_FOUND',
+        section, action });
+    return handleV36Blueprint(req, out,
+      'notifications/' + id + '/read', stationBody);
+  }
+  if (section === 'statements') {
+    const period = String(body.reference_id || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(period))
+      return sendJson(out, 422, { error: 'PERIOD_INVALID',
+        section, action, statements: v36Statements(),
+        message: 'Use a statement period reference like YYYY-MM. ' +
+          'Nothing delivered.' });
+    return sendJson(out, 200, { build: BUILD, section, action,
+      label: 'Statement', statement: v36StatementDetail(period),
+      delivery_claimed: false });
+  }
+  if (section === 'security')
+    return sendJson(out, 200, { build: BUILD, section, action,
+      label: 'Security', security: v36SecurityView(),
+      status: 'security_check_complete_no_change_made',
+      settled_claimed: false, credited_minor_claimed: 0 });
+  if (section === 'help') {
+    const note = v36Text(body.note, 300);
+    let supportRequest = null;
+    if (note) {
+      const key = String(body.idempotency_key || '').trim();
+      const id = 'gmm_support_' + v36Hash('support:' +
+        (key || note + ':' + Date.now())).slice(0, 24);
+      supportRequest = v36Coll('notifications')
+        .find((n) => n.id === id) || null;
+      if (!supportRequest) {
+        supportRequest = { id, kind: 'support_request',
+          record_id: null, title: 'Support request received',
+          note, channel: 'in_app', status: 'queued_not_delivered',
+          external_delivery_claimed: false, read: false,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString() };
+        v36Coll('notifications').push(supportRequest);
+        saveRecords();
+      }
+    }
+    return sendJson(out, 202, { build: BUILD, section, action,
+      label: 'Help', help: v36HelpView(),
+      support: { status: note
+          ? 'received_pending_response_channel'
+          : 'pending_support_note',
+        support_request_id: supportRequest ? supportRequest.id : null,
+        received_by_station_claimed: !!supportRequest,
+        message_sent_claimed: false, delivery_claimed: false,
+        note_received: !!note },
+      exact_gate: 'Support request is recorded in-app when a note is ' +
+        'sent; an external response channel is not bound, so no ' +
+        'reply delivery is claimed.' });
+  }
+  if (section === 'savings') {
+    // Move to savings: create/reuse the Savings goal for this
+    // idempotency key, then dispatch the existing contribute action
+    // (GMM checking -> goal inside GMM only, idempotent).
+    const key = v36IdempotencyKey(req, stationBody, out);
+    if (!key) return;
+    if (!Number.isSafeInteger(body.amount_minor) ||
+        body.amount_minor <= 0 || body.amount_minor > 100000000)
+      return sendJson(out, 422, { error: 'INVALID_AMOUNT_MINOR',
+        section, action, message: 'Nothing moved.' });
+    const cfg = V36_KINDS['savings-goals'];
+    const { record, replay } = v36CreateRecord(cfg,
+      { ...stationBody, title: 'Savings' }, key);
+    if (!replay) {
+      record.target_minor = body.amount_minor;
+      record.saved_minor = 0;
+      record.contributions = [];
+      v36CommitRecord(cfg, record, 'Savings goal created');
+    }
+    return handleV36Action(req, out, 'savings-goals', record.id,
+      'contribute', stationBody);
+  }
+  if (section === 'disputes' || section === 'refunds') {
+    const ref = String(body.reference_id || '').trim();
+    const original = ref ? records.find((r) =>
+      r.id === ref || r.reference === ref) : null;
+    if (section === 'disputes') {
+      if (ref && !original)
+        return sendJson(out, 404, { error: 'ORIGINAL_RECORD_NOT_FOUND',
+          section, action, message: 'Nothing created.' });
+      stationBody.original_record_id = original ? original.id : null;
+      if (!(Number.isSafeInteger(body.amount_minor) &&
+          body.amount_minor > 0) && original &&
+          Number.isSafeInteger(original.amount_minor))
+        stationBody.amount_minor = original.amount_minor;
+      stationBody.reason = v36Text(body.note, 300) ||
+        ('Dispute on ' + (ref || 'transaction'));
+      return handleV36Blueprint(req, out, 'disputes', stationBody);
+    }
+    stationBody.original_record_id = original ? original.id : ref;
+    return handleV36Blueprint(req, out, 'refunds', stationBody);
+  }
+  if (section === 'receive' || section === 'payment-links') {
+    stationBody.title = v36Text(body.note, 120) ||
+      (section === 'receive' ? 'Receive' : 'Payment link');
+    return handleV36Blueprint(req, out, 'payment-links', stationBody);
+  }
+  if (section === 'contacts') {
+    stationBody.name = body.recipient_name;
+    stationBody.amount_minor = 0;
+    return handleV36Blueprint(req, out, 'contacts', stationBody);
+  }
+  if (section === 'settings')
+    return handleV36Blueprint(req, out, 'settings', stationBody);
+  const slug = V36_PHONE_GET_SLUGS[section];
+  if (slug) return handleV36Blueprint(req, out, slug, stationBody);
+  return sendJson(out, 404, { error: 'BLUEPRINT_SECTION_NOT_FOUND',
+    section });
+}
+function v36PageShell(title, bodyHtml, script) {
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>' + title + '</title><style>' + GMM_PAGE_CSS +
+  '</style></head><body>' +
+  GMM_PAGE_NAV + '<main>' +
+  '<h1>' + title + '</h1>' +
+  '<div class="card"><label for="token">Sign-in</label>' +
+  '<input id="token" type="password" autocomplete="off"></div>' +
+  bodyHtml + '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
+  'var out=document.getElementById("out");' +
+  'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
+  'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
+  'function authHeaders(){return {"Authorization":"Bearer "+document.getElementById("token").value,"Content-Type":"application/json"};}' +
+  'function idem(){return "bp-"+Date.now()+"-"+Math.random().toString(16).slice(2,12);}' +
+  'async function call(method,path,body){var r=await fetch(path,{method:method,headers:authHeaders(),body:body?JSON.stringify(body):undefined});var j=await r.json().catch(function(){return {};});out.textContent=JSON.stringify({http_status:r.status,result:j},null,2);return {status:r.status,body:j};}' +
+  script + '</script></body></html>';
+  return html;
+}
+function v36SendHtml(res, html, code = 200) {
+  res.writeHead(code, {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  return res.end(html);
+}
+function handleSuperwomanRequestPage(req, res) {
+  const body = '<section class="card"><h2>Request money</h2>' +
+  '<label for="name">Name</label><input id="name" type="text" autocomplete="off">' +
+  '<label for="contact">Email, phone, or handle</label><input id="contact" type="text" autocomplete="off">' +
+  '<label for="amount">Amount (USD)</label><input id="amount" type="number" min="0.01" step="0.01">' +
+  '<label for="note">Note</label><input id="note" type="text" autocomplete="off">' +
+  '<button id="create" type="button">Request</button>' +
+  '<button id="list" class="secondary" type="button">Show requests</button>' +
+  '<div id="requests"></div></section>';
+  const script =
+  'document.getElementById("create").onclick=async function(){await call("POST","/v1/superwoman/blueprint/requests",{superwoman_authorized:true,idempotency_key:idem(),counterparty_name:document.getElementById("name").value,contact:document.getElementById("contact").value,amount_minor:Math.round(Number(document.getElementById("amount").value)*100),note:document.getElementById("note").value});};' +
+  'document.getElementById("list").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint/requests");document.getElementById("requests").innerHTML=(r.body.records||[]).map(function(x){return "<p><b>"+esc(x.counterparty_name||x.contact_masked||"Request")+"</b> "+money(x.amount_minor)+" &middot; "+esc(x.status)+"</p>";}).join("")||"No requests yet.";};';
+  return v36SendHtml(res, v36PageShell('Request', body, script));
+}
+function handleSuperwomanActivityPage(req, res) {
+  const body = '<section class="card"><h2>Activity</h2>' +
+  '<button id="list" type="button">Show activity</button>' +
+  '<div id="activitylist"></div>' +
+  '<label for="txid">Transaction ID or reference</label>' +
+  '<input id="txid" type="text" autocomplete="off">' +
+  '<button id="detail" class="secondary" type="button">Show transaction</button></section>';
+  const script =
+  'document.getElementById("list").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint/activity?limit=50");document.getElementById("activitylist").innerHTML=(r.body.recent||[]).map(function(a){return "<p><b>"+esc(a.recipient_name||a.capability||"Record")+"</b> "+money(a.amount_minor)+" &middot; "+esc(a.status)+" &middot; "+esc(a.reference||a.id||"")+"</p>";}).join("")||"No activity yet.";};' +
+  'document.getElementById("detail").onclick=async function(){await call("GET","/v1/superwoman/blueprint/activity/"+encodeURIComponent(document.getElementById("txid").value));};';
+  return v36SendHtml(res, v36PageShell('Activity', body, script));
+}
+function handleSuperwomanWalletPage(req, res) {
+  const body = '<section class="card"><h2>Wallet</h2>' +
+  '<button id="load" type="button">Show wallet</button>' +
+  '<div id="walletlist"></div>' +
+  '<p><a href="/superwoman/cards">Cards</a> &middot; ' +
+  '<a href="/superwoman/send">Bank numbers</a></p></section>';
+  const script =
+  'document.getElementById("load").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint/wallet");var w=r.body.wallet||{};' +
+  'var banks=(w.banks||[]).map(function(b){return "<p><b>"+esc(b.institution_name)+"</b>: "+(b.numbers_entered?("Routing ****"+esc(b.routing_last4)+" &middot; Account ****"+esc(b.account_last4)):"Numbers not entered")+"</p>";}).join("");' +
+  'var cards=((w.cards||{}).slots||[]).map(function(s){return "<p>Card "+s.slot+": "+esc(s.status)+(s.card_last4?" &middot; ****"+esc(s.card_last4):"")+"</p>";}).join("");' +
+  'document.getElementById("walletlist").innerHTML=banks+cards;};';
+  return v36SendHtml(res, v36PageShell('Wallet', body, script));
+}
+function handleSuperwomanBlueprintPage(req, res) {
+  const sections = [
+    ['receive', 'Receive', null],
+    ['invoices', 'Invoices', 'invoices'],
+    ['payment-links', 'Payment links', 'payment-links'],
+    ['pay-bill', 'Pay bill', 'bill-payments'],
+    ['checkout', 'Checkout', 'checkout-orders'],
+    ['disputes', 'Disputes', 'disputes'],
+    ['refunds', 'Refunds', 'refunds'],
+    ['recurring', 'Recurring', 'recurring'],
+    ['savings-goals', 'Savings goals', 'savings-goals'],
+    ['contacts', 'Contacts', 'contacts'],
+    ['notifications', 'Notifications', null],
+    ['statements', 'Statements', null],
+    ['crypto', 'Crypto', null],
+    ['settings', 'Settings', null],
+    ['help', 'Help', null],
+  ];
+  const body = '<div class="card"><button id="load" type="button">' +
+  'Show overview</button><div id="overview"></div></div>' +
+  '<div class="grid">' + sections.map(([anchor, label, slug]) =>
+    '<section class="card" id="' + anchor + '"><h2>' + label + '</h2>' +
+    (slug
+      ? '<label>Name or title<input data-f="name" type="text" autocomplete="off"></label>' +
+        '<label>Contact<input data-f="contact" type="text" autocomplete="off"></label>' +
+        '<label>Amount (USD)<input data-f="amount" type="number" min="0.01" step="0.01"></label>' +
+        '<label>Note<input data-f="note" type="text" autocomplete="off"></label>' +
+        (slug === 'disputes'
+          ? '<label>Reason<input data-f="reason" type="text" autocomplete="off"></label>' : '') +
+        (slug === 'refunds'
+          ? '<label>Original transaction ID<input data-f="original" type="text" autocomplete="off"></label>' : '') +
+        (slug === 'recurring'
+          ? '<label>Interval<select data-f="interval"><option>monthly</option><option>weekly</option><option>yearly</option></select></label>' : '') +
+        '<button type="button" data-create="' + slug + '">Create</button>' +
+        '<button type="button" class="secondary" data-list="' + slug + '">Show</button>' +
+        '<div data-out="' + slug + '"></div>'
+      : '<button type="button" class="secondary" data-info="' + anchor +
+        '">Show</button><div data-out="' + anchor + '"></div>') +
+    '</section>').join('') + '</div>';
+  const script =
+  'document.getElementById("load").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint-v36");var pf=r.body.preflight||{};document.getElementById("overview").innerHTML="<p><b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+"</p>"+((pf.display||{}).items||[]).map(function(x){return "<p>- "+esc(x)+"</p>";}).join("")+(r.body.functions||[]).map(function(f){return "<p><b>"+esc(f.label)+"</b></p>";}).join("");};' +
+  'document.querySelectorAll("[data-create]").forEach(function(btn){btn.onclick=async function(){var slug=btn.getAttribute("data-create");var card=btn.closest("section");function v(f){var el=card.querySelector("[data-f=\\""+f+"\\"]");return el?el.value:"";}' +
+  'var body={superwoman_authorized:true,idempotency_key:idem(),title:v("name"),counterparty_name:v("name"),name:v("name"),contact:v("contact"),amount_minor:Math.round(Number(v("amount"))*100),note:v("note"),reason:v("reason"),original_record_id:v("original")||undefined,interval:v("interval")||undefined};' +
+  'await call("POST","/v1/superwoman/blueprint/"+slug,body);};});' +
+  'document.querySelectorAll("[data-list]").forEach(function(btn){btn.onclick=async function(){var slug=btn.getAttribute("data-list");var r=await call("GET","/v1/superwoman/blueprint/"+slug);var el=document.querySelector("[data-out=\\""+slug+"\\"]");el.innerHTML=(r.body.records||[]).map(function(x){return "<p><b>"+esc(x.title||x.counterparty_name||x.kind)+"</b> "+money(x.amount_minor)+" &middot; "+esc(x.status)+"</p>";}).join("")||"Nothing yet.";};});' +
+  'document.querySelectorAll("[data-info]").forEach(function(btn){btn.onclick=async function(){var id=btn.getAttribute("data-info");var path=id==="receive"?"/v1/superwoman/blueprint/receive":id==="notifications"?"/v1/superwoman/blueprint/notifications":id==="statements"?"/v1/superwoman/blueprint/statements":id==="crypto"?"/v1/superwoman/blueprint/crypto":id==="settings"?"/v1/superwoman/blueprint/settings":"/v1/superwoman/blueprint/help";await call("GET",path);};});';
+  return v36SendHtml(res, v36PageShell('More', body, script));
+}
+async function handleV36PayCheckout(req, res, token) {
+  const link = v36Coll('payment_links')
+    .find((r) => r.token_hash === v36Hash(token));
+  if (!link || link.status === 'disabled' ||
+      link.status === 'cancelled')
+    return sendJson(res, 404, { error: 'PAYMENT_LINK_NOT_ACTIVE',
+      message: 'This link is not active. No payment taken.' });
+  const body = await v36ReadJson(req, res);
+  if (!body) return;
+  const key = String(req.headers['idempotency-key'] ||
+    body.idempotency_key || '').trim();
+  if (!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(key))
+    return sendJson(res, 400, { error: 'IDEMPOTENCY_KEY_REQUIRED',
+      message: 'No checkout order created, no payment taken.' });
+  const cfg = V36_KINDS['checkout-orders'];
+  const { record, replay } = v36CreateRecord(cfg, {
+    amount_minor: link.amount_minor, title: link.title,
+    counterparty_name: body.payer_name || body.name || 'Payer',
+    contact: body.payer_contact || body.contact || body.email,
+    note: body.note, reference_id: link.reference }, key);
+  if (replay)
+    return sendJson(res, 200, v36RecordView(cfg, record,
+      { idempotent_replay: true, payment_taken_claimed: false,
+        preflight: v36Preflight() }));
+  record.status = 'pending_payer_payment_evidence';
+  record.payment_link_id = link.id;
+  record.payment_link_reference = link.reference;
+  v36CommitRecord(cfg, record, 'Checkout order created');
+  return sendJson(res, 201, v36RecordView(cfg, record, {
+    payment_taken_claimed: false,
+    exact_gate: 'Checkout order is recorded. Payer payment method ' +
+      'and bound payer credit evidence are external; no payment ' +
+      'has been taken and no credit is claimed.',
+    preflight: v36Preflight() }));
+}
+function handleV36PayPage(req, res, token) {
+  const record = v36Coll('payment_links')
+    .find((r) => r.token_hash === v36Hash(token));
+  if (!record || record.status === 'disabled' ||
+      record.status === 'cancelled')
+    return v36SendHtml(res, '<!doctype html><html lang="en"><head>' +
+      '<meta charset="utf-8"><title>Payment link</title></head><body>' +
+      '<h1>Payment link</h1><p>This link is not active.</p>' +
+      '</body></html>', 404);
+  const amount = '$' + (record.amount_minor / 100)
+    .toLocaleString('en-US', { minimumFractionDigits: 2 });
+  const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+      "'": '&#39;' }[c]));
+  return v36SendHtml(res, '<!doctype html><html lang="en"><head>' +
+    '<meta charset="utf-8"><meta name="viewport" ' +
+    'content="width=device-width,initial-scale=1">' +
+    '<title>Payment link</title><style>' + GMM_PAGE_CSS +
+    '</style></head><body><main>' +
+    '<h1>' + escHtml(record.title) + '</h1>' +
+    '<p>Amount: <b>' + amount + '</b></p>' +
+    '<p>Status: Verification needed. No payment has been taken.</p>' +
+    '<label>Your name <input id="payer" type="text"></label>' +
+    '<button id="checkout" type="button">Start checkout</button>' +
+    '<pre id="out"></pre><script>' +
+    'document.getElementById("checkout").onclick=async function(){' +
+    'var r=await fetch(location.pathname+"/checkout",{method:"POST",' +
+    'headers:{"Content-Type":"application/json"},body:JSON.stringify({' +
+    'payer_name:document.getElementById("payer").value,' +
+    'idempotency_key:"pay-checkout-"+Date.now()+"-"+' +
+    'Math.random().toString(36).slice(2,10)})});' +
+    'var j=await r.json();document.getElementById("out").textContent=' +
+    'r.ok?"Processing — verification needed. No payment has been taken.":' +
+    '"This payment link is not active.";};' +
+    '</script></main></body></html>');
 }
 
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
@@ -1817,7 +3450,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -1829,7 +3462,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -9548,7 +11181,8 @@ function externalRecordView(record) {
     clearing_balance_after_minor: record.clearing_balance_after_minor ?? null,
     payout_capability: record.payout_capability || null,
     destination_credited_minor: record.destination_credited_minor || 0,
-    welcome_balance_after_minor: record.welcome_balance_after_minor ?? null };
+    welcome_balance_after_minor: record.welcome_balance_after_minor ?? null,
+    preflight: v36Preflight() };
 }
 async function capabilitySourceModule() {
   return import('./architecture/src/capability-sources.js');
@@ -9580,7 +11214,10 @@ function classifyIncreaseDispatchError(e) {
 }
 async function handleExternalOutDoorReadiness(req, res) {
   if (!authorize(req, res)) return;
-  return sendJson(res, 200, { build: BUILD,
+  const preflight = v36Preflight();
+  return sendJson(res, 200, { build: BUILD, preflight,
+    readiness_status: preflight.status, ready: preflight.ready,
+    outside_completion_ready: preflight.ready_to_send_outside,
     payout_capability: payoutCapability(),
     external_out_door: {
       implemented: true, controls: 'superwoman',
@@ -9675,6 +11312,39 @@ async function handleExternalSend(req, res) {
   }
   const bankRail = String(body.external_bank_rail ||
     (kindRaw === 'wire' ? 'wire' : 'ach')).trim().toLowerCase();
+  const sponsorEarly = sponsorProgramEvaluation();
+  const bankingRouteEarly = externalBankingRoute(kind, bankRail,
+    sponsorEarly);
+  const intentIdEarly = 'gmm_' + crypto.createHash('sha256')
+    .update('external-send:' + idempotencyKey).digest('hex').slice(0, 32);
+  const existingEarly = records.find((r) => r.id === intentIdEarly);
+  if (existingEarly)
+    return sendJson(res, 200, externalRecordView(existingEarly));
+  if (kind === 'venmo_handle') {
+    return sendJson(res, 409, { error: 'VENMO_PATHWAY_NOT_CONFIGURED',
+      blockers: [v36SendBlocker('VENMO_PATHWAY_NOT_CONFIGURED',
+        'Use the external bank account destination through Welcome ' +
+        '(routing + full account same request) instead.')],
+      preflight: v36Preflight(), preflight_blocked: true,
+      destination_kind: kind, venmo_handle_masked: venmo.masked,
+      message: 'Venmo handle valid, but no Venmo delivery pathway is configured. Nothing reserved, nothing enrolled, nothing moved, nothing faked.',
+      sponsorship: sponsorEarly,
+      external_banking_route: bankingRouteEarly,
+      next_action: 'use_external_bank_account_destination_through_welcome' });
+  }
+  if (kind === 'external_bank_account' &&
+      welcomeAccount().balance_minor < amountMinor) {
+    const blockers = [v36SendBlocker('WELCOME_BALANCE_INSUFFICIENT',
+      'Welcome balance is below this amount. Move money into ' +
+      'Welcome first.')];
+    return sendJson(res, 409, { error: 'WELCOME_BALANCE_INSUFFICIENT',
+      blockers, preflight: v36Preflight(), preflight_blocked: true,
+      welcome_balance_minor: welcomeAccount().balance_minor,
+      amount_minor: amountMinor, settled_claimed: false,
+      credited_minor_claimed: 0,
+      message: 'Preflight blocked this send before any reserve or ' +
+        'enrollment. Nothing reserved, nothing enrolled, nothing moved.' });
+  }
   let routingNumber = String(body.routing_number || '').trim();
   let externalAccountToken = String(body.external_account_token || '').trim();
   let accountLast4 = String(body.account_last4 || '').trim();
@@ -9733,19 +11403,6 @@ async function handleExternalSend(req, res) {
       return sendJson(res, 422, { error: 'EXTERNAL_ACCOUNT_TOKEN_OR_LAST4_REQUIRED',
         message: 'Type routing + full account number on the send page; this same request encrypts it at rest and answers masked last4 only.' });
     }
-  }
-  const sponsor = sponsorProgramEvaluation();
-  const bankingRoute = externalBankingRoute(kind, bankRail, sponsor);
-  const intentId = 'gmm_' + crypto.createHash('sha256')
-    .update('external-send:' + idempotencyKey).digest('hex').slice(0, 32);
-  const existing = records.find((r) => r.id === intentId);
-  if (existing) return sendJson(res, 200, externalRecordView(existing));
-  if (kind === 'venmo_handle') {
-    return sendJson(res, 409, { error: 'VENMO_PATHWAY_NOT_CONFIGURED',
-      destination_kind: kind, venmo_handle_masked: venmo.masked,
-      message: 'Venmo handle valid, but no Venmo delivery pathway is configured. Nothing reserved, nothing moved, nothing faked.',
-      sponsorship: sponsor, external_banking_route: bankingRoute,
-      next_action: 'use_external_bank_account_destination_through_welcome' });
   }
   if (kind === 'external_bank_account') {
     // v21 no third parties: Welcome institution inside GMM sends out.
@@ -10237,7 +11894,13 @@ function welcomeAccount() {
   return acct;
 }
 function welcomeReadiness() {
-  return { gates: {}, blockers: [], outgoing_ready: true, direct_ready: true,
+  const preflight = v36Preflight();
+  return { status: preflight.status, ready: preflight.ready,
+    preflight,
+    gates: Object.fromEntries(preflight.blockers.map((g) =>
+      [g.gate, g.status])),
+    blockers: preflight.send_blockers.map((g) => g.gate),
+    outgoing_ready: preflight.ready_to_send_outside, direct_ready: true,
     identity: 'welcome_to_any_and_everything_banking_outside_recognition',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     recognized_institution: true,
@@ -10448,57 +12111,109 @@ function welcomeInstitutionSendOut({ amountMinor, recipientName,
   const intentId = 'gmm_' + crypto.createHash('sha256')
     .update(intentPrefix + ':' + idempotencyKey).digest('hex').slice(0, 32);
   const existing = records.find((r) => r.id === intentId);
-  if (existing) return { http: 200, payload: welcomeRecordView(existing) };
+  if (existing) {
+    const destLast4 = existing.destination &&
+      existing.destination.account_last4;
+    if (existing.amount_minor !== amountMinor ||
+        (rawAccount && destLast4 &&
+          rawAccount.slice(-4) !== destLast4)) {
+      const blockers = [v36SendBlocker('IDEMPOTENCY_KEY_CONFLICT',
+        'This idempotency key already belongs to a different send. ' +
+        'Use a new key for a new send; nothing moved.')];
+      return { http: 409, payload: { error: 'IDEMPOTENCY_KEY_CONFLICT',
+        blockers, preflight: v36Preflight(), preflight_blocked: true,
+        settled_claimed: false, credited_minor_claimed: 0,
+        message: 'Preflight blocked this send before any reserve. ' +
+          'Nothing reserved, nothing enrolled, nothing moved.' } };
+    }
+    return { http: 200, payload: welcomeRecordView(existing) };
+  }
+  // Preflight every known hard blocker together, before enrolling a
+  // destination or reserving Welcome balance: no enroll-then-fail,
+  // no reserve-then-fail, one exact blocker list.
+  const blockers = [];
   let enrolledDestination = null;
   if (rawAccount) {
-    if (!abaRoutingValid(routingNumber)) {
-      return { http: 422, payload: { error: 'ROUTING_NUMBER_INVALID',
-        message: 'Nothing moved.' } };
+    if (!abaRoutingValid(routingNumber))
+      blockers.push(v36SendBlocker('ROUTING_NUMBER_INVALID',
+        'Routing number must be a valid 9-digit ABA number.'));
+    if (!/^\d{4,17}$/.test(rawAccount))
+      blockers.push(v36SendBlocker('ACCOUNT_NUMBER_INVALID',
+        'Account number must be 4-17 digits.'));
+    if (!process.env.GMM_WORKLOAD_IDENTITY)
+      blockers.push(v36SendBlocker(
+        'DESTINATION_ENCRYPTION_NOT_CONFIGURED',
+        'Workload identity secret is not configured, so the ' +
+        'destination cannot be encrypted at rest.'));
+  } else if (externalAccountToken &&
+      externalAccountToken.startsWith('gmm_dest_')) {
+    enrolledDestination = destinationByToken(externalAccountToken);
+    const enrolledNumbers = enrolledDestination
+      ? decryptDestinationNumbers(enrolledDestination) : null;
+    if (!enrolledDestination || !enrolledNumbers) {
+      blockers.push(v36SendBlocker('DESTINATION_TOKEN_NOT_ENROLLED',
+        'Type routing + full account so this same request can read ' +
+        'and encrypt the destination.'));
+      enrolledDestination = null;
+    } else {
+      if (routingNumber &&
+          routingNumber !== enrolledNumbers.routing_number)
+        blockers.push(v36SendBlocker('DESTINATION_ROUTING_MISMATCH',
+          'Routing does not match the enrolled destination.'));
+      routingNumber = enrolledNumbers.routing_number;
     }
-    if (!/^\d{4,17}$/.test(rawAccount)) {
-      return { http: 422, payload: { error: 'ACCOUNT_NUMBER_INVALID',
-        message: 'Account number must be 4-17 digits. Nothing enrolled, nothing moved.' } };
-    }
+  } else {
+    blockers.push(v36SendBlocker('DESTINATION_FULL_ACCOUNT_REQUIRED',
+      'Type routing + full destination account number in this same ' +
+      'request; last4 alone cannot know the destination.'));
+  }
+  const welcome = welcomeAccount();
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
+      amountMinor > 100000000)
+    blockers.push(v36SendBlocker('INVALID_AMOUNT_MINOR',
+      'Amount must be a positive USD amount in minor units.'));
+  else if (welcome.balance_minor < amountMinor)
+    blockers.push(v36SendBlocker('WELCOME_BALANCE_INSUFFICIENT',
+      'Welcome balance is below this amount. Move money into ' +
+      'Welcome first.'));
+  if (blockers.length) {
+    const preflight = v36Preflight();
+    return { http: blockers.some((b) =>
+        b.error === 'WELCOME_BALANCE_INSUFFICIENT') ? 409 : 422,
+      payload: { error: blockers[0].error, blockers,
+        preflight, preflight_blocked: true,
+        outside_completion_blockers: preflight.send_blockers,
+        settled_claimed: false, credited_minor_claimed: 0,
+        spendable_outside_claimed: false,
+        welcome_balance_minor: welcome.balance_minor,
+        amount_minor: amountMinor,
+        destination_last4: rawAccount && rawAccount.length >= 4
+          ? rawAccount.slice(-4)
+          : (enrolledDestination
+            ? enrolledDestination.account_last4 : null),
+        enrolled_destination: enrolledDestination
+          ? destinationView(enrolledDestination) : null,
+        message: 'Preflight blocked this send before any reserve or ' +
+          'enrollment. Nothing reserved, nothing enrolled, nothing ' +
+          'moved, nothing faked.' } };
+  }
+  if (rawAccount) {
     enrolledDestination = enrollDestinationInRequest({
       kind: 'external_bank_account', recipientName,
       venmoHandleMasked: venmoHandleMasked || null,
       routingNumber, accountNumber: rawAccount,
       accountType: accountType || 'checking' });
     if (!enrolledDestination) {
+      const encBlockers = [v36SendBlocker(
+        'DESTINATION_ENCRYPTION_NOT_CONFIGURED',
+        'Destination cannot be encrypted at rest.')];
       return { http: 503, payload: {
         error: 'DESTINATION_ENCRYPTION_NOT_CONFIGURED',
-        message: 'Workload identity secret is not configured, so the destination cannot be encrypted at rest. Nothing stored, nothing moved.' } };
+        blockers: encBlockers, preflight: v36Preflight(),
+        preflight_blocked: true, settled_claimed: false,
+        credited_minor_claimed: 0,
+        message: 'Nothing stored, nothing reserved, nothing moved.' } };
     }
-  } else if (externalAccountToken &&
-      externalAccountToken.startsWith('gmm_dest_')) {
-    enrolledDestination = destinationByToken(externalAccountToken);
-    if (!enrolledDestination) {
-      return { http: 422, payload: { error: 'DESTINATION_TOKEN_NOT_ENROLLED',
-        message: 'Type routing + full account so this same request can read and encrypt the destination. Nothing moved.' } };
-    }
-    const enrolledNumbers = decryptDestinationNumbers(enrolledDestination);
-    if (!enrolledNumbers) {
-      return { http: 422, payload: { error: 'DESTINATION_TOKEN_NOT_ENROLLED',
-        message: 'Type routing + full account so this same request can read and encrypt the destination. Nothing moved.' } };
-    }
-    if (routingNumber &&
-        routingNumber !== enrolledNumbers.routing_number) {
-      return { http: 422, payload: { error: 'DESTINATION_ROUTING_MISMATCH',
-        message: 'Nothing moved.' } };
-    }
-    routingNumber = enrolledNumbers.routing_number;
-  } else {
-    return { http: 422, payload: {
-      error: 'DESTINATION_FULL_ACCOUNT_REQUIRED',
-      message: 'Type routing + full destination account number in this same request; last4 alone cannot know the destination. Nothing moved.' } };
-  }
-  const welcome = welcomeAccount();
-  if (welcome.balance_minor < amountMinor) {
-    return { http: 409, payload: { error: 'WELCOME_BALANCE_INSUFFICIENT',
-      welcome_balance_minor: welcome.balance_minor,
-      amount_minor: amountMinor,
-      enrolled_destination: destinationView(enrolledDestination),
-      message: 'Welcome balance is below this amount. Nothing moved, nothing faked. Move money into Welcome first.' } };
   }
   const clearing = gmmNamedAccount('welcome-destination-clearing',
     'Welcome destination external-account clearing', 'external_clearing');
@@ -10716,28 +12431,23 @@ async function handleWelcomeDeliveryDoorEvents(req, res) {
 function handleSuperwomanCardsPage(req, res) {
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<title>Superwoman Cards</title><style>' +
-  'body{font-family:system-ui,sans-serif;margin:24px;max-width:560px}' +
-  'label{display:block;margin:16px 0 6px;font-weight:600}' +
-  'input,select{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
-  'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
-  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
-  '</style></head><body><h1>Superwoman Cards</h1>' +
-  '<p>Your architecture cards, spendable inside GMM against your GMM balance. Token and last4 only — no card number or CVV shown. Retail/online spendable only with sponsor/BIN/processor/network/compliance bound evidence; otherwise fails closed.</p>' +
-  '<label for="token">Workload identity (browser only, never stored)</label>' +
+  '<title>Superwoman Cards</title><style>' + GMM_PAGE_CSS +
+  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Cards</h1>' +
+  '<p>Your cards</p>' +
+  '<label for="token">Sign-in</label>' +
   '<input id="token" type="password" autocomplete="off">' +
-  '<button id="load" type="button">Show my cards</button><div id="cards"></div>' +
+  '<button id="load" type="button">Show cards</button><div id="cards"></div>' +
   '<label for="card">Card</label><select id="card">' +
   '<option value="virtual-debit">Virtual debit card</option>' +
   '<option value="sponsor-credit">Sponsor credit card</option></select>' +
   '<label for="channel">Channel</label><select id="channel"><option value="inside_gmm">Inside GMM</option><option value="retail">Retail in store</option><option value="online">Online</option></select>' +
   '<label for="merchant">Merchant</label><input id="merchant" type="text" autocomplete="off">' +
   '<label for="amount">Amount (USD)</label>' +
-  '<input id="amount" type="number" min="0.01" step="0.01" value="1">' +
+  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="0.00">' +
   '<button id="auth" type="button">Authorize (hold)</button>' +
   '<button id="capture" type="button">Capture</button>' +
   '<button id="release" type="button">Release hold</button>' +
-  '<pre id="out">Ready.</pre><script>' +
+  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
   'var authId="";var out=document.getElementById("out");' +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
   'function headers(){return {"Content-Type":"application/json",' +
@@ -10764,72 +12474,78 @@ function handleSuperwomanCardsPage(req, res) {
 function handleSuperwomanSendPage(req, res) {
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<title>Superwoman Send</title><style>' +
-  'body{font-family:system-ui,sans-serif;margin:24px;max-width:560px}' +
-  'label{display:block;margin:16px 0 6px;font-weight:600}' +
-  'input{width:100%;padding:12px;font-size:16px;box-sizing:border-box}' +
-  'button{margin:18px 8px 0 0;padding:14px 18px;font-size:16px}' +
-  'pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:12px}' +
-  '</style></head><body><h1>Superwoman Send</h1>' +
-  '<p>GMM payment processor inside (02), no static keys (03). Send from GMM balance to recipient GMM account, or out the external door to an email destination / Venmo handle / external bank account through Welcome to Any and Everything Banking, the third party. Payout capability copied inside GMM; PayPal is capability source reference only, no partnership/approval/balance/settlement authority.</p>' +
-  '<label for="token">Workload identity (browser only, never stored)</label>' +
+  '<title>Superwoman Send</title><style>' + GMM_PAGE_CSS +
+  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Send</h1>' +
+  '<p>Send from your GMM balance to a GMM account, email, Venmo handle, or external bank account through Welcome to Any and Everything Banking.</p>' +
+  '<label for="token">Sign-in</label>' +
   '<input id="token" type="password" autocomplete="off">' +
+  '<div id="preflight" style="border:2px solid #b00020;padding:12px;margin:16px 0">' +
+  '<b>Not ready yet.</b> Checking your account…</div>' +
+  '<button id="checkpreflight" type="button">Check account status</button>' +
   '<label for="name">Recipient name</label>' +
   '<input id="name" type="text" autocomplete="off">' +
   '<label for="email">Recipient email or Venmo handle</label>' +
-  '<input id="email" type="email" autocomplete="off">' +
+  '<input id="email" type="text" inputmode="email" autocomplete="off" ' +
+  'placeholder="email@example.com or @handle">' +
   '<label for="route">Route</label>' +
   '<select id="route" style="width:100%;padding:12px;font-size:16px">' +
   '<option value="gmm_account">Recipient GMM account</option>' +
-  '<option value="paypal_email">Out door: email destination (GMM payout capability)</option>' +
-  '<option value="venmo_handle">Out door: Venmo handle</option>' +
-  '<option value="external_bank_account">Out door: External bank account</option>' +
-  '<option value="out_door">Out door reserve only (external recognition separate)</option></select>' +
+  '<option value="paypal_email">Email</option>' +
+  '<option value="venmo_handle">Venmo</option>' +
+  '<option value="external_bank_account">Bank account</option>' +
+  '<option value="out_door">GMM account only</option></select>' +
   '<label for="routing">Routing number (external bank only)</label>' +
   '<input id="routing" type="text" inputmode="numeric" autocomplete="off">' +
-  '<label for="acctnum">Full account number (Venmo direct deposit — password field, sent with this same request, encrypted at rest, answered masked last4 only)</label>' +
+  '<label for="acctnum">Account number</label>' +
   '<input id="acctnum" type="password" inputmode="numeric" autocomplete="off">' +
-  '<label for="acctoken">Enrolled destination token (optional, filled after enrollment)</label>' +
+  '<label for="acctoken">Saved bank account (optional)</label>' +
   '<input id="acctoken" type="text" autocomplete="off">' +
   '<label for="amount">Amount (USD)</label>' +
-  '<input id="amount" type="number" min="0.01" step="0.01" value="1500">' +
-  '<label for="idem">Idempotency key</label>' +
-  '<input id="idem" type="text" autocomplete="off" value="gmm-live-20261223-1500-001">' +
+  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="0.00">' +
+  '<label for="idem">Reference number</label>' +
+  '<input id="idem" type="text" autocomplete="off">' +
+  '<button id="newkey" type="button">New reference</button>' +
   '<button id="send" type="button">Send now</button>' +
    '<button id="status" type="button">Check status</button>' +
-  '<button id="release" type="button">Release reserve to recipient GMM account (architectures only)</button>' +
+  '<button id="release" type="button">Send to recipient GMM account</button>' +
   '<label for="welcomesource">Welcome account source</label>' +
   '<select id="welcomesource" style="width:100%;padding:12px;font-size:16px">' +
   '<option value="checking">GMM checking balance</option>' +
-  '<option value="reserve">Pending reserve (idempotency key above)</option></select>' +
+  '<option value="reserve">Pending payment</option></select>' +
   '<button id="welcomeprofile" type="button">Show Welcome account</button>' +
   '<button id="welcomein" type="button">Move to Welcome account (inside GMM)</button>' +
   '<button id="welcomeout" type="button">Send out from Welcome account</button>' +
-  '<h2>Complete-out v34: GMM + Welcome numbers (masked last4, encrypted, never invented)</h2>' +
+  '<h2>Bank numbers</h2>' +
   '<label for="gmmrouting">GMM routing number</label>' +
   '<input id="gmmrouting" type="text" inputmode="numeric" autocomplete="off">' +
-  '<label for="gmmacct">GMM full account number (password field, same request, encrypted at rest)</label>' +
+  '<label for="gmmacct">GMM account number</label>' +
   '<input id="gmmacct" type="password" inputmode="numeric" autocomplete="off">' +
-  '<button id="bindgmm" type="button">Bind GMM numbers</button>' +
+  '<button id="bindgmm" type="button">Add GMM bank account</button>' +
   '<label for="welrouting">Welcome routing number</label>' +
   '<input id="welrouting" type="text" inputmode="numeric" autocomplete="off">' +
-  '<label for="welacct">Welcome full account number (password field, same request, encrypted at rest)</label>' +
+  '<label for="welacct">Welcome account number</label>' +
   '<input id="welacct" type="password" inputmode="numeric" autocomplete="off">' +
-  '<button id="bindwelcome" type="button">Bind Welcome numbers</button>' +
-  '<button id="v34status" type="button">Show complete-out status (entered or not)</button>' +
-  '<button id="v34dispatch" type="button">Dispatch out through Welcome (amount + destination routing/account above)</button>' +
-  '<h2>Card slots 1-4 (no card number, no CVV)</h2>' +
-  '<label for="cardslot">Card slot</label>' +
+  '<button id="bindwelcome" type="button">Add Welcome bank account</button>' +
+  '<button id="v34status" type="button">Account status</button>' +
+  '<button id="v34dispatch" type="button">Transfer out through Welcome</button>' +
+  '<h2>Cards</h2>' +
+  '<label for="cardslot">Card</label>' +
   '<select id="cardslot" style="width:100%;padding:12px;font-size:16px"><option>1</option><option>2</option><option>3</option><option>4</option></select>' +
   '<label for="cardissuer">Issuer</label><input id="cardissuer" type="text" autocomplete="off">' +
   '<label for="cardnetwork">Network</label><input id="cardnetwork" type="text" autocomplete="off">' +
-  '<label for="cardbin">BIN (6-8 digits)</label><input id="cardbin" type="text" inputmode="numeric" autocomplete="off">' +
+  '<label for="cardbin">Card prefix</label><input id="cardbin" type="text" inputmode="numeric" autocomplete="off">' +
   '<label for="cardexpiry">Expiry MM/YY</label><input id="cardexpiry" type="text" autocomplete="off">' +
-  '<label for="cardtoken">Token reference (encrypted at rest, masked)</label><input id="cardtoken" type="password" autocomplete="off">' +
-  '<label for="cardgptoken">Google Pay token reference (optional, encrypted at rest, masked)</label><input id="cardgptoken" type="password" autocomplete="off">' +
-  '<button id="bindcard" type="button">Bind card slot</button>' +
-  '<pre id="out">Ready.</pre><script>' +
+  '<label for="cardtoken">Card reference</label><input id="cardtoken" type="password" autocomplete="off">' +
+  '<label for="cardgptoken">Google Pay card reference (optional)</label><input id="cardgptoken" type="password" autocomplete="off">' +
+  '<button id="bindcard" type="button">Add card</button>' +
+  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
   'var recordId="";var out=document.getElementById("out");' +
+  'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
+  'function freshKey(){return "gmm-send-"+Date.now()+"-"+Math.random().toString(36).slice(2,10);}' +
+  'document.getElementById("idem").value=freshKey();' +
+  'document.getElementById("newkey").onclick=function(){document.getElementById("idem").value=freshKey();};' +
+  'async function preflight(){var el=document.getElementById("preflight");try{var r=await fetch("/v1/superwoman/blueprint-v36/send",{headers:headers()});var j=await r.json();var pf=j.preflight||{};el.innerHTML="<b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+((pf.display||{}).items||[]).map(function(x){return "<br>- "+esc(x);}).join("");return pf;}catch(e){el.innerHTML="<b>Not ready yet.</b> Account status could not load.";return null;}}' +
+  'document.getElementById("checkpreflight").onclick=preflight;' +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
   'function headers(){return {"Content-Type":"application/json",' +
   '"Authorization":"Bearer "+document.getElementById("token").value};}' +
@@ -10841,12 +12557,12 @@ function handleSuperwomanSendPage(req, res) {
   'var r=await fetch(external?"/v1/superwoman/external-send":"/v1/superwoman/internal-send",{method:"POST",headers:h,' +
   'body:JSON.stringify({superwoman_authorized:true,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'recipient_name:document.getElementById("name").value,' +
-  'receiver_email:document.getElementById("email").value,' +
-  'venmo_handle:document.getElementById("email").value,' +
+  'receiver_email:route==="paypal_email"?document.getElementById("email").value:"",' +
+  'venmo_handle:route==="venmo_handle"?document.getElementById("email").value:"",' +
   'routing_number:document.getElementById("routing").value,' +
   'account_number:document.getElementById("acctnum").value,' +
   'external_account_token:document.getElementById("acctoken").value,' +
-  'destination_kind:route,route:route,consent_reference:"lilith-authorized-live-20261223",note:"GMM send"})});' +
+  'destination_kind:route,route:route,consent_reference:"superwoman-authorized",note:"GMM send"})});' +
   'var j=await r.json();recordId=j.id||j.record_id||recordId;' +
   'document.getElementById("acctnum").value="";' +
   'if(j.enrolled_destination&&j.enrolled_destination.destination_token){document.getElementById("acctoken").value=j.enrolled_destination.destination_token;}' +
@@ -10886,7 +12602,7 @@ function handleSuperwomanSendPage(req, res) {
   'body:JSON.stringify({superwoman_authorized:true,' +
   'amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'recipient_name:document.getElementById("name").value,' +
-  'venmo_handle:document.getElementById("email").value,' +
+  'venmo_handle:/^@?[A-Za-z0-9][A-Za-z0-9_-]{4,29}$/.test(document.getElementById("email").value.trim())?document.getElementById("email").value.trim():"",' +
   'routing_number:document.getElementById("routing").value,' +
   'account_number:document.getElementById("acctnum").value,' +
   'external_account_token:document.getElementById("acctoken").value,' +
@@ -10929,9 +12645,26 @@ const server = http.createServer(async (req, res) => {
         persistence: persistenceReadiness(),
         evidence_object: evidenceObjectGateView(),
         direct_ready: welcomeRoutingAccountView().direct_ready,
+        readiness: (() => { const pf = v36Preflight();
+          return { status: pf.status, ready: pf.ready,
+            ready_to_send_outside: pf.ready_to_send_outside,
+            ready_to_spend_cards: pf.ready_to_spend_cards,
+            blocker_gates: pf.blocker_gates,
+            preflight_endpoint:
+              'GET /v1/superwoman/blueprint-v36/send' }; })(),
         dashboard: { page: 'GET /superwoman/dashboard',
           json: 'GET /v1/superwoman/dashboard-v35',
           copycatting: 'paypal_dashboard_patterns_gmm_welcome_identity_only',
+          paypal_authority: false, paypal_partnership: false },
+        blueprint: { page: 'GET /superwoman/blueprint',
+          json: 'GET /v1/superwoman/blueprint-v36',
+          phone_section_alias:
+            'GET/POST /v1/superwoman/blueprint-v36/{section}',
+          phone_sections: [...V36_PHONE_SECTIONS],
+          request_page: 'GET /superwoman/request',
+          activity_page: 'GET /superwoman/activity',
+          wallet_page: 'GET /superwoman/wallet',
+          copycatting: 'paypal_whole_blueprint_patterns_gmm_welcome_identity_only',
           paypal_authority: false, paypal_partnership: false },
         complete_out_v34: { status: 'GET /v1/superwoman/complete-out-v34/status',
           gmm_numbers_entered: v34NumbersView('gmm').numbers_entered,
@@ -10948,11 +12681,31 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/superwoman/cards') {
       return handleSuperwomanCardsPage(req, res);
     }
+    if (req.method === 'GET' && pathname === '/superwoman/request') {
+      return handleSuperwomanRequestPage(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/activity') {
+      return handleSuperwomanActivityPage(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/wallet') {
+      return handleSuperwomanWalletPage(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/blueprint') {
+      return handleSuperwomanBlueprintPage(req, res);
+    }
+    if (req.method === 'GET' && pathname.startsWith('/pay/')) {
+      return handleV36PayPage(req, res, pathname.slice(5));
+    }
     // Personal app removed from Render at owner's request 2026-12-21:
     // /app intentionally falls through to 404. Native phone app only.
     if (generalRateLimited(req)) {
       return sendJson(res, 429, { error: 'RATE_LIMITED', message: 'Too many requests.' },
         { 'Retry-After': '60' });
+    }
+    if (req.method === 'POST' && pathname.startsWith('/pay/') &&
+        pathname.endsWith('/checkout')) {
+      return await handleV36PayCheckout(req, res,
+        pathname.slice(5, -'/checkout'.length));
     }
     // Architecture 03 internal secret retrieval, performed inside this
     // station: no third-party processor, no external secret service, no
@@ -11037,6 +12790,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 200, v36BlueprintView()); }
+    if (pathname.startsWith('/v1/superwoman/blueprint-v36/')) { return await handleV36BlueprintAlias(req, res, pathname.slice('/v1/superwoman/blueprint-v36/'.length)); }
+    if (pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED', allowed_methods: ['GET'], section_endpoint: 'GET/POST /v1/superwoman/blueprint-v36/{section}', sections: [...V36_PHONE_SECTIONS] }); }
+    if (pathname === '/v1/superwoman/blueprint' || pathname.startsWith('/v1/superwoman/blueprint/')) { return await handleV36Blueprint(req, res, pathname.slice('/v1/superwoman/blueprint'.length).replace(/^\//, '')); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/complete-out-v34/bind-numbers') { return await handleV34BindNumbers(req, res, null); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/gmm-routing-account/bind-real-numbers') { return await handleV34BindNumbers(req, res, 'gmm'); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/gmm-routing-account') { if (!authorize(req, res)) return; return sendJson(res, 200, { build: BUILD, gmm_numbers: v34NumbersView('gmm'), welcome_numbers: v34NumbersView('welcome') }); }
@@ -11118,7 +12875,9 @@ const server = http.createServer(async (req, res) => {
         destinations: directDestinations(),
         funding_verified: funding.verified,
         funding_rail: funding,
-        ready: registry.outgoing_money_ready,
+        ready: registry.outgoing_money_ready &&
+          v36Preflight().ready_to_send_outside,
+        preflight: v36Preflight(),
         money_blockers: registry.money_blockers,
         verification_registry: registry,
       });
@@ -11171,7 +12930,9 @@ const server = http.createServer(async (req, res) => {
         collect_cycle: collectCycleStatus(),
         evidence_basis: fundingRailVerification().verified ? SELF_ATTESTED : 'none',
         externally_verified: false,
-        ready: verificationRegistry().outgoing_money_ready,
+        ready: verificationRegistry().outgoing_money_ready &&
+          v36Preflight().ready_to_send_outside,
+        preflight: v36Preflight(),
         money_blockers: verificationRegistry().money_blockers,
         outbound: { limits: outboundConfig().limits, fees: outboundConfig().fees,
           rails: configuredRails(), fastest_rail: selectFastestRail() },
@@ -11451,6 +13212,9 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,
   v35DashboardView, v35ActivityView, v35PendingGates,
+  v36BlueprintView, v36Functions, v36Counts, V36_KINDS,
+  V36_PHONE_SECTIONS, V36_PHONE_ACTIONS, V36_PHONE_GET_SLUGS,
+  v36Preflight,
   v34CardsView, v34BackupObject, generateNachaFile,
   _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,
