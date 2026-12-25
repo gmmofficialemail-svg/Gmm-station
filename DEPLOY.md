@@ -838,3 +838,43 @@ traceability: `CHANGE_MANIFEST_2026-12-18.md`. Station tests 67/67.
 - ACTIVE/credited after sponsor + funding + issuer program + contract + issued + activated + available-credit sync. Google Wallet = tap gate only, external bank = link gate only, merchant authorization/settlement = post-first-spend (both cards, no first-spend deadlock).
 - No fake issuer/CVV/credit: with her connections status remains NOT_ACTIVE, sponsor gates met 2/10, next gate issuer_program_approved.
 - Whole-machine sweep: all 31 architectures + 30 layer components are represented in code and mapped to credit/wallet/outgoing/ledger/stations/recovery paths; represented/mapped is not configured, wired, activated, or externally verified without the evidence named per gate. Station GET /v1/architectures/activation; app ArchitectureActivation in System. Exact blockers only genuine external evidence.
+
+
+## v34 complete-out (`gmm-complete-out-v34`, local until Lilith approves push/merge/manual deploy)
+
+Copycatting: GMM inside -> Welcome to Any and Everything Banking
+outside recognition/third party -> destination. PayPal has no
+authority. Numbers are never invented; full routing/account/PAN/CVV
+are never stored or logged (AES-256-GCM at rest, masked last4 views).
+
+- Numbers: `POST /v1/superwoman/gmm-routing-account/bind-real-numbers`
+  and `POST /v1/superwoman/welcome-routing-account/bind-real-numbers`
+  (same-request routing + full account), status entered/not at
+  `GET /v1/superwoman/complete-out-v34/status`. Send page
+  `/superwoman/send` has both bind forms. Nacha originator routing is
+  the bound Welcome routing; unentered = `WELCOME_NUMBERS_NOT_ENTERED`,
+  never `000000000`.
+- Outside dispatch: `POST /v1/superwoman/complete-out-v34/dispatch`.
+  Env names only: `GMM_OUTSIDE_DISPATCH_URL` (public HTTPS),
+  `GMM_OUTSIDE_DISPATCH_SIGNING_KEY` (HMAC-SHA256 over raw body,
+  header `X-GMM-Dispatch-Signature`), optional
+  `GMM_OUTSIDE_DISPATCH_TIMEOUT_MS`. Unconfigured =
+  `OUTSIDE_DISPATCH_NOT_CONFIGURED` naming the missing env names,
+  nothing reserved/submitted. Submitted only on an acknowledgement
+  with a reference; destination credit/settled only on bound signed
+  evidence at `POST /v1/superwoman/complete-out-v34/evidence`.
+  Same idempotency key = same record, no second reserve, no re-POST
+  after ack.
+- Persistence: `render.yaml` declares a 1 GB disk at `/var/data` and
+  `GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json`. Paid gate,
+  exact: Render persistent disks require a paid instance type; free
+  instances cannot attach one, and declaring the blueprint does not
+  attach or pay for a disk. Backup/export
+  `GET /v1/superwoman/complete-out-v34/backup`, restore
+  `POST /v1/superwoman/complete-out-v34/import` (hash-checked;
+  encrypted numbers need the same workload identity to decrypt).
+- Cards: 4 slots at `GET /v1/superwoman/complete-out-v34/cards`,
+  bind issuer/network/BIN/expiry/token (+ Google Pay token) masked
+  and encrypted at `POST /v1/superwoman/complete-out-v34/cards/bind`.
+  PAN/CVV are refused. No fake issued/spendable: readiness lists the
+  exact missing gates per slot.
