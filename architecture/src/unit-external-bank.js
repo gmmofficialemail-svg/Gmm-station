@@ -32,11 +32,12 @@ export function verifyUnitWebhook({ rawBody, signature, secret }) {
 export function createUnitExternalBankHandler({ pool, env = process.env, authenticateOwner, fetchImpl = fetch }) {
   if (!pool?.query || typeof authenticateOwner !== 'function') throw new Error('UNIT_EXTERNAL_BANK_DEPENDENCIES_REQUIRED');
 
-  const baseUrl = env.UNIT_ENVIRONMENT === 'production' ? UNIT_LIVE : UNIT_SANDBOX;
+  const configuredEnvironment = env.UNIT_ENVIRONMENT === 'production' ? 'production' : 'sandbox';
   const apiToken = env.UNIT_API_TOKEN;
   const webhookSecret = env.UNIT_WEBHOOK_SECRET;
 
   async function providerAccount(providerAccountId, environment) {
+    if (environment !== configuredEnvironment) throw new Error('UNIT_ENVIRONMENT_MISMATCH');
     if (!apiToken) throw new Error('UNIT_API_TOKEN_NOT_CONFIGURED');
     const expectedBase = environment === 'production' ? UNIT_LIVE : UNIT_SANDBOX;
     const response = await fetchImpl(`${expectedBase}/accounts/${encodeURIComponent(providerAccountId)}`, {
