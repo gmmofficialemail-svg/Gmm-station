@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { URL } from 'node:url';
 import { createSuperwomanRouteHandler } from './superwoman-routes.js';
+import { createUnitExternalBankHandler } from './unit-external-bank.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -8,8 +9,9 @@ const MAX_BODY_BYTES = 64 * 1024;
  * Creates the Superwoman API HTTP server. Owner authentication is supplied by
  * the GMM-native session module; the adapter refuses a memory-backed engine.
  */
-export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
+export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
   const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor });
+  const handleUnitExternalBank = createUnitExternalBankHandler({ pool, env, authenticateOwner });
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -37,6 +39,8 @@ export function createSuperwomanHttpServer({ gmm, authenticateOwner, getReadines
       }
 
       const parsed = await readRequestBody(req);
+      const unitResult = await handleUnitExternalBank({ method:req.method, path:url.pathname, headers:req.headers, rawBody:parsed.rawBody });
+      if (unitResult) return sendJson(res, unitResult.status, unitResult.body);
       const result = await handle({
         method: req.method,
         path: url.pathname,
@@ -72,7 +76,7 @@ async function readRequestBody(req) {
   }
   if (size === 0) return { body:{}, rawBody:'' };
   const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  if (type !== 'application/json') throw new Error('INVALID_JSON_BODY');
+  if (!['application/json','application/vnd.api+json'].includes(type)) throw new Error('INVALID_JSON_BODY');
   const rawBody = Buffer.concat(chunks).toString('utf8');
   try {
     const value = JSON.parse(rawBody);
