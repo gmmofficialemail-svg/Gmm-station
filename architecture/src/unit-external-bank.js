@@ -81,10 +81,10 @@ export function createUnitExternalBankHandler({ pool, env = process.env, authent
                 if (providerCustomerId && Array.isArray(userIds) && userIds.length === 1 && typeof userIds[0] === 'string') {
                   await client.query(
                     `INSERT INTO external_bank_customers
-                      (owner_user_id, provider, provider_customer_id, environment, onboarding_state, compliance_state)
-                     VALUES ($1,'unit',$2,$3,'provider_created','pending')
+                      (owner_user_id, provider, provider_customer_id, provider_customer_type, environment, onboarding_state, compliance_state)
+                     VALUES ($1,'unit',$2,$4,$3,'approved','approved')
                      ON CONFLICT (provider_customer_id) DO NOTHING`,
-                    [userIds[0], providerCustomerId, configuredEnvironment]
+                    [userIds[0], providerCustomerId, configuredEnvironment, event.relationships?.customer?.data?.type ?? 'customer']
                   );
                 }
               }
@@ -145,7 +145,7 @@ export function createUnitExternalBankHandler({ pool, env = process.env, authent
         const products = Array.isArray(program.enabled_products) ? program.enabled_products : [];
         if (!products.includes(depositProduct)) return { status: 403, body: { error: 'UNIT_DEPOSIT_PRODUCT_NOT_APPROVED_FOR_PROGRAM' } };
         const customerResult = await pool.query(
-          `SELECT id FROM external_bank_customers
+          `SELECT id, provider_customer_type FROM external_bank_customers
             WHERE owner_user_id=$1 AND provider='unit' AND provider_customer_id=$2
               AND environment=$3 AND onboarding_state='approved' AND compliance_state='approved'`,
           [owner.ownerId, providerCustomerId, program.environment]
@@ -163,7 +163,7 @@ export function createUnitExternalBankHandler({ pool, env = process.env, authent
             data: {
               type: 'depositAccount',
               attributes: { depositProduct, idempotencyKey },
-              relationships: { customer: { data: { type: 'customer', id: providerCustomerId } } }
+              relationships: { customer: { data: { type: customer.provider_customer_type, id: providerCustomerId } } }
             }
           }),
           signal: AbortSignal.timeout(10000)
