@@ -159,7 +159,7 @@ export function createPostgresSuperwomanRuntime({
   const increaseCapabilityModules = buildIncreaseCapabilityModules({ records:capabilityRecords, accountStore:store, ledger, config:increaseCapabilityConfig });
   const increaseCapabilities = new IncreaseCapabilityArchitecture({ accounts:accountInfrastructure, ledger, transfers, authorization:authorizationPolicy, webhooks:webhookInbox, reconciliation, recovery:recoveryWorker, inboundPayments, internalTransfers, ...increaseCapabilityModules });
   const masterControl = new SuperwomanMasterControl({ gmm, ledger, authorizationPolicy, ownership, sponsorship, accountDirectory, accountInfrastructure, capabilityArchitecture:increaseCapabilities, reconciliation, recoveryWorker, readiness });
-  const server = createSuperwomanHttpServer({ gmm:masterControl, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor, logger });
+  const server = createSuperwomanHttpServer({ gmm:masterControl, pool, env:process.env, authenticateOwner, getReadiness:readiness, resolveSourceAccount:verifiedSourceResolver, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor, logger });
   return Object.freeze({
     server, gmm, masterControl, unifiedArchitecture:masterControl, ledger, transfers, store, controlPlane, ownership, sponsorship,
     accountDirectory, accountInfrastructure, increaseCapabilities, capabilityRecords, inboundPayments, internalTransfers, authorizationPolicy, webhookInbox, reconciliation, recoveryWorker,
