@@ -39,7 +39,7 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
       }
 
       const parsed = await readRequestBody(req);
-      const unitResult = await handleUnitExternalBank({ method:req.method, path:url.pathname, headers:req.headers, rawBody:parsed.rawBody });
+      const unitResult = await handleUnitExternalBank({ method:req.method, path:url.pathname, headers:req.headers, rawBody:parsed.rawBody, body:parsed.body });
       if (unitResult) return sendJson(res, unitResult.status, unitResult.body);
       const result = await handle({
         method: req.method,
