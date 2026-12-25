@@ -13,7 +13,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)),
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v37 build, routes, and page are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-routing-account-v37'"));
+  assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
   for (const route of ['/superwoman/routing-account',
       '/v1/superwoman/routing-account-v37',
       '/v1/superwoman/routing-account-v37/display',

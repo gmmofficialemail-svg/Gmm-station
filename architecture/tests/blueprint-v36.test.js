@@ -11,7 +11,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v36 build, pages, and blueprint routes are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-routing-account-v37'"));
+  assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
   for (const route of ['/superwoman/request', '/superwoman/activity',
       '/superwoman/wallet', '/superwoman/blueprint',
       '/v1/superwoman/blueprint-v36', '/v1/superwoman/blueprint/'])
@@ -123,7 +123,7 @@ test('v36 missing-message audit: wiring present, external gates exact', () => {
   assert.ok(server.includes('component_present_inside_gmm'));
   // Genuine external gates kept, never faked away.
   for (const gate of ['gmm_numbers_not_entered',
-      'welcome_numbers_not_entered', 'outside_dispatch_not_configured',
+      'welcome_numbers_not_entered', 'rail_transport_not_configured',
       'persistence_disk_not_mounted',
       'evidence_trusted_fingerprint_allowlist_empty',
       'destination_credit_pending_bound_evidence',
