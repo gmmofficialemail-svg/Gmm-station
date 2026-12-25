@@ -13,7 +13,7 @@ const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const renderYaml = fs.readFileSync(path.join(root, 'render.yaml'), 'utf8');
 
 test('v34 build and model are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-routing-account-v37'"));
+  assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
   assert.ok(server.includes(
     'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
   assert.ok(server.includes('paypal_authority: false'));
@@ -32,8 +32,9 @@ test('v34 dispatch: env names only, signed, ack-only submitted', () => {
   for (const name of ['GMM_OUTSIDE_DISPATCH_URL',
       'GMM_OUTSIDE_DISPATCH_SIGNING_KEY', 'GMM_OUTSIDE_DISPATCH_TIMEOUT_MS'])
     assert.ok(server.includes(name), name);
-  assert.ok(server.includes('OUTSIDE_DISPATCH_NOT_CONFIGURED'));
-  assert.ok(server.includes('submitted_only_on_dispatch_acknowledgement_with_reference'));
+  assert.ok(!server.includes('OUTSIDE_DISPATCH_NOT_CONFIGURED'));
+  assert.ok(server.includes('welcome_dispatched_packet_ready_rail_submission_not_configured'));
+  assert.ok(server.includes('submitted_only_on_rail_acknowledgement_with_reference'));
   assert.ok(server.includes('destination_credited_only_on_bound_signed_evidence'));
   assert.ok(server.includes('X-GMM-Dispatch-Signature'));
 });
