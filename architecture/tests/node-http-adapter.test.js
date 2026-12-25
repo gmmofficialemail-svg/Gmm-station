@@ -36,6 +36,7 @@ test('Institution webhook route preserves exact raw JSON body for signature veri
   let captured;
   const server = createSuperwomanHttpServer({
     gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
+    pool: { query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) },
     authenticateOwner: async () => ({ authenticated:false }),
     webhookInbox: { acceptInstitution: async input => { captured=input; return { inserted:true, eventId:'evt-123' }; } }
   });
