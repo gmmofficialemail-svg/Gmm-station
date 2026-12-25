@@ -11,7 +11,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v36 build, pages, and blueprint routes are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-paypal-blueprint-v36'"));
+  assert.ok(server.includes("const BUILD = 'gmm-routing-account-v37'"));
   for (const route of ['/superwoman/request', '/superwoman/activity',
       '/superwoman/wallet', '/superwoman/blueprint',
       '/v1/superwoman/blueprint-v36', '/v1/superwoman/blueprint/'])

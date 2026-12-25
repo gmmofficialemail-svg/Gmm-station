@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
-const BUILD = 'gmm-paypal-blueprint-v36'; // whole-blueprint function set, GMM/Welcome identity only: GMM inside -> Welcome outside recognition/third party -> destination
+const BUILD = 'gmm-routing-account-v37'; // routing/account system + whole-blueprint function set, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party -> destination
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -460,6 +460,7 @@ function welcomeRoutingAccountView() {
     persistence_mode: persistenceReadiness().persistence_mode,
     persistence: persistenceReadiness(),
     evidence_object: evidenceObjectGateView(),
+    routing_account_v37: v37SummaryView(),
     note: 'Welcome to Any and Everything Banking is the outside recognition/third party. direct_ready true; routing/account numbers are null until entered and masked last4, never invented; destination credit/settled only on bound destination evidence.' };
 }
 function nachaPad(value, len, fill=' ', align='left') {
@@ -467,7 +468,8 @@ function nachaPad(value, len, fill=' ', align='left') {
   return align === 'right' ? v.padStart(len, fill) : v.padEnd(len, fill);
 }
 function generateNachaFile({ amountMinor, recipientName, destRouting, destAccount,
-    accountType, originatorRouting, originatorName, reference }) {
+    accountType, originatorRouting, originatorName, reference,
+    direction = 'credit', secCode = 'PPD' }) {
   const now = new Date();
   const yymmdd = now.toISOString().slice(2,10).replace(/-/g,'');
   const hhmm = now.toISOString().slice(11,16).replace(':','');
@@ -476,31 +478,36 @@ function generateNachaFile({ amountMinor, recipientName, destRouting, destAccoun
   const odfi = originatorRouting.slice(0,8);
   const rdfi = destRouting.slice(0,8); const check = destRouting.slice(8,9);
   const trace = odfi + '0000001';
-  const tran = accountType === 'savings' ? '32' : '22';
+  const tran = accountType === 'savings'
+    ? (direction === 'debit' ? '37' : '32')
+    : (direction === 'debit' ? '27' : '22');
+  const totalCredit = direction === 'debit' ? 0 : amountMinor;
+  const totalDebit = direction === 'debit' ? amountMinor : 0;
   const lines = [];
   lines.push('1' + '01' + nachaPad(' ' + rdfi + check, 10) + nachaPad(odfi + originatorRouting.slice(8,9), 10) +
     yymmdd + hhmm + 'A' + '094' + '10' + '1' + nachaPad('Welcome to Any and Everything Banking',23) +
     nachaPad(originatorName || 'Welcome',23) + nachaPad(reference,8));
   lines.push('5' + '200' + nachaPad(originatorName || 'Welcome',16) + nachaPad('',20) +
-    nachaPad('WELCOME   ',10) + 'PPD' + nachaPad('PAYMENT',10) + nachaPad(yymmdd,6) +
+    nachaPad('WELCOME   ',10) + nachaPad(secCode,3) + nachaPad('PAYMENT',10) + nachaPad(yymmdd,6) +
     yymmdd + '   ' + '1' + odfi + '0000001');
   lines.push('6' + tran + rdfi + check + nachaPad(destAccount,17) +
     nachaPad(amountMinor,10,'0','right') + nachaPad(reference,15) +
     nachaPad(recipientName || 'Recipient',22) + nachaPad('',2) + '0' + trace);
   const hash = String(Number(rdfi) % 10000000000).padStart(10,'0');
   lines.push('8' + '200' + nachaPad(1,6,'0','right') + hash +
-    nachaPad(0,12,'0','right') + nachaPad(amountMinor,12,'0','right') +
-    nachaPad('WELCOME   ',10) + nachaPad('',19) + nachaPad('',6) + odfi + '0000001');
+    nachaPad(totalDebit,12,'0','right') +
+    nachaPad(totalCredit,12,'0','right') + nachaPad('WELCOME   ',10) + nachaPad('',19) + nachaPad('',6) + odfi + '0000001');
   const blocks = Math.ceil((lines.length + 1) / 10);
   lines.push('9' + nachaPad(1,6,'0','right') + nachaPad(blocks,6,'0','right') +
-    nachaPad(1,8,'0','right') + hash + nachaPad(0,12,'0','right') +
-    nachaPad(amountMinor,12,'0','right') + nachaPad('',39));
+    nachaPad(1,8,'0','right') + hash +
+    nachaPad(totalDebit,12,'0','right') +
+    nachaPad(totalCredit,12,'0','right') + nachaPad('',39));
   while (lines.length % 10 !== 0) lines.push('9'.repeat(94));
   const file = lines.map((l) => l.slice(0,94).padEnd(94,' ')).join('\n') + '\n';
   return { file, lines: lines.length, blocks,
     sha256: crypto.createHash('sha256').update(file).digest('hex'),
-    entry_trace_number: trace, total_credit_minor: amountMinor,
-    total_debit_minor: 0, entry_count: 1 };
+    entry_trace_number: trace, total_credit_minor: totalCredit,
+    total_debit_minor: totalDebit, entry_count: 1 };
 }
 async function handleWelcomeRoutingAccount(req, res) {
   if (!authorize(req, res)) return;
@@ -907,6 +914,7 @@ function v34BindNumbers(which, body) {
       account_number: 'masked_last4_only', account_last4: account.slice(-4),
       account_type: acct.bound_numbers.account_type, encryption, bound_at: now };
   }
+  v37IssuanceOnBind(which, acct.bound_numbers);
   saveRecords();
   return { http: 200, payload: { build: BUILD, copycatting: true,
     numbers: v34NumbersView(which),
@@ -1329,7 +1337,9 @@ async function handleV34Import(req, res) {
       'money_requests', 'invoices', 'payment_links', 'disputes',
       'refunds', 'recurring_payments', 'contacts', 'savings_goals',
       'checkout_orders', 'blueprint_bill_payments', 'notifications',
-      'blueprint_settings'])
+      'blueprint_settings', 'issuance_records', 'direct_deposit_forms',
+      'ach_entries', 'microdeposit_verifications', 'statement_records',
+      'void_checks'])
     coll[k] = Array.isArray(backup.state.collections[k])
       ? backup.state.collections[k] : [];
   records = backup.state.records; collections = coll;
@@ -1807,63 +1817,72 @@ async function handleV35DashboardJson(req, res) {
 // authorized dashboard JSON and renders balance/Welcome cards, activity,
 // wallet, and exact pending gates. Capability names are static code
 // labels and are rendered server-side.
-// Professional page design system (phone 1048 batch): clean navy/blue
-// palette, type scale, spacing, cards, sticky nav, pill buttons,
-// focus rings, responsive grid. GMM/Welcome identity only.
+// Professional page design system: chrome silver and black only
+// (no PayPal colors), type scale, spacing, cards, sticky nav, pill
+// buttons, focus rings, responsive grid. GMM/Welcome identity only.
 const GMM_PAGE_CSS =
-  ':root{--navy:#071d49;--blue:#0070e0;--blue-dark:#005ea8;' +
-  '--ink:#0f1c2e;--muted:#5b6b7f;--line:#dbe3ee;--bg:#f4f7fb;' +
-  '--card:#ffffff;--danger:#b00020;--radius:18px}' +
+  ':root{--black:#050505;--coal:#1a1a1a;--chrome:#c0c0c0;' +
+  '--silver:#e8e8e8;--silver-light:#f7f7f7;--steel:#8a8a8a;' +
+  '--ink:#0a0a0a;--muted:#555555;--line:#c9c9c9;--bg:#ececec;' +
+  '--card:#ffffff;--radius:18px}' +
   '*{box-sizing:border-box}' +
   'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,' +
-  'Helvetica,Arial,sans-serif;margin:0;background:var(--bg);' +
+  'Helvetica,Arial,sans-serif;margin:0;' +
+  'background:linear-gradient(180deg,#f7f7f7,#d9d9d9);' +
   'color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased}' +
-  'nav{position:sticky;top:0;z-index:10;background:linear-gradient(90deg,' +
-  'var(--navy),#0b2a5b);color:#fff;padding:14px 24px;display:flex;' +
+  'nav{position:sticky;top:0;z-index:10;' +
+  'background:linear-gradient(90deg,#050505,#2b2b2b 55%,#050505);' +
+  'color:#f7f7f7;padding:14px 24px;display:flex;' +
   'gap:22px;flex-wrap:wrap;align-items:center;' +
-  'box-shadow:0 2px 12px rgba(7,29,73,.25)}' +
-  'nav a{color:#dbeafe;text-decoration:none;font-weight:600;' +
+  'border-bottom:2px solid var(--chrome);' +
+  'box-shadow:0 2px 12px rgba(0,0,0,.35)}' +
+  'nav a{color:#d9d9d9;text-decoration:none;font-weight:600;' +
   'font-size:15px;padding:6px 2px;border-bottom:2px solid transparent}' +
-  'nav a:hover{color:#fff;border-bottom-color:#fff}' +
-  'nav .brand{font-size:20px;font-weight:800;color:#fff;' +
+  'nav a:hover{color:#ffffff;border-bottom-color:var(--chrome)}' +
+  'nav .brand{font-size:20px;font-weight:800;' +
+  'background:linear-gradient(180deg,#ffffff,#c0c0c0 55%,#8a8a8a);' +
+  '-webkit-background-clip:text;background-clip:text;color:transparent;' +
   'letter-spacing:.2px;margin-right:8px}' +
   'main{max-width:1080px;margin:0 auto;padding:32px 20px 56px}' +
   'h1{font-size:32px;line-height:1.15;font-weight:800;margin:0 0 8px;' +
-  'letter-spacing:-.02em}' +
+  'letter-spacing:-.02em;color:var(--black)}' +
   'h2{font-size:20px;font-weight:750;margin:0 0 12px}' +
   'h3{font-size:16px;font-weight:700;margin:16px 0 8px}' +
   'p{color:var(--muted);margin:8px 0}' +
   '.grid{display:grid;grid-template-columns:repeat(auto-fit,' +
   'minmax(280px,1fr));gap:20px}' +
-  '.card{background:var(--card);border:1px solid var(--line);' +
+  '.card{background:linear-gradient(180deg,#ffffff,#f2f2f2);' +
+  'border:1px solid var(--line);' +
   'border-radius:var(--radius);padding:24px;margin:20px 0;' +
-  'box-shadow:0 8px 24px rgba(15,28,46,.06)}' +
+  'box-shadow:0 8px 24px rgba(0,0,0,.12)}' +
   '.grid .card{margin:0}' +
   '.balance{font-size:36px;font-weight:800;letter-spacing:-.02em;' +
-  'color:var(--navy)}' +
+  'color:var(--black)}' +
   'label{display:block;margin:16px 0 6px;font-weight:650;font-size:14px}' +
   'input,select,textarea{width:100%;padding:13px 14px;font-size:16px;' +
-  'border:1px solid var(--line);border-radius:12px;background:#fff;' +
+  'border:1px solid var(--line);border-radius:12px;background:#ffffff;' +
   'color:var(--ink);outline:none}' +
-  'input:focus,select:focus,textarea:focus{border-color:var(--blue);' +
-  'box-shadow:0 0 0 3px rgba(0,112,224,.18)}' +
+  'input:focus,select:focus,textarea:focus{border-color:var(--black);' +
+  'box-shadow:0 0 0 3px rgba(192,192,192,.55)}' +
   'button,.actions a{display:inline-block;margin:16px 10px 0 0;' +
   'padding:13px 24px;font-size:15px;font-weight:700;border-radius:999px;' +
-  'background:var(--blue);color:#fff;border:1px solid var(--blue);' +
-  'cursor:pointer;text-decoration:none;transition:background .15s}' +
-  'button:hover,.actions a:hover{background:var(--blue-dark)}' +
-  'button.secondary{background:#e8eef7;color:var(--navy);' +
-  'border-color:#e8eef7}' +
+  'background:linear-gradient(180deg,#ffffff,#c0c0c0 55%,#9a9a9a);' +
+  'color:#050505;border:1px solid #8a8a8a;' +
+  'cursor:pointer;text-decoration:none;transition:filter .15s}' +
+  'button:hover,.actions a:hover{filter:brightness(1.08)}' +
+  'button.secondary{background:#050505;color:#f7f7f7;' +
+  'border-color:#050505}' +
   'button:disabled{opacity:.55;cursor:not-allowed}' +
-  '#preflight{border:1px solid #f3c2c2;background:#fff5f5;' +
-  'border-radius:14px;padding:16px 18px;margin:20px 0;color:#7a1010}' +
-  'pre{white-space:pre-wrap;word-break:break-word;background:#0f1c2e;' +
-  'color:#dbeafe;border-radius:14px;padding:18px;font-size:13px;' +
+  '#preflight{border:1px solid #8a8a8a;background:#f2f2f2;' +
+  'border-radius:14px;padding:16px 18px;margin:20px 0;color:#050505}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#050505;' +
+  'color:#e8e8e8;border:1px solid #8a8a8a;border-radius:14px;' +
+  'padding:18px;font-size:13px;' +
   'line-height:1.55;overflow:auto;margin:24px 0}' +
   'table{width:100%;border-collapse:collapse;font-size:14px}' +
   'th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}' +
   'ul{padding-left:20px}li{margin:6px 0}' +
-  'a{color:var(--blue)}' +
+  'a{color:#050505}' +
   '@media(max-width:640px){main{padding:24px 14px 44px}' +
   'h1{font-size:27px}.balance{font-size:30px}nav{gap:14px;padding:12px 16px}' +
   'button,.actions a{width:100%;text-align:center;margin-right:0}}';
@@ -1875,6 +1894,7 @@ const GMM_PAGE_NAV =
   '<a href="/superwoman/wallet">Wallet</a>' +
   '<a href="/superwoman/activity">Activity</a>' +
   '<a href="/superwoman/cards">Cards</a>' +
+  '<a href="/superwoman/routing-account">Account</a>' +
   '<a href="/superwoman/blueprint">More</a></nav>';
 function handleSuperwomanDashboardPage(req, res) {
   const byCategory = {};
@@ -2440,6 +2460,29 @@ function v36Functions() {
        'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
        'POST /v1/superwoman/welcome-routing-account/bind-real-numbers'],
       'available_masked_bind'),
+    fn('routing_account', 'Account numbers', '/superwoman/routing-account',
+      ['GET /v1/superwoman/routing-account-v37',
+       'GET /v1/superwoman/routing-account-v37/display',
+       'GET/POST /v1/superwoman/routing-account-v37/issuance'],
+      'available_masked_never_invented'),
+    fn('direct_deposit_form', 'Direct deposit form',
+      '/superwoman/routing-account#direct-deposit-forms',
+      ['GET/POST /v1/superwoman/routing-account-v37/direct-deposit-forms'],
+      'available_pending_payer_recognition'),
+    fn('ach', 'ACH', '/superwoman/routing-account#ach-originate',
+      ['POST /v1/superwoman/routing-account-v37/ach/originate',
+       'POST /v1/superwoman/routing-account-v37/ach/receive',
+       'POST /v1/superwoman/routing-account-v37/ach/:id/evidence',
+       'POST /v1/superwoman/routing-account-v37/ach/:id/return'],
+      'available_pending_bound_evidence'),
+    fn('microdeposits', 'Verify bank account',
+      '/superwoman/routing-account#microdeposits',
+      ['GET/POST /v1/superwoman/routing-account-v37/microdeposits',
+       'POST /v1/superwoman/routing-account-v37/microdeposits/:id/verify'],
+      'available_pending_amounts_matched'),
+    fn('void_check', 'Void check', '/superwoman/routing-account#void-checks',
+      ['GET/POST /v1/superwoman/routing-account-v37/void-checks'],
+      'available_void_not_negotiable'),
     fn('balance', 'Balance', '/superwoman/dashboard',
       ['GET /v1/superwoman/blueprint/balance'], 'available'),
     fn('transfer_in', 'Transfer in', '/superwoman/send',
@@ -2473,7 +2516,8 @@ function v36Functions() {
       'available_in_app_external_delivery_pending'),
     fn('statements', 'Statements', '/superwoman/blueprint#statements',
       ['GET /v1/superwoman/blueprint/statements',
-       'GET /v1/superwoman/blueprint/statements/:period'],
+       'GET /v1/superwoman/blueprint/statements/:period',
+       'GET/POST /v1/superwoman/routing-account-v37/statements'],
       'available_delivery_pending'),
     fn('disputes', 'Disputes', '/superwoman/blueprint#disputes',
       ['POST /v1/superwoman/blueprint/disputes',
@@ -2792,6 +2836,914 @@ async function handleV36Blueprint(req, res, rest, bodyOverride) {
       bodyOverride);
   return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
 }
+
+// v37 routing/account system: issuance records, masked display, direct
+// deposit form, ACH originate/receive, microdeposit verification,
+// statements, and void check, inside GMM/Welcome. Numbers are never
+// invented and never displayed in full: routing/account values enter
+// only in the same request that binds them, are AES-256-GCM encrypted
+// at rest, and every view/form/statement/check below carries masked
+// last4 only. No balance moves and no settled/credited claim is made
+// without bound evidence; receipt is stamped last.
+const V37_COLLECTIONS = Object.freeze({
+  issuance: 'issuance_records',
+  'direct-deposit-forms': 'direct_deposit_forms',
+  ach: 'ach_entries',
+  microdeposits: 'microdeposit_verifications',
+  statements: 'statement_records',
+  'void-checks': 'void_checks',
+});
+const V37_ENDPOINTS = Object.freeze({
+  summary: 'GET /v1/superwoman/routing-account-v37',
+  display: 'GET /v1/superwoman/routing-account-v37/display',
+  issuance: 'GET/POST /v1/superwoman/routing-account-v37/issuance',
+  direct_deposit_form:
+    'GET/POST /v1/superwoman/routing-account-v37/direct-deposit-forms',
+  ach_originate: 'POST /v1/superwoman/routing-account-v37/ach/originate',
+  ach_receive: 'POST /v1/superwoman/routing-account-v37/ach/receive',
+  ach_evidence: 'POST /v1/superwoman/routing-account-v37/ach/:id/evidence',
+  ach_return: 'POST /v1/superwoman/routing-account-v37/ach/:id/return',
+  microdeposits: 'GET/POST /v1/superwoman/routing-account-v37/microdeposits',
+  microdeposit_verify:
+    'POST /v1/superwoman/routing-account-v37/microdeposits/:id/verify',
+  statements: 'GET/POST /v1/superwoman/routing-account-v37/statements',
+  void_checks: 'GET/POST /v1/superwoman/routing-account-v37/void-checks',
+  page: 'GET /superwoman/routing-account',
+});
+function v37Coll(slug) { return v36Coll(V37_COLLECTIONS[slug]); }
+function v37Institution(value) {
+  const v = String(value || 'welcome').trim().toLowerCase();
+  return ['gmm', 'welcome'].includes(v) ? v : null;
+}
+function v37InstitutionName(which) {
+  return which === 'welcome'
+    ? 'Welcome to Any and Everything Banking' : 'Growth Mastery Minds';
+}
+function v37MaskedDisplay(which) {
+  const n = v34NumbersView(which);
+  return { institution: which, institution_name: n.institution_name,
+    part: n.part, numbers_entered: n.numbers_entered,
+    routing_number: null, routing_last4: n.routing_last4,
+    routing_display: n.routing_last4
+      ? 'Routing \u2022\u2022\u2022\u2022' + n.routing_last4
+      : 'Routing not entered',
+    account_number: 'masked_last4_only', account_last4: n.account_last4,
+    account_display: n.account_last4
+      ? 'Account \u2022\u2022\u2022\u2022' + n.account_last4
+      : 'Account not entered',
+    account_type: n.account_type, encryption: n.encryption,
+    full_numbers_displayed: false, full_numbers_stored: false,
+    numbers_invented: false, bound_at: n.bound_at,
+    bind_endpoint: n.bind_endpoint };
+}
+function v37SummaryView() {
+  const counts = {};
+  for (const slug of Object.keys(V37_COLLECTIONS))
+    counts[slug] = v37Coll(slug).length;
+  return { build: BUILD, copycatting: true,
+    system: 'routing_account_v37',
+    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    outside_recognition: 'welcome_to_any_and_everything_banking',
+    other_third_parties: 'none', paypal_authority: false,
+    display: { gmm: v37MaskedDisplay('gmm'),
+      welcome: v37MaskedDisplay('welcome') },
+    counts, endpoints: { ...V37_ENDPOINTS },
+    theme: { name: 'chrome_silver_and_black',
+      palette: ['#050505', '#1a1a1a', '#8a8a8a', '#c0c0c0', '#e8e8e8',
+        '#f7f7f7', '#ffffff'], paypal_colors: false },
+    truth_rule: 'numbers_never_invented_masked_last4_only_credit_only_on_bound_evidence_no_fake_settled' };
+}
+function v37RecordView(record, extra = {}) {
+  const { amounts_hash, idempotency_key, ...rest } = record;
+  return { build: BUILD, ...rest, ...extra,
+    full_numbers_displayed: false, numbers_invented: false };
+}
+function v37NewRecord(slug, kind, key, fields) {
+  const id = 'gmm_v37_' + v36Hash(kind + ':' + key).slice(0, 32);
+  const existing = v37Coll(slug).find((r) => r.id === id);
+  if (existing) return { record: existing, replay: true };
+  const now = new Date().toISOString();
+  const record = { id, kind, idempotency_key: key,
+    reference: 'V37-' + kind.toUpperCase().replace(/_/g, '-') + '-' +
+      id.slice(8, 20).toUpperCase(),
+    currency: 'USD', external_settled: false,
+    destination_credited_minor: 0, receipt: null,
+    created_at: now, updated_at: now, ...fields };
+  return { record, replay: false };
+}
+function v37Commit(slug, record, activityStatus) {
+  v37Coll(slug).push(record);
+  records.push({ id: record.id + '_activity', blueprint_kind: record.kind,
+    blueprint_record_id: record.id, capability: 'routing_account_' +
+      record.kind, status: activityStatus || record.status,
+    amount_minor: Number.isSafeInteger(record.amount_minor)
+      ? record.amount_minor : 0,
+    currency: 'USD', reference: record.reference,
+    external_settled: false, destination_credited_minor: 0,
+    destination: { kind: record.kind,
+      name: record.counterparty_name || record.institution_name || null },
+    journal: record.journal || [], created_at: record.created_at,
+    updated_at: record.updated_at,
+    message_text: record.kind.replace(/_/g, ' ') + ' record created.' });
+  v36Notify(record.kind, record, record.kind.replace(/_/g, ' ') +
+    ' recorded');
+  saveRecords();
+}
+function v37SyncActivity(record) {
+  const act = records.find((r) => r.id === record.id + '_activity');
+  if (act) {
+    act.status = record.status; act.updated_at = record.updated_at;
+    act.external_settled = !!record.external_settled;
+    act.destination_credited_minor =
+      record.destination_credited_minor || 0;
+  }
+}
+// Issuance record written when real numbers are bound (same request);
+// the record snapshots masked last4 only and invents nothing.
+function v37IssuanceOnBind(which, bound) {
+  const key = 'bind:' + which + ':' + bound.routing_last4 + ':' +
+    bound.account_last4 + ':' + bound.bound_at;
+  const { record, replay } = v37NewRecord('issuance', 'issuance', key, {
+    institution: which, institution_name: bound.institution_name,
+    status: 'issuance_record_bound_masked',
+    routing_number: null, routing_last4: bound.routing_last4,
+    account_number: 'masked_last4_only',
+    account_last4: bound.account_last4,
+    account_type: bound.account_type || 'checking',
+    encryption: 'aes-256-gcm_at_rest', source: 'bound_same_request',
+    holder_name: null, amount_minor: 0, journal: [] });
+  if (!replay) v37Commit('issuance', record);
+  return record;
+}
+async function v37Body(req, res) {
+  const body = await v36ReadJson(req, res);
+  if (!body) return null;
+  if (!v36RequireAuthorized(body, res)) return null;
+  return body;
+}
+function v37Key(req, body, res) {
+  return v36IdempotencyKey(req, body, res);
+}
+function v37RequireNumbers(res, which) {
+  const display = v37MaskedDisplay(which);
+  if (!display.numbers_entered) {
+    sendJson(res, 409, { error: 'REAL_NUMBERS_NOT_BOUND',
+      institution: which, display,
+      message: 'Bind real ' + v37InstitutionName(which) +
+        ' routing + full account in the same request first ' +
+        '(masked last4, encrypted at rest, never invented). ' +
+        'Nothing created, nothing moved.' });
+    return null;
+  }
+  return display;
+}
+async function handleV37IssuanceCreate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const which = v37Institution(body.institution);
+  if (!which) return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
+    allowed: ['gmm', 'welcome'] });
+  const display = v37MaskedDisplay(which);
+  const { record, replay } = v37NewRecord('issuance', 'issuance', key, {
+    institution: which, institution_name: display.institution_name,
+    status: display.numbers_entered
+      ? 'issuance_record_bound_masked'
+      : 'issuance_record_pending_numbers_not_entered',
+    routing_number: null, routing_last4: display.routing_last4,
+    account_number: 'masked_last4_only',
+    account_last4: display.account_last4,
+    account_type: String(body.account_type || display.account_type ||
+      'checking').toLowerCase(),
+    encryption: display.encryption, source: 'issuance_record_request',
+    holder_name: v36Text(body.holder_name, 120) || null,
+    amount_minor: 0, journal: [],
+    exact_next_step: display.numbers_entered ? null
+      : 'Bind real numbers same-request: ' + display.bind_endpoint });
+  if (!replay) v37Commit('issuance', record);
+  return sendJson(res, replay ? 200 : 201,
+    v37RecordView(record, { idempotent_replay: replay, display }));
+}
+async function handleV37DirectDepositFormCreate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const which = v37Institution(body.institution);
+  if (!which) return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
+    allowed: ['gmm', 'welcome'] });
+  const payer = v36Text(body.payer_name, 120);
+  const holder = v36Text(body.holder_name, 120);
+  if (!payer || !holder)
+    return sendJson(res, 422, { error: 'PAYER_AND_HOLDER_REQUIRED',
+      message: 'Nothing created.' });
+  const allocation = body.allocation_percent == null ? 100
+    : Number(body.allocation_percent);
+  if (!Number.isFinite(allocation) || allocation <= 0 || allocation > 100)
+    return sendJson(res, 422, { error: 'ALLOCATION_PERCENT_INVALID' });
+  const display = v37RequireNumbers(res, which); if (!display) return;
+  const { record, replay } = v37NewRecord('direct-deposit-forms',
+    'direct_deposit_form', key, {
+      institution: which, institution_name: display.institution_name,
+      status: 'form_ready_pending_payer_recognition',
+      payer_name: payer, holder_name: holder,
+      counterparty_name: payer,
+      account_type: String(body.account_type || display.account_type)
+        .toLowerCase(),
+      allocation_percent: allocation,
+      routing_number: null, routing_last4: display.routing_last4,
+      account_number: 'masked_last4_only',
+      account_last4: display.account_last4,
+      payer_recognition_claimed: false,
+      incoming_credit_claimed_minor: 0, amount_minor: 0, journal: [],
+      form_fields: {
+        institution_name: display.institution_name,
+        account_holder_name: holder, payer_name: payer,
+        routing_display: display.routing_display,
+        account_display: display.account_display,
+        account_type: String(body.account_type || display.account_type)
+          .toLowerCase(),
+        allocation_percent: allocation },
+      printable_text: [
+        'DIRECT DEPOSIT FORM',
+        'Institution: ' + display.institution_name,
+        'Account holder: ' + holder,
+        'Payer: ' + payer,
+        display.routing_display, display.account_display,
+        'Account type: ' + String(body.account_type ||
+          display.account_type).toLowerCase(),
+        'Allocation: ' + allocation + '%',
+        'Full numbers are never printed by this station; masked last4 only.',
+      ].join('\n') });
+  if (!replay) {
+    v37Commit('direct-deposit-forms', record);
+    if (which === 'welcome') {
+      const st = welcomeCapabilityState();
+      st.direct_deposit_enrollment = {
+        status: 'enrolled_pending_payer_recognition',
+        enrollment_reference: record.reference, payer_name: payer,
+        routing_last4: display.routing_last4,
+        account_last4: display.account_last4,
+        account_number: 'masked_last4_only',
+        payer_recognition: 'not_claimed_until_payer_credit_shows',
+        enrolled_at: record.created_at };
+      saveRecords();
+    }
+  }
+  return sendJson(res, replay ? 200 : 201,
+    v37RecordView(record, { idempotent_replay: replay }));
+}
+function v37AchOriginateRecord(body, key, direction) {
+  const amountMinor = body.amount_minor;
+  const routing = digits(body.routing_number || '');
+  const account = digits(body.account_number || '');
+  body.routing_number = ''; body.account_number = '';
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
+      amountMinor > 100000000)
+    return { http: 422, payload: { error: 'INVALID_AMOUNT_MINOR',
+      message: 'Nothing moved.' } };
+  if (!abaRoutingValid(routing) || !/^\d{4,17}$/.test(account))
+    return { http: 422, payload: {
+      error: 'DESTINATION_ROUTING_ACCOUNT_INVALID',
+      message: 'Type destination routing + full account in this same ' +
+        'request. Nothing moved.' } };
+  const sec = String(body.sec_code || 'PPD').toUpperCase();
+  if (!['PPD', 'CCD', 'WEB', 'TEL'].includes(sec))
+    return { http: 422, payload: { error: 'SEC_CODE_INVALID',
+      allowed: ['PPD', 'CCD', 'WEB', 'TEL'] } };
+  if (body.effective_date != null && !v36ValidDate(body.effective_date))
+    return { http: 422, payload: { error: 'EFFECTIVE_DATE_INVALID' } };
+  const existing = v37Coll('ach').find((r) =>
+    r.id === 'gmm_v37_' + v36Hash('ach_' + direction + ':' + key)
+      .slice(0, 32));
+  if (existing) return { http: 200, record: existing, replay: true };
+  const originator = v34DecryptedNumbers('welcome');
+  if (!originator)
+    return { http: 409, payload: { error: 'WELCOME_NUMBERS_NOT_ENTERED',
+      display: v37MaskedDisplay('welcome'),
+      message: 'Welcome routing/account not entered (never invented, ' +
+        'no 000000000 originator). Nothing moved.' } };
+  const welcome = welcomeAccount();
+  if (direction === 'credit' && welcome.balance_minor < amountMinor)
+    return { http: 409, payload: { error: 'WELCOME_BALANCE_INSUFFICIENT',
+      welcome_balance_minor: welcome.balance_minor,
+      amount_minor: amountMinor, message: 'Nothing moved.' } };
+  const enrolled = enrollDestinationInRequest({
+    kind: 'external_bank_account',
+    recipientName: v36Text(body.recipient_name, 120),
+    routingNumber: routing, accountNumber: account,
+    accountType: String(body.account_type || 'checking').toLowerCase() });
+  if (!enrolled)
+    return { http: 503, payload: {
+      error: 'DESTINATION_ENCRYPTION_NOT_CONFIGURED',
+      message: 'Nothing stored, nothing moved.' } };
+  const reference = 'V37-ACH-' +
+    v36Hash(direction + ':' + key).slice(0, 12).toUpperCase();
+  const nacha = generateNachaFile({ amountMinor,
+    recipientName: v36Text(body.recipient_name, 120) || 'Recipient',
+    destRouting: routing, destAccount: account,
+    accountType: String(body.account_type || 'checking').toLowerCase(),
+    originatorRouting: originator.routing_number,
+    originatorName: 'Welcome', reference, direction, secCode: sec });
+  const clearing = gmmNamedAccount('welcome-destination-clearing',
+    'Welcome destination external-account clearing', 'external_clearing');
+  let journal = [];
+  if (direction === 'credit') {
+    welcome.balance_minor -= amountMinor;
+    clearing.balance_minor += amountMinor;
+    journal = [
+      { account_id: welcome.id, debit_minor: amountMinor, credit_minor: 0,
+        leg: 'debit_welcome_ach_credit_reserve' },
+      { account_id: clearing.id, debit_minor: 0, credit_minor: amountMinor,
+        leg: 'reserve_in_destination_clearing_pending_recognition' }];
+  }
+  const { record } = v37NewRecord('ach', 'ach_' + direction, key, {
+    direction, sec_code: sec,
+    status: direction === 'credit'
+      ? 'pending_destination_recognition'
+      : 'pending_debit_authorization_evidence',
+    amount_minor: amountMinor,
+    counterparty_name: v36Text(body.recipient_name, 120) || null,
+    institution: 'welcome',
+    institution_name: 'Welcome to Any and Everything Banking',
+    originator_routing_last4: originator.routing_number.slice(-4),
+    destination: { kind: 'external_bank_account',
+      name: v36Text(body.recipient_name, 120) || null,
+      routing_last4: routing.slice(-4), account_last4: account.slice(-4),
+      account_number: 'masked_last4_only',
+      enrolled_destination: destinationView(enrolled) },
+    effective_date: body.effective_date || null,
+    nacha_file: { generated: true, submitted: false,
+      sha256: nacha.sha256, lines: nacha.lines, blocks: nacha.blocks,
+      entry_count: nacha.entry_count,
+      total_credit_minor: nacha.total_credit_minor,
+      total_debit_minor: nacha.total_debit_minor,
+      entry_trace_number: nacha.entry_trace_number,
+      file_stored: false, plaintext_account_in_file_preview:
+        'masked_last4_only' },
+    journal, welcome_reserved: direction === 'credit',
+    welcome_balance_after_minor: welcome.balance_minor,
+    evidence_required: direction === 'credit'
+      ? ['bound_destination_credit'] : ['bound_debit_authorization',
+        'bound_destination_debit'] });
+  record.reference = reference;
+  v37Commit('ach', record);
+  return { http: 201, record, replay: false };
+}
+async function handleV37AchOriginate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const direction = String(body.direction || 'credit').toLowerCase();
+  if (!['credit', 'debit'].includes(direction))
+    return sendJson(res, 422, { error: 'DIRECTION_INVALID',
+      allowed: ['credit', 'debit'] });
+  const result = v37AchOriginateRecord(body, key, direction);
+  if (!result.record) return sendJson(res, result.http, result.payload);
+  return sendJson(res, result.http, v37RecordView(result.record,
+    { idempotent_replay: !!result.replay }));
+}
+async function handleV37AchReceive(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  if (body.routing_number || body.account_number)
+    return sendJson(res, 422, { error: 'FULL_NUMBERS_NOT_ACCEPTED',
+      message: 'Incoming ACH is recorded masked last4 only. ' +
+        'Nothing created.' });
+  const amountMinor = body.amount_minor;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
+      amountMinor > 100000000)
+    return sendJson(res, 422, { error: 'INVALID_AMOUNT_MINOR' });
+  const originatorName = v36Text(body.originator_name, 120);
+  if (!originatorName)
+    return sendJson(res, 422, { error: 'ORIGINATOR_NAME_REQUIRED' });
+  const originatorLast4 = body.originator_routing_last4 == null ? null
+    : sanitizeLast4(body.originator_routing_last4);
+  if (body.originator_routing_last4 != null && !originatorLast4)
+    return sendJson(res, 422, { error: 'ORIGINATOR_LAST4_INVALID' });
+  if (body.effective_date != null && !v36ValidDate(body.effective_date))
+    return sendJson(res, 422, { error: 'EFFECTIVE_DATE_INVALID' });
+  const display = v37RequireNumbers(res, 'welcome'); if (!display) return;
+  const { record, replay } = v37NewRecord('ach', 'ach_receive', key, {
+    direction: 'receive', status: 'pending_incoming_credit_evidence',
+    amount_minor: amountMinor, counterparty_name: originatorName,
+    institution: 'welcome',
+    institution_name: 'Welcome to Any and Everything Banking',
+    originator_name: originatorName,
+    originator_routing_last4: originatorLast4,
+    trace_number: v36Text(body.trace_number, 40) || null,
+    effective_date: body.effective_date || null,
+    destination: { kind: 'welcome_account',
+      routing_last4: display.routing_last4,
+      account_last4: display.account_last4,
+      account_number: 'masked_last4_only' },
+    credited_minor_claimed: 0, journal: [],
+    evidence_required: ['bound_incoming_credit'] });
+  if (!replay) v37Commit('ach', record);
+  return sendJson(res, replay ? 200 : 201,
+    v37RecordView(record, { idempotent_replay: replay }));
+}
+async function handleV37AchEvidence(req, res, id) {
+  const body = await v37Body(req, res); if (!body) return;
+  const record = v37Coll('ach').find((r) => r.id === id);
+  if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+  if (record.external_settled)
+    return sendJson(res, 200, v37RecordView(record,
+      { idempotent_replay: true }));
+  if (String(record.status).startsWith('returned'))
+    return sendJson(res, 409, { error: 'ACH_ENTRY_RETURNED',
+      status: record.status });
+  const gate = record.direction === 'receive'
+    ? 'ach_incoming_credit' : 'ach_destination_credit';
+  const verified = verifyEvidenceObject(body.evidence_object, {
+    gate, subject_id: record.id, amount_minor: record.amount_minor,
+    account_last4: record.destination &&
+      record.destination.account_last4 });
+  if (!verified)
+    return sendJson(res, 422, { error: 'BOUND_EVIDENCE_REQUIRED',
+      applied: false, gate,
+      message: 'A typed reference never settles an ACH entry. ' +
+        'Nothing applied, no credit claimed.' });
+  const now = new Date().toISOString();
+  const welcome = welcomeAccount();
+  if (record.direction === 'receive') {
+    const source = gmmNamedAccount('ach-incoming-clearing',
+      'ACH incoming clearing', 'external_clearing');
+    source.balance_minor -= record.amount_minor;
+    welcome.balance_minor += record.amount_minor;
+    record.journal = [
+      { account_id: source.id, debit_minor: record.amount_minor,
+        credit_minor: 0, leg: 'debit_ach_incoming_clearing_bound_evidence' },
+      { account_id: welcome.id, debit_minor: 0,
+        credit_minor: record.amount_minor,
+        leg: 'credit_welcome_incoming_ach_bound_evidence' }];
+    record.credited_minor_claimed = record.amount_minor;
+  } else if (record.direction === 'credit') {
+    const clearing = gmmNamedAccount('welcome-destination-clearing',
+      'Welcome destination external-account clearing',
+      'external_clearing');
+    if (clearing.balance_minor < record.amount_minor)
+      return sendJson(res, 409, { error: 'CLEARING_BALANCE_INSUFFICIENT',
+        message: 'Nothing applied.' });
+    clearing.balance_minor -= record.amount_minor;
+    record.journal = [...(record.journal || []),
+      { account_id: clearing.id, debit_minor: record.amount_minor,
+        credit_minor: 0, leg: 'debit_clearing_destination_credited' },
+      { account_id: 'ach-destination-' +
+          record.destination.account_last4, debit_minor: 0,
+        credit_minor: record.amount_minor,
+        leg: 'credit_destination_bound_evidence' }];
+  } else {
+    welcome.balance_minor += record.amount_minor;
+    record.journal = [
+      { account_id: 'ach-debit-source-' +
+          record.destination.account_last4,
+        debit_minor: record.amount_minor, credit_minor: 0,
+        leg: 'debit_destination_bound_evidence' },
+      { account_id: welcome.id, debit_minor: 0,
+        credit_minor: record.amount_minor,
+        leg: 'credit_welcome_ach_debit_bound_evidence' }];
+  }
+  record.status = 'settled_bound_evidence';
+  record.external_settled = true;
+  record.settled_at = now;
+  record.destination_credited_minor = record.amount_minor;
+  record.bound_evidence = verified;
+  record.receipt = { reference: record.reference,
+    kind: 'settlement_receipt', stamped: 'last_after_bound_evidence' };
+  record.receipt_stamped_at = now;
+  record.welcome_balance_after_minor = welcome.balance_minor;
+  record.updated_at = now;
+  v37SyncActivity(record);
+  v36Notify(record.kind, record, 'ACH entry settled');
+  saveRecords();
+  return sendJson(res, 200, v37RecordView(record, { applied: true }));
+}
+async function handleV37AchReturn(req, res, id) {
+  const body = await v37Body(req, res); if (!body) return;
+  const record = v37Coll('ach').find((r) => r.id === id);
+  if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+  const code = String(body.return_code || '').toUpperCase();
+  if (!/^R\d{2}$/.test(code))
+    return sendJson(res, 422, { error: 'RETURN_CODE_INVALID',
+      message: 'Use a Nacha return reason code such as R01.' });
+  if (String(record.status).startsWith('returned'))
+    return sendJson(res, 200, v37RecordView(record,
+      { idempotent_replay: true }));
+  if (record.external_settled)
+    return sendJson(res, 409, { error: 'ACH_ENTRY_ALREADY_SETTLED' });
+  const now = new Date().toISOString();
+  const welcome = welcomeAccount();
+  if (record.direction === 'credit' && record.welcome_reserved) {
+    const clearing = gmmNamedAccount('welcome-destination-clearing',
+      'Welcome destination external-account clearing',
+      'external_clearing');
+    if (clearing.balance_minor < record.amount_minor)
+      return sendJson(res, 409, { error: 'CLEARING_BALANCE_INSUFFICIENT',
+        message: 'Nothing applied.' });
+    clearing.balance_minor -= record.amount_minor;
+    welcome.balance_minor += record.amount_minor;
+    record.journal = [...(record.journal || []),
+      { account_id: clearing.id, debit_minor: record.amount_minor,
+        credit_minor: 0, leg: 'debit_clearing_ach_return_' + code },
+      { account_id: welcome.id, debit_minor: 0,
+        credit_minor: record.amount_minor,
+        leg: 'release_reserve_to_welcome_ach_return' }];
+    record.welcome_reserved = false;
+    record.status = 'returned_reserve_released';
+  } else {
+    record.status = 'returned_no_credit';
+  }
+  record.return_code = code;
+  record.return_reason = v36Text(body.reason, 200) || null;
+  record.returned_at = now;
+  record.destination_credited_minor = 0;
+  record.welcome_balance_after_minor = welcome.balance_minor;
+  record.updated_at = now;
+  v37SyncActivity(record);
+  v36Notify(record.kind, record, 'ACH entry returned ' + code);
+  saveRecords();
+  return sendJson(res, 200, v37RecordView(record, { applied: true }));
+}
+function v37MicroAmountsHash(amounts) {
+  const secret = process.env.GMM_WORKLOAD_IDENTITY || '';
+  return crypto.createHmac('sha256', secret)
+    .update('gmm-microdeposit:' + [...amounts].sort((a, b) => a - b)
+      .join(':')).digest('hex');
+}
+async function handleV37MicrodepositCreate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const routing = digits(body.routing_number || '');
+  const account = digits(body.account_number || '');
+  body.routing_number = ''; body.account_number = '';
+  if (!abaRoutingValid(routing) || !/^\d{4,17}$/.test(account))
+    return sendJson(res, 422, {
+      error: 'DESTINATION_ROUTING_ACCOUNT_INVALID',
+      message: 'Type routing + full account in this same request. ' +
+        'Nothing created, nothing moved.' });
+  const existing = v37Coll('microdeposits').find((r) =>
+    r.id === 'gmm_v37_' + v36Hash('microdeposit:' + key).slice(0, 32));
+  if (existing)
+    return sendJson(res, 200, v37RecordView(existing,
+      { idempotent_replay: true }));
+  const originator = v34DecryptedNumbers('welcome');
+  if (!originator)
+    return sendJson(res, 409, { error: 'WELCOME_NUMBERS_NOT_ENTERED',
+      display: v37MaskedDisplay('welcome'),
+      message: 'Welcome numbers not entered (never invented). ' +
+        'Nothing created, nothing moved.' });
+  const amounts = [1 + crypto.randomInt(99), 1 + crypto.randomInt(99)];
+  const total = amounts[0] + amounts[1];
+  const welcome = welcomeAccount();
+  if (welcome.balance_minor < total)
+    return sendJson(res, 409, { error: 'WELCOME_BALANCE_INSUFFICIENT',
+      message: 'Nothing created, nothing moved.' });
+  const enrolled = enrollDestinationInRequest({
+    kind: 'external_bank_account',
+    recipientName: v36Text(body.holder_name, 120),
+    routingNumber: routing, accountNumber: account,
+    accountType: String(body.account_type || 'checking').toLowerCase() });
+  if (!enrolled)
+    return sendJson(res, 503, {
+      error: 'DESTINATION_ENCRYPTION_NOT_CONFIGURED',
+      message: 'Nothing stored, nothing moved.' });
+  const reference = 'V37-MICRO-' +
+    v36Hash(key).slice(0, 12).toUpperCase();
+  const nachaFiles = amounts.map((amountMinor, i) => {
+    const n = generateNachaFile({ amountMinor,
+      recipientName: v36Text(body.holder_name, 120) || 'Recipient',
+      destRouting: routing, destAccount: account,
+      accountType: String(body.account_type || 'checking').toLowerCase(),
+      originatorRouting: originator.routing_number,
+      originatorName: 'Welcome', reference: reference + '-' + (i + 1) });
+    return { sha256: n.sha256, lines: n.lines,
+      entry_trace_number: n.entry_trace_number, submitted: false,
+      file_stored: false };
+  });
+  const clearing = gmmNamedAccount('welcome-destination-clearing',
+    'Welcome destination external-account clearing', 'external_clearing');
+  welcome.balance_minor -= total;
+  clearing.balance_minor += total;
+  const { record } = v37NewRecord('microdeposits', 'microdeposit', key, {
+    status: 'pending_microdeposit_credit_evidence',
+    amount_minor: total, microdeposit_count: 2,
+    amounts_disclosed: false, amounts_hash: v37MicroAmountsHash(amounts),
+    counterparty_name: v36Text(body.holder_name, 120) || null,
+    institution: 'welcome',
+    institution_name: 'Welcome to Any and Everything Banking',
+    destination: { kind: 'external_bank_account',
+      routing_last4: routing.slice(-4), account_last4: account.slice(-4),
+      account_number: 'masked_last4_only',
+      enrolled_destination: destinationView(enrolled) },
+    nacha_files: nachaFiles, attempts: 0, max_attempts: 3,
+    expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString(),
+    journal: [
+      { account_id: welcome.id, debit_minor: total, credit_minor: 0,
+        leg: 'debit_welcome_microdeposit_reserve' },
+      { account_id: clearing.id, debit_minor: 0, credit_minor: total,
+        leg: 'reserve_microdeposits_pending_credit_evidence' }],
+    welcome_reserved: true,
+    welcome_balance_after_minor: welcome.balance_minor,
+    bank_verified_claimed: false,
+    evidence_required: ['microdeposit_amounts_matched'] });
+  record.reference = reference;
+  v37Commit('microdeposits', record);
+  return sendJson(res, 201, v37RecordView(record));
+}
+async function handleV37MicrodepositVerify(req, res, id) {
+  const body = await v37Body(req, res); if (!body) return;
+  const record = v37Coll('microdeposits').find((r) => r.id === id);
+  if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
+  if (record.status === 'verified_microdeposit_amounts_matched')
+    return sendJson(res, 200, v37RecordView(record,
+      { idempotent_replay: true }));
+  if (record.attempts >= record.max_attempts)
+    return sendJson(res, 423, { error: 'MICRODEPOSIT_ATTEMPTS_LOCKED',
+      attempts: record.attempts });
+  if (Date.parse(record.expires_at) <= Date.now())
+    return sendJson(res, 410, { error: 'MICRODEPOSIT_EXPIRED',
+      expires_at: record.expires_at });
+  const amounts = body.amounts_minor;
+  if (!Array.isArray(amounts) || amounts.length !== 2 ||
+      !amounts.every((a) => Number.isSafeInteger(a) && a >= 1 && a <= 99))
+    return sendJson(res, 422, { error: 'AMOUNTS_MINOR_INVALID',
+      message: 'Enter the two microdeposit amounts in cents.' });
+  record.attempts += 1;
+  record.updated_at = new Date().toISOString();
+  const candidate = Buffer.from(v37MicroAmountsHash(amounts));
+  const expected = Buffer.from(record.amounts_hash || '');
+  const matched = candidate.length === expected.length &&
+    crypto.timingSafeEqual(candidate, expected);
+  if (!matched) {
+    if (record.attempts >= record.max_attempts)
+      record.status = 'locked_attempts_exceeded';
+    v37SyncActivity(record); saveRecords();
+    return sendJson(res, 422, { error: 'MICRODEPOSIT_AMOUNTS_MISMATCH',
+      attempts: record.attempts, max_attempts: record.max_attempts,
+      bank_verified_claimed: false });
+  }
+  record.status = 'verified_microdeposit_amounts_matched';
+  record.verified_at = record.updated_at;
+  record.bank_verified_claimed = true;
+  record.verification_method = 'microdeposit_amounts_matched';
+  record.reversal = { status: 'pending_reversal_evidence',
+    amount_minor: record.amount_minor, claimed: false };
+  v37SyncActivity(record);
+  v36Notify(record.kind, record, 'Bank account verified');
+  saveRecords();
+  return sendJson(res, 200, v37RecordView(record, { applied: true }));
+}
+async function handleV37StatementCreate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const which = v37Institution(body.institution);
+  if (!which) return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
+    allowed: ['gmm', 'welcome'] });
+  const period = String(body.period || '').trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))
+    return sendJson(res, 422, { error: 'PERIOD_INVALID',
+      message: 'Use YYYY-MM.' });
+  const display = v37MaskedDisplay(which);
+  const activity = records
+    .filter((r) => String(r.created_at || '').startsWith(period))
+    .map((r) => ({ id: r.id, reference: r.reference || null,
+      capability: r.capability || r.blueprint_kind || null,
+      status: r.status, amount_minor:
+        Number.isSafeInteger(r.amount_minor) ? r.amount_minor : 0,
+      external_settled_claimed: v35SettledClaimed(r),
+      created_at: r.created_at }));
+  const pendingMinor = activity
+    .filter((a) => !a.external_settled_claimed)
+    .reduce((n, a) => n + a.amount_minor, 0);
+  const settledMinor = activity
+    .filter((a) => a.external_settled_claimed)
+    .reduce((n, a) => n + a.amount_minor, 0);
+  const balanceMinor = which === 'welcome'
+    ? welcomeAccount().balance_minor
+    : (() => { const e = ensureGmmCheckingBalance('checking');
+        return e && Number.isSafeInteger(e.account.balance_minor)
+          ? e.account.balance_minor : null; })();
+  const version = v37Coll('statements')
+    .filter((s) => s.period === period && s.institution === which)
+    .length + 1;
+  const canonical = JSON.stringify({ period, institution: which,
+    routing_last4: display.routing_last4,
+    account_last4: display.account_last4, balanceMinor, activity });
+  const { record, replay } = v37NewRecord('statements', 'statement', key, {
+    institution: which, institution_name: display.institution_name,
+    status: 'generated_delivery_pending_channel', period, version,
+    routing_number: null, routing_last4: display.routing_last4,
+    account_number: 'masked_last4_only',
+    account_last4: display.account_last4,
+    closing_balance_minor: balanceMinor,
+    activity, activity_records: activity.length,
+    pending_minor: pendingMinor, settled_claimed_minor: settledMinor,
+    amount_minor: 0, journal: [],
+    sha256: v36Hash(canonical),
+    delivery_status: 'not_delivered_pending_channel',
+    external_statement_match_claimed: false,
+    printable_text: [
+      'STATEMENT ' + period + ' (version ' + version + ')',
+      display.institution_name,
+      display.routing_display, display.account_display,
+      'Closing balance (minor): ' +
+        (balanceMinor == null ? 'not in ledger' : balanceMinor),
+      'Activity records: ' + activity.length,
+      'Pending (minor): ' + pendingMinor,
+      'Settled claimed (minor): ' + settledMinor,
+      'SHA-256: ' + v36Hash(canonical),
+    ].join('\n') });
+  if (!replay) v37Commit('statements', record);
+  return sendJson(res, replay ? 200 : 201,
+    v37RecordView(record, { idempotent_replay: replay }));
+}
+async function handleV37VoidCheckCreate(req, res) {
+  const body = await v37Body(req, res); if (!body) return;
+  const key = v37Key(req, body, res); if (!key) return;
+  const which = v37Institution(body.institution);
+  if (!which) return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
+    allowed: ['gmm', 'welcome'] });
+  const checkNumber = digits(body.check_number || '');
+  if (!/^\d{1,10}$/.test(checkNumber))
+    return sendJson(res, 422, { error: 'CHECK_NUMBER_INVALID',
+      message: 'Enter the check number from the check. Nothing created.' });
+  const holder = v36Text(body.holder_name, 120);
+  if (!holder)
+    return sendJson(res, 422, { error: 'HOLDER_NAME_REQUIRED' });
+  const display = v37RequireNumbers(res, which); if (!display) return;
+  const dupe = v37Coll('void-checks').find((r) =>
+    r.institution === which && r.check_number === checkNumber &&
+    r.id !== 'gmm_v37_' + v36Hash('void_check:' + key).slice(0, 32));
+  if (dupe)
+    return sendJson(res, 409, { error: 'VOID_CHECK_ALREADY_RECORDED',
+      void_check_id: dupe.id });
+  const micrMasked = '\u2446\u2022\u2022\u2022\u2022' +
+    display.routing_last4 + '\u2446 \u2022\u2022\u2022\u2022' +
+    display.account_last4 + '\u2446 ' + checkNumber;
+  const { record, replay } = v37NewRecord('void-checks', 'void_check', key, {
+    institution: which, institution_name: display.institution_name,
+    status: 'void_not_negotiable', check_number: checkNumber,
+    holder_name: holder, counterparty_name: holder,
+    amount_minor: 0, amount_display: 'VOID',
+    routing_number: null, routing_last4: display.routing_last4,
+    account_number: 'masked_last4_only',
+    account_last4: display.account_last4,
+    micr_line_masked: micrMasked, watermark: 'VOID',
+    negotiable: false, purpose: 'direct_deposit_setup', journal: [],
+    printable_text: [
+      'VOID VOID VOID',
+      display.institution_name,
+      'Account holder: ' + holder,
+      'Check number: ' + checkNumber,
+      'Amount: VOID - not negotiable',
+      display.routing_display, display.account_display,
+      micrMasked, 'VOID VOID VOID',
+    ].join('\n') });
+  if (!replay) v37Commit('void-checks', record);
+  return sendJson(res, replay ? 200 : 201,
+    v37RecordView(record, { idempotent_replay: replay }));
+}
+async function handleV37(req, res, rest) {
+  if (!authorize(req, res)) return;
+  const parts = String(rest || '').split('/').filter(Boolean);
+  const slug = parts[0] || '';
+  if (!slug && req.method === 'GET')
+    return sendJson(res, 200, v37SummaryView());
+  if (slug === 'display' && req.method === 'GET') {
+    const url = new URL(req.url, 'http://station');
+    const which = v37Institution(url.searchParams.get('institution') ||
+      'welcome');
+    if (!which) return sendJson(res, 422,
+      { error: 'INSTITUTION_REQUIRED', allowed: ['gmm', 'welcome'] });
+    return sendJson(res, 200, { build: BUILD,
+      display: v37MaskedDisplay(which),
+      gmm: v37MaskedDisplay('gmm'),
+      welcome: v37MaskedDisplay('welcome') });
+  }
+  if (slug === 'ach' && req.method === 'POST' && parts[1] === 'originate')
+    return handleV37AchOriginate(req, res);
+  if (slug === 'ach' && req.method === 'POST' && parts[1] === 'receive')
+    return handleV37AchReceive(req, res);
+  if (slug === 'ach' && req.method === 'POST' && parts.length === 3 &&
+      parts[2] === 'evidence')
+    return handleV37AchEvidence(req, res, parts[1]);
+  if (slug === 'ach' && req.method === 'POST' && parts.length === 3 &&
+      parts[2] === 'return')
+    return handleV37AchReturn(req, res, parts[1]);
+  if (slug === 'microdeposits' && req.method === 'POST' &&
+      parts.length === 3 && parts[2] === 'verify')
+    return handleV37MicrodepositVerify(req, res, parts[1]);
+  if (!V37_COLLECTIONS[slug])
+    return sendJson(res, 404, { error: 'NOT_FOUND',
+      endpoints: { ...V37_ENDPOINTS } });
+  if (req.method === 'GET' && parts.length === 1) {
+    const list = [...v37Coll(slug)].reverse()
+      .map((r) => v37RecordView(r));
+    return sendJson(res, 200, { build: BUILD, kind: slug,
+      total: list.length, records: list });
+  }
+  if (req.method === 'GET' && parts.length === 2) {
+    const record = v37Coll(slug).find((r) => r.id === parts[1] ||
+      r.reference === parts[1]);
+    if (!record) return sendJson(res, 404,
+      { error: 'RECORD_NOT_FOUND' });
+    return sendJson(res, 200, v37RecordView(record));
+  }
+  if (req.method === 'POST' && parts.length === 1) {
+    if (slug === 'issuance') return handleV37IssuanceCreate(req, res);
+    if (slug === 'direct-deposit-forms')
+      return handleV37DirectDepositFormCreate(req, res);
+    if (slug === 'microdeposits')
+      return handleV37MicrodepositCreate(req, res);
+    if (slug === 'statements') return handleV37StatementCreate(req, res);
+    if (slug === 'void-checks') return handleV37VoidCheckCreate(req, res);
+    return sendJson(res, 422, { error: 'USE_ACH_ORIGINATE_OR_RECEIVE',
+      endpoints: { originate: V37_ENDPOINTS.ach_originate,
+        receive: V37_ENDPOINTS.ach_receive } });
+  }
+  return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+}
+function handleSuperwomanRoutingAccountPage(req, res) {
+  const section = (id, title, fields, button) =>
+    '<section class="card" id="' + id + '"><h2>' + title + '</h2>' +
+    fields + '<button type="button" data-v37="' + id + '">' + button +
+    '</button><div data-out="' + id + '"></div></section>';
+  const inst = '<label>Institution<select data-f="institution">' +
+    '<option value="welcome">Welcome to Any and Everything Banking' +
+    '</option><option value="gmm">Growth Mastery Minds</option>' +
+    '</select></label>';
+  const body =
+    '<section class="card"><h2>Account numbers</h2>' +
+    '<button type="button" data-v37="display">Show masked numbers' +
+    '</button><div data-out="display"></div></section>' +
+    '<div class="grid">' +
+    section('issuance', 'Issuance record', inst +
+      '<label>Account holder<input data-f="holder_name" type="text" ' +
+      'autocomplete="off"></label>', 'Create issuance record') +
+    section('direct-deposit-forms', 'Direct deposit form', inst +
+      '<label>Payer<input data-f="payer_name" type="text" ' +
+      'autocomplete="off"></label>' +
+      '<label>Account holder<input data-f="holder_name" type="text" ' +
+      'autocomplete="off"></label>', 'Create form') +
+    section('ach-originate', 'ACH send',
+      '<label>Recipient<input data-f="recipient_name" type="text" ' +
+      'autocomplete="off"></label>' +
+      '<label>Amount (USD)<input data-f="amount" type="number" ' +
+      'min="0.01" step="0.01"></label>' +
+      '<label>Routing number<input data-f="routing_number" type="text" ' +
+      'inputmode="numeric" autocomplete="off"></label>' +
+      '<label>Account number<input data-f="account_number" type="text" ' +
+      'inputmode="numeric" autocomplete="off"></label>', 'Send by ACH') +
+    section('ach-receive', 'ACH receive',
+      '<label>Originator<input data-f="originator_name" type="text" ' +
+      'autocomplete="off"></label>' +
+      '<label>Amount (USD)<input data-f="amount" type="number" ' +
+      'min="0.01" step="0.01"></label>', 'Record incoming ACH') +
+    section('microdeposits', 'Verify bank account',
+      '<label>Account holder<input data-f="holder_name" type="text" ' +
+      'autocomplete="off"></label>' +
+      '<label>Routing number<input data-f="routing_number" type="text" ' +
+      'inputmode="numeric" autocomplete="off"></label>' +
+      '<label>Account number<input data-f="account_number" type="text" ' +
+      'inputmode="numeric" autocomplete="off"></label>',
+      'Send microdeposits') +
+    section('statements', 'Statements', inst +
+      '<label>Period (YYYY-MM)<input data-f="period" type="text" ' +
+      'placeholder="2026-12" autocomplete="off"></label>',
+      'Generate statement') +
+    section('void-checks', 'Void check', inst +
+      '<label>Account holder<input data-f="holder_name" type="text" ' +
+      'autocomplete="off"></label>' +
+      '<label>Check number<input data-f="check_number" type="text" ' +
+      'inputmode="numeric" autocomplete="off"></label>',
+      'Create void check') +
+    '</div>';
+  const script =
+    'document.querySelectorAll("[data-v37]").forEach(function(btn){' +
+    'btn.onclick=async function(){var id=btn.getAttribute("data-v37");' +
+    'if(id==="display"){await call("GET",' +
+    '"/v1/superwoman/routing-account-v37/display");return;}' +
+    'var card=btn.closest("section");function v(f){var el=' +
+    'card.querySelector("[data-f=\\""+f+"\\"]");return el?el.value:"";}' +
+    'var body={superwoman_authorized:true,idempotency_key:idem(),' +
+    'institution:v("institution")||"welcome",' +
+    'holder_name:v("holder_name"),payer_name:v("payer_name"),' +
+    'recipient_name:v("recipient_name"),' +
+    'originator_name:v("originator_name"),period:v("period"),' +
+    'check_number:v("check_number"),' +
+    'amount_minor:Math.round(Number(v("amount"))*100),' +
+    'routing_number:v("routing_number"),' +
+    'account_number:v("account_number")};' +
+    'var path=id==="ach-originate"?' +
+    '"/v1/superwoman/routing-account-v37/ach/originate":' +
+    'id==="ach-receive"?' +
+    '"/v1/superwoman/routing-account-v37/ach/receive":' +
+    '"/v1/superwoman/routing-account-v37/"+id;' +
+    'await call("POST",path,body);' +
+    'card.querySelectorAll("input").forEach(function(el){' +
+    'if(el.getAttribute("data-f")==="account_number"||' +
+    'el.getAttribute("data-f")==="routing_number")el.value="";});};});';
+  return v36SendHtml(res, v36PageShell('Account', body, script));
+}
+
 // Phone 1047 blueprint-v36 section alias: the phone client reads
 // GET /v1/superwoman/blueprint-v36/{section} and acts with POST to the
 // same path (superwoman_authorized, action, amount_minor,
@@ -3450,7 +4402,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -3462,7 +4414,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -12479,7 +13431,7 @@ function handleSuperwomanSendPage(req, res) {
   '<p>Send from your GMM balance to a GMM account, email, Venmo handle, or external bank account through Welcome to Any and Everything Banking.</p>' +
   '<label for="token">Sign-in</label>' +
   '<input id="token" type="password" autocomplete="off">' +
-  '<div id="preflight" style="border:2px solid #b00020;padding:12px;margin:16px 0">' +
+  '<div id="preflight" style="border:2px solid #050505;padding:12px;margin:16px 0">' +
   '<b>Not ready yet.</b> Checking your account…</div>' +
   '<button id="checkpreflight" type="button">Check account status</button>' +
   '<label for="name">Recipient name</label>' +
@@ -12629,6 +13581,36 @@ function handleSuperwomanSendPage(req, res) {
   return res.end(html);
 }
 
+let apk1049Cache = null;
+function handleApk1049Download(req, res) {
+  try {
+    if (!apk1049Cache) {
+      const dir = path.join(__dirname, 'downloads');
+      const parts = fs.readdirSync(dir)
+        .filter((name) => name.startsWith('superwoman-gmm-1049.b64.part'))
+        .sort();
+      if (!parts.length) throw new Error('apk_parts_missing');
+      const b64 = parts.map((name) =>
+        fs.readFileSync(path.join(dir, name), 'utf8')).join('');
+      apk1049Cache = Buffer.from(b64, 'base64');
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition':
+        'attachment; filename="superwoman-gmm-1049.apk"',
+      'Content-Length': apk1049Cache.length,
+      'X-Apk-Version': '1049',
+      'X-Apk-Sha256':
+        '46f71bcf556eb289afbd98844787850d137fe5a48987f17e485a31c68869ebb2',
+      'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') return res.end();
+    return res.end(apk1049Cache);
+  } catch (error) {
+    return sendJson(res, 500, { error: 'APK_DOWNLOAD_UNAVAILABLE' });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -12639,8 +13621,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (pathname === '/healthz' || pathname === '/health')) {
       return sendJson(res, 200, { ok: true });
     }
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        (pathname === '/download/superwoman-gmm-1049.apk' ||
+         pathname === '/download/gmm-app.apk')) {
+      return handleApk1049Download(req, res);
+    }
     if (req.method === 'GET' && pathname === '/') {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD,
+        app_download: { version: 1049,
+          url: '/download/superwoman-gmm-1049.apk',
+          sha256: '46f71bcf556eb289afbd98844787850d137fe5a48987f17e485a31c68869ebb2' },
         persistence_mode: persistenceReadiness().persistence_mode,
         persistence: persistenceReadiness(),
         evidence_object: evidenceObjectGateView(),
@@ -12692,6 +13682,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/superwoman/blueprint') {
       return handleSuperwomanBlueprintPage(req, res);
+    }
+    if (req.method === 'GET' && pathname === '/superwoman/routing-account') {
+      return handleSuperwomanRoutingAccountPage(req, res);
     }
     if (req.method === 'GET' && pathname.startsWith('/pay/')) {
       return handleV36PayPage(req, res, pathname.slice(5));
@@ -12766,6 +13759,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-delivery-door/events') {
       return await handleWelcomeDeliveryDoorEvents(req, res);
+    }
+    if (pathname === '/v1/superwoman/routing-account-v37' ||
+        pathname.startsWith('/v1/superwoman/routing-account-v37/')) {
+      return await handleV37(req, res,
+        pathname.slice('/v1/superwoman/routing-account-v37'.length)
+          .replace(/^\//, ''));
     }
     if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-routing-account') {
       return await handleWelcomeRoutingAccount(req, res);

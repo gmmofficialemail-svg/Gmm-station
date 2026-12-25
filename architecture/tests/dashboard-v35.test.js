@@ -15,7 +15,7 @@ const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v35 build and dashboard routes are in code', () => {
   assert.ok(server.includes(
-    "const BUILD = 'gmm-paypal-blueprint-v36'"));
+    "const BUILD = 'gmm-routing-account-v37'"));
   assert.ok(server.includes("pathname === '/superwoman/dashboard'"));
   assert.ok(server.includes("pathname === '/v1/superwoman/dashboard-v35'"));
   assert.ok(server.includes('handleSuperwomanDashboardPage'));
