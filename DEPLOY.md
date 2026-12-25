@@ -878,3 +878,42 @@ are never stored or logged (AES-256-GCM at rest, masked last4 views).
   and encrypted at `POST /v1/superwoman/complete-out-v34/cards/bind`.
   PAN/CVV are refused. No fake issued/spendable: readiness lists the
   exact missing gates per slot.
+
+## v35 PayPal-copycat dashboard (`gmm-paypal-copycat-dashboard-v35`, local prep only until Lilith approves push/merge/manual deploy)
+
+Copycatting PayPal dashboard layout/function/capabilities/operation
+patterns, GMM/Welcome identity only. PayPal authority false, no
+partnership, PayPal does no payouts and holds no money. GMM is the
+inside man, Superwoman is the woman who controls everything, Welcome
+to Any and Everything Banking is the outside man / third party /
+outside recognition, 14 station workers. v34 complete-out endpoints
+remain; only the build marker moved to v35.
+
+- Page: `GET /superwoman/dashboard` — top nav (Home/Send/Request/
+  Wallet/Activity/Capabilities), GMM balance + Welcome cards, Send/
+  Request quick actions linking the existing `/superwoman/send` page,
+  recent activity, wallet banks/cards masked, all 73 v27 capabilities
+  by category, exact pending gates. Same shell pattern as send/cards:
+  no balance/activity data is server-rendered unauthenticated;
+  Superwoman enters the workload identity in her browser only and the
+  page reads the authorized JSON.
+- JSON: `GET /v1/superwoman/dashboard-v35` (authorized) — aggregates
+  `v34StatusView()`, v27 modules/categories (73), recent activity from
+  the records store (masked last4, settled claimed only on bound
+  evidence/provider reference), wallet banks/cards masked/not invented,
+  quick_actions mapping existing endpoints, exact pending gates
+  (numbers not entered, dispatch env names, persistence paid-disk gate,
+  evidence fingerprint allowlist, card-slot/network gates, request
+  endpoint, destination-credit pending). Request has no dedicated
+  endpoint yet: it links the send page and maps to
+  `POST /v1/superwoman/capabilities-v27/initiate` (p2p_payments record
+  only, no credit claimed).
+- Root `GET /` advertises `dashboard.page` / `dashboard.json`.
+- No new env names. Existing names only: `GMM_WORKLOAD_IDENTITY`
+  (dashboard JSON auth), `GMM_OUTSIDE_DISPATCH_URL`,
+  `GMM_OUTSIDE_DISPATCH_SIGNING_KEY`, `GMM_STATION_DATA_FILE`,
+  `GMM_PERSISTENT_DISK_MOUNT_PATH`, `GMM_EVIDENCE_TRUSTED_FINGERPRINTS`.
+- Deploy prep (not done here): push, merge, then manually deploy the
+  latest commit on Render service gmm-station (auto-deploy never
+  works), wait Live, verify root build marker is
+  `gmm-paypal-copycat-dashboard-v35` and root advertises the dashboard.
