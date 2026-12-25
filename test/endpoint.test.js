@@ -2560,17 +2560,23 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   assert.ok(pj.blockers.includes('card_delivery_door_not_configured'));
 });
 
-test('owner send page: editable amount default 1500, blank recipient, token never stored', async () => {
+test('owner send page: no stale prefill, NOT READY preflight, token never stored', async () => {
   const res = await fetch(base + '/superwoman/send');
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   assert.equal(res.headers.get('cache-control'), 'no-store');
   const html = await res.text();
   assert.match(html, /Send now/);
-  assert.match(html, /value="1500"/);
+  assert.ok(!html.includes('value="1500"'), 'no stale amount prefill');
+  assert.ok(!html.includes('gmm-live-20261223-1500-001'),
+    'no stale idempotency prefill');
+  assert.match(html, /freshKey/);
+  assert.match(html, /Not ready yet/);
+  assert.match(html, /Check account status/);
+  assert.ok(!html.includes('type="email"'),
+    'handle field must accept Venmo handles, not email-only');
   assert.match(html, /amount_minor:Math\.round/);
   assert.match(html, /type="password"/);
-  assert.match(html, /gmm-live-20261223-1500-001/);
   assert.match(html, /\/v1\/superwoman\/internal-send/);
   assert.match(html, /\/v1\/superwoman\/internal-status/);
   assert.ok(!html.includes('localStorage'));
@@ -2614,7 +2620,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2733,7 +2739,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal((await badEmail.json()).error, 'RECEIVER_EMAIL_INVALID');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.paypal_settlement_authority, false);
@@ -2743,8 +2749,8 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal(ready.external_out_door.destinations.venmo_handle.blocker,
     'VENMO_PATHWAY_NOT_CONFIGURED');
   const html = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(html, /Out door: email destination \(GMM payout capability\)/);
-  assert.match(html, /Out door: Venmo handle/);
+  assert.match(html, />Email</); assert.ok(!html.includes('Out door'));
+  assert.match(html, />Venmo</);
   assert.match(html, /\/v1\/superwoman\/external-send/);
   assert.match(html, /\/v1\/superwoman\/external-status/);
 });
@@ -2821,7 +2827,7 @@ test('v16 card spendable inside GMM: display token/last4 only, hold/capture/rele
   assert.match(page, /Superwoman Cards/);
   assert.match(page, /card-authorize/);
   const sendPage = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(sendPage, /Release reserve to recipient GMM account/);
+  assert.match(sendPage, /Send to recipient GMM account/);
   assert.match(sendPage, /release-reserve-to-gmm/);
   const authRes = await fetch(base + '/v1/superwoman/card-authorize', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v16-card-auth-001' },
@@ -2881,7 +2887,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -3031,7 +3037,7 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
   assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, null);
   assert.equal(ready.external_out_door.destinations.external_bank_account.direct_ready, true);
@@ -3071,8 +3077,8 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   assert.equal(again.status, 200);
   assert.equal(welcome.balance_minor, 290000);
   const html = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(html, /Out door: External bank account/);
-  assert.match(html, /Welcome to Any and Everything Banking, the third party/);
+  assert.match(html, />Bank account</);
+  assert.match(html, /through Welcome to Any and Everything Banking/);
 });
 
 test('v18 Welcome external account: converted station, transfer in balanced/idempotent, out fails closed', async () => {
@@ -3087,7 +3093,7 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   if (welcome) welcome.balance_minor = 0;
   const prof = await (await fetch(base + '/v1/external-account/profile',
     { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(prof.build, 'gmm-paypal-blueprint-v36');
   assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
   assert.equal(prof.account.converted_from, 'exhausted_station');
   assert.equal(prof.account.stations_remaining_active, 14);
@@ -3105,8 +3111,11 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   assert.equal(prof.readiness.can_do_this_because,
     "I can do this because I'm outside recognition");
   assert.equal(prof.account.outgoing_transfers_enabled, true);
-  assert.deepEqual(prof.readiness.blockers, []);
-  assert.equal(prof.readiness.outgoing_ready, true);
+  assert.equal(prof.readiness.direct_ready, true);
+  assert.equal(prof.readiness.status, 'NOT_READY');
+  assert.equal(prof.readiness.outgoing_ready, false);
+  assert.ok(prof.readiness.blockers.length > 0);
+  assert.equal(prof.readiness.preflight.ready, false);
   // checking -> Welcome inside GMM
   const move = await fetch(base + '/v1/superwoman/welcome-transfer-in',
     { method: 'POST', headers: auth, body: JSON.stringify({
@@ -3264,10 +3273,10 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
   const page = await (await fetch(base + '/superwoman/send')).text();
   assert.match(page, /id="acctnum" type="password"/);
   assert.match(page, /account_number:document\.getElementById\("acctnum"\)\.value/);
-  assert.match(page, /encrypted at rest/);
+  assert.match(page, /Account number/);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   assert.match(ready.external_out_door.destinations.external_bank_account
     .destination_enrollment, /same_page_same_request/);
 });
@@ -3276,7 +3285,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
 test('v21 readiness: Welcome institution, no Increase/sponsor config needed', async () => {
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(ready.build, 'gmm-paypal-blueprint-v36');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
   assert.equal(bank.configured, true);
@@ -3389,7 +3398,7 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(root.build, 'gmm-paypal-blueprint-v36');
   let res = await fetch(base + '/v1/superwoman/payout-capability',
     { headers: auth });
   let j = await res.json();
@@ -3460,7 +3469,7 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 200000; delete welcome.welcome_capability;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(root.build, 'gmm-paypal-blueprint-v36');
   assert.equal(root.direct_ready, true);
   let res = await fetch(base + '/v1/superwoman/welcome-routing-account',
     { headers: auth });
@@ -3543,7 +3552,7 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 500000;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(root.build, 'gmm-paypal-blueprint-v36');
   let res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   let j = await res.json();
   assert.equal(j.copycatting, true); assert.equal(j.direct_ready, true); assert.deepEqual(j.direct_missing, []); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_to_welcome_outside_recognition_third_party_to_destination');
@@ -3596,7 +3605,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     delete process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF;
     let res=await fetch(base+'/v1/card-network/readiness',{headers:auth});
     let j=await res.json();
-    assert.equal(j.build,'gmm-paypal-copycat-dashboard-v35');
+    assert.equal(j.build,'gmm-paypal-blueprint-v36');
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.merchant_acceptance_claimed,false);
     assert.ok(j.blockers.includes('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED'));
@@ -3625,7 +3634,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
 test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
   delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(root.build, 'gmm-paypal-blueprint-v36');
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
   assert.equal(root.evidence_object.status,
@@ -3662,7 +3671,7 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
   const res = await fetch(base + '/v1/superwoman/welcome-external-bank', { headers: auth });
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
   assert.equal(j.system_identity.bosses_total, 3);
   assert.equal(j.system_identity.bosses.gmm.part, 'inside');
   assert.equal(j.system_identity.bosses.gmm.person, 'man');
@@ -3718,7 +3727,7 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
     { headers: auth });
   assert.equal(res.status, 200);
   let j = await res.json();
-  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
   assert.equal(j.outside_recognition_role, 'third_party');
   assert.equal(j.paypal_authority, false);
   assert.ok('numbers_entered' in j.gmm_numbers);
@@ -4031,7 +4040,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
       '/v1/superwoman/complete-out-v34/status', { headers: auth });
     assert.equal(res.status, 200);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+    assert.equal(j.build, 'gmm-paypal-blueprint-v36');
     assert.equal(j.gmm_numbers.numbers_entered, true);
     assert.equal(j.gmm_numbers.account_last4, '9111');
     assert.equal(j.welcome_numbers.numbers_entered, false);
@@ -4042,7 +4051,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
 test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gates', async () => {
   let res = await fetch(base + '/');
   let j = await res.json();
-  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
   assert.equal(j.dashboard.page, 'GET /superwoman/dashboard');
   assert.equal(j.dashboard.json, 'GET /v1/superwoman/dashboard-v35');
   assert.equal(j.dashboard.paypal_authority, false);
@@ -4051,18 +4060,21 @@ test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gate
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   const html = await res.text();
-  for (const needle of ['Superwoman GMM Dashboard', 'GMM balance',
+  for (const needle of ['Superwoman GMM Dashboard', 'Balance',
       'Welcome to Any and Everything Banking', 'href="/superwoman/send"',
-      'href="/superwoman/send#request"', 'Recent activity',
-      'Wallet: banks and cards (masked)', 'Exact pending gates',
-      'Capabilities (73)', 'PayPal authority is false, no partnership',
-      '14 station workers', '/v1/superwoman/dashboard-v35'])
+      'href="/superwoman/request"', 'Recent activity',
+      'Wallet', 'Account status', 'Not ready yet',
+      'Capabilities (73)', 'href="/superwoman/blueprint"',
+      'href="/superwoman/activity"', '/v1/superwoman/dashboard-v35'])
     assert.ok(html.includes(needle), needle);
   // No balance data server-rendered to an unauthenticated browser
   // (client JS field names are fine; values load only after auth).
   assert.ok(html.includes('Load to show'));
   assert.ok(!html.includes('6,725,340'));
   assert.ok(!html.includes('672534011'));
+  assert.ok(!/lilith/i.test(html));
+  assert.ok(!html.includes('inside man'));
+  assert.ok(!html.includes('outside man'));
 
   res = await fetch(base + '/v1/superwoman/dashboard-v35');
   assert.equal(res.status, 401);
@@ -4070,7 +4082,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gate
   res = await fetch(base + '/v1/superwoman/dashboard-v35', { headers: auth });
   assert.equal(res.status, 200);
   j = await res.json();
-  assert.equal(j.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
   assert.equal(j.copycatting, true);
   assert.equal(j.paypal_authority, false);
   assert.equal(j.paypal_partnership, false);
@@ -4091,7 +4103,8 @@ test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gate
   assert.equal(j.quick_actions.send.page, '/superwoman/send');
   assert.ok(j.quick_actions.send.endpoints
     .includes('POST /v1/superwoman/welcome-send-out'));
-  assert.equal(j.quick_actions.request.page, '/superwoman/send#request');
+  assert.equal(j.quick_actions.request.page, '/superwoman/request');
+  assert.equal(j.quick_actions.request.endpoint, 'POST /v1/superwoman/blueprint/requests');
   assert.equal(j.activity.source, 'records_store');
   assert.ok(Array.isArray(j.activity.recent));
   for (const a of j.activity.recent) {
@@ -4119,8 +4132,707 @@ test('v35 dashboard: HTML shell, authorized JSON, 73 capabilities, truthful gate
     assert.equal(g.status, 'pending');
     assert.ok(g.exact_next_step && g.exact_next_step.length > 10, g.gate);
   }
-  assert.equal(j.complete_out_v34.build, 'gmm-paypal-copycat-dashboard-v35');
+  assert.equal(j.complete_out_v34.build, 'gmm-paypal-blueprint-v36');
   assert.equal(j.balances.gmm_checking.spendable_outside_claimed, false);
   assert.equal(j.balances.welcome.spendable_outside_claimed, false);
   assert.equal(j.balances.welcome.direct_ready, true);
+  assert.equal(j.preflight.status, 'NOT_READY');
+  assert.equal(j.preflight.ready, false);
+  assert.equal(j.preflight.ready_to_send_outside, false);
+  assert.equal(j.preflight.welcome_outside_recognition_direct_ready,
+    true);
+  assert.ok(j.preflight.blockers.length > 0);
+  assert.ok(j.preflight.blocker_gates
+    .includes('outside_dispatch_not_configured'));
+});
+
+test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async () => {
+  let res = await fetch(base + '/');
+  let j = await res.json();
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
+  assert.equal(j.blueprint.json, 'GET /v1/superwoman/blueprint-v36');
+  assert.equal(j.blueprint.paypal_authority, false);
+  assert.equal(j.blueprint.paypal_partnership, false);
+
+  for (const page of ['/superwoman/request', '/superwoman/activity',
+      '/superwoman/wallet', '/superwoman/blueprint']) {
+    res = await fetch(base + page);
+    assert.equal(res.status, 200, page);
+    const html = await res.text();
+    assert.ok(!/lilith/i.test(html), page);
+    assert.ok(!html.includes('inside man'), page);
+    assert.ok(html.includes('href="/superwoman/request"'), page);
+  }
+  const bpHtml = await (await fetch(base + '/superwoman/blueprint')).text();
+  for (const label of ['Receive', 'Invoices', 'Payment links', 'Pay bill',
+      'Checkout', 'Disputes', 'Refunds', 'Recurring', 'Savings goals',
+      'Contacts', 'Notifications', 'Statements', 'Crypto', 'Settings',
+      'Help'])
+    assert.ok(bpHtml.includes(label), label);
+
+  res = await fetch(base + '/v1/superwoman/blueprint-v36');
+  assert.equal(res.status, 401);
+  res = await fetch(base + '/v1/superwoman/blueprint-v36', { headers: auth });
+  assert.equal(res.status, 200);
+  j = await res.json();
+  assert.equal(j.build, 'gmm-paypal-blueprint-v36');
+  assert.equal(j.paypal_authority, false);
+  assert.equal(j.identity_only, 'gmm_welcome');
+  assert.equal(j.station_workers.workers_remaining, 14);
+  assert.equal(j.capabilities.total, 73);
+  const fnIds = j.functions.map((f) => f.id);
+  for (const id of ['dashboard', 'send', 'request', 'receive', 'activity',
+      'wallet', 'balance', 'transfer_in', 'transfer_out', 'pay_bill',
+      'checkout', 'invoices', 'payment_links', 'contacts',
+      'notifications', 'statements', 'disputes', 'refunds', 'recurring',
+      'savings_goals', 'crypto', 'cards', 'settings', 'profile',
+      'security', 'help'])
+    assert.ok(fnIds.includes(id), id);
+  assert.equal(j.crypto.status, 'pending_setup_not_held');
+  assert.equal(j.crypto.balance_claimed, false);
+  assert.ok(j.pending_gates.some((g) =>
+    g.gate === 'crypto_holdings_not_held_pending_setup'));
+  assert.ok(!j.pending_gates.some((g) =>
+    g.gate === 'request_money_no_dedicated_endpoint'));
+
+  const post = async (path, body) => {
+    const r = await fetch(base + path,
+      { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    return [r.status, await r.json()];
+  };
+  // Dedicated request endpoint: ledger-backed, masked, no credit claimed.
+  let [status, req] = await post('/v1/superwoman/blueprint/requests', {
+    superwoman_authorized: true, idempotency_key: 'v36-request-0001',
+    counterparty_name: 'Blueprint Person', contact: 'person@example.com',
+    amount_minor: 2500, note: 'test request' });
+  assert.equal(status, 201);
+  assert.equal(req.status, 'pending_payer_payment_evidence');
+  assert.equal(req.contact_masked, 'p***@example.com');
+  assert.equal(req.settled_claimed, false);
+  assert.equal(req.credited_minor_claimed, 0);
+  assert.equal(req.balance_moved_minor, 0);
+  const debits = req.journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = req.journal.reduce((n, e) => n + e.credit_minor, 0);
+  assert.equal(debits, credits);
+  assert.ok(!JSON.stringify(req).includes('person@example.com'));
+  [status, req] = await post('/v1/superwoman/blueprint/requests', {
+    superwoman_authorized: true, idempotency_key: 'v36-request-0001',
+    counterparty_name: 'Blueprint Person', contact: 'person@example.com',
+    amount_minor: 2500 });
+  assert.equal(status, 200);
+  assert.equal(req.idempotent_replay, true);
+  const requestId = req.id;
+  [status, req] = await post(
+    '/v1/superwoman/blueprint/requests/' + requestId + '/remind',
+    { superwoman_authorized: true });
+  assert.equal(status, 200);
+  assert.equal(req.delivery_claimed, false);
+  assert.equal(req.notification.status, 'queued_not_delivered');
+
+  // Invoice items must sum; send queues, never claims delivered/paid.
+  let inv;
+  [status, inv] = await post('/v1/superwoman/blueprint/invoices', {
+    superwoman_authorized: true, idempotency_key: 'v36-invoice-bad1',
+    counterparty_name: 'Blueprint Person', amount_minor: 3000,
+    items: [{ description: 'Work', amount_minor: 2000 }] });
+  assert.equal(status, 422);
+  [status, inv] = await post('/v1/superwoman/blueprint/invoices', {
+    superwoman_authorized: true, idempotency_key: 'v36-invoice-0001',
+    counterparty_name: 'Blueprint Person', amount_minor: 3000,
+    due_date: '2027-01-15',
+    items: [{ description: 'Work', amount_minor: 3000 }] });
+  assert.equal(status, 201);
+  [status, inv] = await post(
+    '/v1/superwoman/blueprint/invoices/' + inv.id + '/send',
+    { superwoman_authorized: true });
+  assert.equal(inv.status, 'sent_pending_payment_evidence');
+  assert.equal(inv.delivery_claimed, false);
+
+  // Payment link: URL/QR payload once, hash-only storage, public page
+  // truthful pending, disable kills it.
+  let link;
+  [status, link] = await post('/v1/superwoman/blueprint/payment-links', {
+    superwoman_authorized: true, idempotency_key: 'v36-link-000001',
+    title: 'Test link', amount_minor: 1000 });
+  assert.equal(status, 201);
+  assert.match(link.payment_url, /^\/pay\/[0-9a-f]{36}$/);
+  assert.equal(link.qr_payload, link.payment_url);
+  assert.equal(link.qr_image_generated, false);
+  res = await fetch(base + link.payment_url);
+  assert.equal(res.status, 200);
+  const payHtml = await res.text();
+  assert.ok(payHtml.includes('Verification needed'));
+  assert.ok(payHtml.includes('Start checkout'));
+  assert.ok(!payHtml.includes('payment setup pending'));
+  res = await fetch(base + '/v1/superwoman/blueprint/payment-links',
+    { headers: auth });
+  const links = await res.json();
+  assert.ok(!JSON.stringify(links).includes(link.payment_url.slice(5)));
+  [status, link] = await post(
+    '/v1/superwoman/blueprint/payment-links/' + link.id + '/disable',
+    { superwoman_authorized: true });
+  assert.equal(link.status, 'disabled');
+
+  // Contact masked + deduped.
+  let contact;
+  [status, contact] = await post('/v1/superwoman/blueprint/contacts', {
+    superwoman_authorized: true, idempotency_key: 'v36-contact-0001',
+    name: 'Blueprint Person', contact: 'person@example.com' });
+  assert.equal(status, 201);
+  assert.equal(contact.contact_masked, 'p***@example.com');
+  [status, contact] = await post('/v1/superwoman/blueprint/contacts', {
+    superwoman_authorized: true, idempotency_key: 'v36-contact-0002',
+    name: 'Blueprint Person', contact: 'person@example.com' });
+  assert.equal(contact.duplicate, true);
+});
+
+test('v36 blueprint: dispute/refund/recurring/goal/checkout/bill/statements', async () => {
+  const post = async (path, body) => {
+    const r = await fetch(base + path,
+      { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    return [r.status, await r.json()];
+  };
+  const get = async (path) => {
+    const r = await fetch(base + path, { headers: auth });
+    return [r.status, await r.json()];
+  };
+  // Original record to dispute/refund against (a request activity record).
+  let [status, req] = await post('/v1/superwoman/blueprint/requests', {
+    superwoman_authorized: true, idempotency_key: 'v36-request-0002',
+    counterparty_name: 'Blueprint Person', amount_minor: 4000 });
+  assert.equal(status, 201);
+  const activityId = req.activity_id;
+
+  let dispute;
+  [status, dispute] = await post('/v1/superwoman/blueprint/disputes', {
+    superwoman_authorized: true, idempotency_key: 'v36-dispute-0001',
+    amount_minor: 4000, reason: 'Not received',
+    original_record_id: activityId });
+  assert.equal(status, 201);
+  assert.equal(dispute.status, 'open_pending_evidence');
+  [status, dispute] = await post(
+    '/v1/superwoman/blueprint/disputes/' + dispute.id + '/evidence',
+    { superwoman_authorized: true, note: 'Receipt copy attached in app' });
+  assert.equal(status, 200);
+  assert.equal(dispute.evidence_notes.length, 1);
+  assert.equal(dispute.evidence_notes[0].bound_evidence_claimed, false);
+
+  let refund;
+  [status, refund] = await post('/v1/superwoman/blueprint/refunds', {
+    superwoman_authorized: true, idempotency_key: 'v36-refund-bad01',
+    amount_minor: 1000 });
+  assert.equal(status, 422);
+  [status, refund] = await post('/v1/superwoman/blueprint/refunds', {
+    superwoman_authorized: true, idempotency_key: 'v36-refund-00001',
+    amount_minor: 1500, original_record_id: activityId });
+  assert.equal(status, 201);
+  assert.equal(refund.status, 'pending_original_settlement_evidence');
+  assert.equal(refund.credited_minor_claimed, 0);
+
+  let recurring;
+  [status, recurring] = await post('/v1/superwoman/blueprint/recurring', {
+    superwoman_authorized: true, idempotency_key: 'v36-recur-000001',
+    counterparty_name: 'Blueprint Service', amount_minor: 999,
+    interval: 'monthly' });
+  assert.equal(status, 201);
+  assert.equal(recurring.status, 'scheduled_pending_charge_evidence');
+  assert.equal(recurring.charges_claimed, 0);
+  assert.match(recurring.next_charge_date, /^\d{4}-\d{2}-\d{2}$/);
+  [status, recurring] = await post(
+    '/v1/superwoman/blueprint/recurring/' + recurring.id + '/pause',
+    { superwoman_authorized: true });
+  assert.equal(recurring.status, 'paused');
+  [status, recurring] = await post(
+    '/v1/superwoman/blueprint/recurring/' + recurring.id + '/resume',
+    { superwoman_authorized: true });
+  assert.equal(recurring.status, 'scheduled_pending_charge_evidence');
+
+  // Savings goal contribution moves inside GMM only, idempotent.
+  let goal;
+  [status, goal] = await post('/v1/superwoman/blueprint/savings-goals', {
+    superwoman_authorized: true, idempotency_key: 'v36-goal-0000001',
+    title: 'Test goal', amount_minor: 5000 });
+  assert.equal(status, 201);
+  const goalId = goal.id;
+  [status, goal] = await post(
+    '/v1/superwoman/blueprint/savings-goals/' + goalId + '/contribute',
+    { superwoman_authorized: true, idempotency_key: 'v36-contrib-0001',
+      amount_minor: 1500 });
+  assert.equal(status, 200);
+  assert.equal(goal.saved_minor, 1500);
+  assert.equal(goal.contribution.internal_settled_inside_gmm_only, true);
+  assert.equal(goal.contribution.external_settled_claimed, false);
+  [status, goal] = await post(
+    '/v1/superwoman/blueprint/savings-goals/' + goalId + '/contribute',
+    { superwoman_authorized: true, idempotency_key: 'v36-contrib-0001',
+      amount_minor: 1500 });
+  assert.equal(goal.saved_minor, 1500);
+  assert.equal(goal.idempotent_replay, true);
+
+  let checkout;
+  [status, checkout] = await post(
+    '/v1/superwoman/blueprint/checkout-orders', {
+      superwoman_authorized: true, idempotency_key: 'v36-checkout-001',
+      merchant_name: 'Blueprint Store', amount_minor: 2000 });
+  assert.equal(status, 201);
+  assert.equal(checkout.status, 'pending_merchant_acceptance_evidence');
+  let bill;
+  [status, bill] = await post('/v1/superwoman/blueprint/bill-payments', {
+    superwoman_authorized: true, idempotency_key: 'v36-bill-0000001',
+    payee_name: 'Blueprint Utility', amount_minor: 7500,
+    account_last4: '1234', due_date: '2027-01-01' });
+  assert.equal(status, 201);
+  assert.equal(bill.status, 'pending_payee_credit_evidence');
+  assert.equal(bill.payee_account_last4, '1234');
+
+  // Activity detail, statements, notifications, settings, crypto truth.
+  let detail;
+  [status, detail] = await get(
+    '/v1/superwoman/blueprint/activity/' + activityId);
+  assert.equal(status, 200);
+  assert.equal(detail.blueprint_kind, 'request');
+  assert.equal(detail.settled_claimed, false);
+  let statements;
+  [status, statements] = await get('/v1/superwoman/blueprint/statements');
+  assert.equal(status, 200);
+  assert.ok(statements.statements.length > 0);
+  const period = statements.statements[0].period;
+  let statement;
+  [status, statement] = await get(
+    '/v1/superwoman/blueprint/statements/' + period);
+  assert.equal(statement.statement.delivery_status,
+    'not_delivered_pending_channel');
+  assert.match(statement.statement.sha256, /^[0-9a-f]{64}$/);
+  let notes;
+  [status, notes] = await get('/v1/superwoman/blueprint/notifications');
+  assert.ok(notes.unread > 0);
+  assert.equal(notes.external_delivery_claimed, false);
+  [status, notes] = await post(
+    '/v1/superwoman/blueprint/notifications/read-all',
+    { superwoman_authorized: true });
+  assert.equal(notes.unread, 0);
+  let settings;
+  [status, settings] = await post('/v1/superwoman/blueprint/settings', {
+    superwoman_authorized: true,
+    notification_preferences: { in_app: true, email: true } });
+  assert.equal(settings.settings.notification_preferences.email, true);
+  assert.equal(settings.external_delivery_claimed, false);
+  let crypto;
+  [status, crypto] = await post('/v1/superwoman/blueprint/crypto', {
+    superwoman_authorized: true, action: 'buy', amount_minor: 1000 });
+  assert.equal(status, 422);
+  assert.equal(crypto.error, 'CRYPTO_PENDING_SETUP');
+  let receive;
+  [status, receive] = await get('/v1/superwoman/blueprint/receive');
+  assert.equal(receive.receive.incoming_credit_claimed_minor, 0);
+  let balance;
+  [status, balance] = await get('/v1/superwoman/blueprint/balance');
+  assert.equal(balance.balances.gmm_checking.spendable_outside_claimed,
+    false);
+  // Unauthorized mutation creates nothing.
+  const unauth = await fetch(base + '/v1/superwoman/blueprint/requests', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ superwoman_authorized: true,
+      idempotency_key: 'v36-unauth-00001', amount_minor: 100,
+      counterparty_name: 'Nobody' }) });
+  assert.equal(unauth.status, 401);
+});
+
+// Phone 1047 alignment: GET/POST /v1/superwoman/blueprint-v36/{section}
+// for all 21 phone sections, dispatching to existing blueprint/welcome
+// handlers. Phone body shape only; no fake settled/credited/spendable.
+test('v36 phone alias: all 21 sections GET, guards exact', async () => {
+  const sections = ['dashboard', 'send', 'request', 'receive',
+    'activity', 'wallet', 'transfer', 'bill-pay', 'checkout',
+    'invoices', 'payment-links', 'contacts', 'notifications',
+    'statements', 'disputes', 'refunds', 'recurring', 'savings',
+    'settings', 'security', 'help'];
+  const root = await (await fetch(base + '/')).json();
+  assert.equal(root.blueprint.phone_section_alias,
+    'GET/POST /v1/superwoman/blueprint-v36/{section}');
+  assert.deepEqual(root.blueprint.phone_sections, sections);
+  for (const section of sections) {
+    const res = await fetch(
+      base + '/v1/superwoman/blueprint-v36/' + section,
+      { headers: auth });
+    assert.equal(res.status, 200, section);
+    const j = await res.json();
+    assert.equal(j.build, 'gmm-paypal-blueprint-v36', section);
+    assert.ok(!JSON.stringify(j).includes('123456789'), section);
+  }
+  const overview = await (await fetch(
+    base + '/v1/superwoman/blueprint-v36', { headers: auth })).json();
+  assert.deepEqual(overview.phone_client.sections, sections);
+  assert.equal(overview.phone_client.actions.send[0], 'send');
+  assert.equal(overview.phone_client.actions.savings[0],
+    'transfer_to_savings');
+  // Guards: unauthenticated 401, unknown section 404, unknown action
+  // 422, missing superwoman_authorized 422, overview POST 405.
+  let res = await fetch(base + '/v1/superwoman/blueprint-v36/send');
+  assert.equal(res.status, 401);
+  res = await fetch(base + '/v1/superwoman/blueprint-v36/nope',
+    { headers: auth });
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error, 'BLUEPRINT_SECTION_NOT_FOUND');
+  const post = async (path, body) => {
+    const r = await fetch(base + path,
+      { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    return [r.status, await r.json()];
+  };
+  let [status, j] = await post('/v1/superwoman/blueprint-v36/send', {
+    superwoman_authorized: true, action: 'bogus', amount_minor: 100,
+    idempotency_key: 'v36-alias-badact1' });
+  assert.equal(status, 422);
+  assert.equal(j.error, 'ACTION_NOT_SUPPORTED');
+  assert.deepEqual(j.allowed_actions, ['send']);
+  [status, j] = await post('/v1/superwoman/blueprint-v36/request', {
+    action: 'create_request', amount_minor: 100,
+    recipient_name: 'Nobody', idempotency_key: 'v36-alias-noauth1' });
+  assert.equal(status, 422);
+  assert.equal(j.error, 'SUPERWOMAN_AUTHORIZATION_REQUIRED');
+  [status, j] = await post('/v1/superwoman/blueprint-v36', {
+    superwoman_authorized: true, action: 'refresh' });
+  assert.equal(status, 405);
+  assert.equal(j.error, 'METHOD_NOT_ALLOWED');
+});
+
+test('v36 phone alias: POST dispatch for every section, truthful', async () => {
+  let n = 0;
+  const post = async (section, body) => {
+    const r = await fetch(base + '/v1/superwoman/blueprint-v36/' +
+      section, { method: 'POST', headers: auth,
+      body: JSON.stringify({ superwoman_authorized: true,
+        idempotency_key: 'v36-alias-' + (++n).toString().padStart(4, '0'),
+        amount_minor: 0, ...body }) });
+    return [r.status, await r.json()];
+  };
+  const dest = { recipient_name: 'Alias Person',
+    recipient_contact: 'person@example.com',
+    routing_number: '021000021', account_number: '123456789' };
+  const noFull = (j) => {
+    const text = JSON.stringify(j);
+    assert.ok(!text.includes('123456789'), 'full account leaked');
+    assert.ok(!text.includes('021000021'), 'full routing leaked');
+  };
+
+  let [status, j] = await post('dashboard', { action: 'refresh' });
+  assert.equal(status, 200);
+  assert.equal(j.section, 'dashboard');
+  assert.equal(j.functions.length, 26);
+
+  // Send/transfer dispatch to the welcome-send-out core. Amount above
+  // the Welcome balance proves dispatch with nothing moved, masked
+  // enrollment only, no settled/credited claim.
+  for (const [section, action] of [['send', 'send'],
+      ['transfer', 'transfer']]) {
+    [status, j] = await post(section,
+      { action, amount_minor: 100000000, ...dest });
+    assert.equal(status, 409, section);
+    assert.equal(j.error, 'WELCOME_BALANCE_INSUFFICIENT', section);
+    assert.equal(j.alias_of, 'POST /v1/superwoman/welcome-send-out');
+    assert.equal(j.settled_claimed, false, section);
+    assert.equal(j.credited_minor_claimed, 0, section);
+    assert.equal(j.enrolled_destination, null, section);
+    assert.equal(j.destination_last4, '6789', section);
+    assert.equal(j.preflight.status, 'NOT_READY', section);
+    assert.ok(j.blockers.some((b) =>
+      b.error === 'WELCOME_BALANCE_INSUFFICIENT'), section);
+    noFull(j);
+  }
+  // Send without same-request destination fails closed exact.
+  [status, j] = await post('send', { action: 'send',
+    amount_minor: 1000, recipient_name: 'Alias Person' });
+  assert.equal(status, 422);
+  assert.equal(j.error, 'DESTINATION_FULL_ACCOUNT_REQUIRED');
+  assert.equal(j.settled_claimed, false);
+
+  [status, j] = await post('request', { action: 'create_request',
+    amount_minor: 2500, recipient_name: 'Alias Person',
+    recipient_contact: 'person@example.com', note: 'alias request' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'pending_payer_payment_evidence');
+  assert.equal(j.contact_masked, 'p***@example.com');
+  assert.equal(j.settled_claimed, false);
+  const requestActivityId = j.activity_id;
+  const requestReference = j.reference;
+  // Replay with the same key returns the same record, no duplicate.
+  const replayRes = await fetch(
+    base + '/v1/superwoman/blueprint-v36/request',
+    { method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, action: 'create_request',
+      idempotency_key: 'v36-alias-0005', amount_minor: 2500,
+      recipient_name: 'Alias Person' }) });
+  assert.equal(replayRes.status, 200);
+  assert.equal((await replayRes.json()).idempotent_replay, true);
+
+  [status, j] = await post('receive', { action: 'create_receive',
+    amount_minor: 1500, note: 'Receive alias' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'active_pending_payment_setup');
+  assert.match(j.payment_url, /^\/pay\/[0-9a-f]{36}$/);
+  assert.equal(j.qr_payload, j.payment_url);
+  assert.equal(j.credited_minor_claimed, 0);
+
+  [status, j] = await post('activity', { action: 'detail',
+    reference_id: requestActivityId });
+  assert.equal(status, 200);
+  assert.equal(j.blueprint_kind, 'request');
+  assert.equal(j.settled_claimed, false);
+
+  [status, j] = await post('wallet', { action: 'add_bank', ...dest });
+  assert.ok([200, 201].includes(status));
+  assert.equal(j.status,
+    'bank_enrolled_encrypted_masked_pending_bank_verification');
+  assert.equal(j.bank_verification_claimed, false);
+  assert.equal(j.balance_moved_minor, 0);
+  assert.equal(j.enrolled_destination.account_last4, '6789');
+  noFull(j);
+
+  [status, j] = await post('bill-pay', { action: 'pay_bill',
+    amount_minor: 7500, ...dest });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'pending_payee_credit_evidence');
+  assert.equal(j.payee_account_last4, '6789');
+  assert.equal(j.destination_last4, '6789');
+  noFull(j);
+
+  [status, j] = await post('checkout', { action: 'checkout',
+    amount_minor: 2000, recipient_name: 'Alias Store',
+    recipient_contact: 'store@example.com', reference_id: 'ORDER-1' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'pending_merchant_acceptance_evidence');
+  assert.equal(j.external_reference, 'ORDER-1');
+
+  [status, j] = await post('invoices', { action: 'create_invoice',
+    amount_minor: 3000, recipient_name: 'Alias Person',
+    recipient_contact: 'person@example.com' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'pending_payment_evidence');
+
+  [status, j] = await post('payment-links', { action: 'create_link',
+    amount_minor: 1000, note: 'Link alias' });
+  assert.equal(status, 201);
+  assert.match(j.payment_url, /^\/pay\/[0-9a-f]{36}$/);
+  assert.equal(j.qr_image_generated, false);
+
+  [status, j] = await post('contacts', { action: 'add_contact',
+    recipient_name: 'Alias Person',
+    recipient_contact: 'alias-person@example.com' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'saved');
+  assert.equal(j.contact_masked, 'a***@example.com');
+  assert.ok(!JSON.stringify(j).includes('alias-person@example.com'));
+
+  const notes = await (await fetch(
+    base + '/v1/superwoman/blueprint-v36/notifications',
+    { headers: auth })).json();
+  assert.ok(notes.notifications.length > 0);
+  [status, j] = await post('notifications', { action: 'mark_read',
+    reference_id: notes.notifications[0].id });
+  assert.equal(status, 200);
+  assert.equal(j.notification.read, true);
+
+  const statements = await (await fetch(
+    base + '/v1/superwoman/blueprint-v36/statements',
+    { headers: auth })).json();
+  [status, j] = await post('statements',
+    { action: 'request_statement',
+      reference_id: statements.statements[0].period });
+  assert.equal(status, 200);
+  assert.equal(j.statement.delivery_status,
+    'not_delivered_pending_channel');
+  assert.equal(j.delivery_claimed, false);
+  [status, j] = await post('statements',
+    { action: 'request_statement', reference_id: 'not-a-period' });
+  assert.equal(status, 422);
+  assert.equal(j.error, 'PERIOD_INVALID');
+
+  // Phone dispute sends amount 0; station resolves the original amount.
+  [status, j] = await post('disputes', { action: 'open_dispute',
+    reference_id: requestActivityId, note: 'Not received' });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'open_pending_evidence');
+  assert.equal(j.amount_minor, 2500);
+  assert.equal(j.original_record_id, requestActivityId);
+  assert.equal(j.reason, 'Not received');
+
+  // Phone refund reference may be the reference string, not the id.
+  [status, j] = await post('refunds', { action: 'refund',
+    amount_minor: 1000, reference_id: requestReference, ...dest });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'pending_original_settlement_evidence');
+  assert.equal(j.original_record_id, requestActivityId);
+  assert.equal(j.credited_minor_claimed, 0);
+  noFull(j);
+
+  [status, j] = await post('recurring', { action: 'create_recurring',
+    amount_minor: 999, ...dest });
+  assert.equal(status, 201);
+  assert.equal(j.status, 'scheduled_pending_charge_evidence');
+  assert.equal(j.interval, 'monthly');
+  assert.equal(j.destination_last4, '6789');
+  noFull(j);
+
+  [status, j] = await post('savings',
+    { action: 'transfer_to_savings', amount_minor: 100 });
+  assert.equal(status, 200);
+  assert.equal(j.saved_minor, 100);
+  assert.equal(j.contribution.internal_settled_inside_gmm_only, true);
+  assert.equal(j.contribution.external_settled_claimed, false);
+  assert.equal(j.settled_claimed, false);
+
+  [status, j] = await post('settings', { action: 'update_settings' });
+  assert.equal(status, 200);
+  assert.equal(j.external_delivery_claimed, false);
+
+  [status, j] = await post('security', { action: 'security_check' });
+  assert.equal(status, 200);
+  assert.equal(j.status, 'security_check_complete_no_change_made');
+  assert.equal(j.security.static_keys, false);
+
+  [status, j] = await post('help', { action: 'contact_support',
+    note: 'need help' });
+  assert.equal(status, 202);
+  assert.equal(j.support.status, 'received_pending_response_channel');
+  assert.equal(j.support.received_by_station_claimed, true);
+  assert.ok(j.support.support_request_id);
+  assert.equal(j.support.message_sent_claimed, false);
+  assert.equal(j.support.delivery_claimed, false);
+});
+
+// Preflight truth + missing-message audit: NOT READY with exact
+// blockers upfront, hard blockers together before reserve/enroll,
+// wiring-fixed components present, external gates kept exact.
+test('v36 preflight: dashboard/send/blueprint/cards together, no fake ready', async () => {
+  const get = async (path) => {
+    const r = await fetch(base + path, { headers: auth });
+    return [r.status, await r.json()];
+  };
+  const post = async (path, body) => {
+    const r = await fetch(base + path,
+      { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    return [r.status, await r.json()];
+  };
+  for (const path of ['/v1/superwoman/dashboard-v35',
+      '/v1/superwoman/blueprint-v36',
+      '/v1/superwoman/blueprint-v36/dashboard',
+      '/v1/superwoman/blueprint-v36/send',
+      '/v1/superwoman/blueprint-v36/transfer',
+      '/v1/superwoman/blueprint-v36/wallet',
+      '/v1/superwoman/capabilities-v27',
+      '/v1/external-account/profile']) {
+    const [status, j] = await get(path);
+    assert.equal(status, 200, path);
+    const pf = j.preflight || (j.readiness && j.readiness.preflight);
+    assert.ok(pf, path + ' preflight present');
+    assert.equal(pf.ready, pf.blockers.length === 0, path);
+    assert.equal(pf.status, pf.ready ? 'READY' : 'NOT_READY', path);
+    assert.equal(pf.welcome_outside_recognition_direct_ready, true,
+      path);
+    for (const b of pf.blockers) {
+      assert.ok(b.gate && b.exact_next_step, path + ' ' + b.gate);
+    }
+    assert.equal(typeof pf.checks.gmm_numbers_entered, 'boolean');
+    assert.equal(typeof pf.checks.welcome_numbers_entered, 'boolean');
+    assert.equal(typeof pf.checks.outside_dispatch_configured,
+      'boolean');
+    assert.equal(pf.checks.card_slots_total, 4);
+  }
+  const [, overview] = await get('/v1/superwoman/blueprint-v36');
+  assert.equal(overview.components.architectures_total, 31);
+  assert.equal(overview.components.modules_total, 73);
+  assert.equal(overview.components.functions_total, 26);
+  assert.equal(overview.components.station_workers.remaining, 14);
+  assert.equal(overview.components.bosses.welcome,
+    'outside_recognition_third_party_external_bank');
+  assert.ok(!overview.pending_gates.some((g) =>
+    g.gate === 'public_payment_link_checkout_pending_setup'));
+  assert.ok(overview.pending_gates.some((g) =>
+    g.gate === 'public_payment_link_payer_payment_pending_evidence'));
+
+  // Every phone section answer carries preflight.
+  for (const section of overview.phone_client.sections) {
+    const [status, j] = await get(
+      '/v1/superwoman/blueprint-v36/' + section);
+    assert.equal(status, 200, section);
+    assert.ok(j.preflight, section);
+    assert.equal(j.section, section);
+  }
+
+  // Send hard blockers together, before reserve/enrollment.
+  const srv = require('../server.js');
+  const destBefore = (srv._collections().destinations || []).length;
+  const recordsBefore = srv._records().length;
+  let [status, j] = await post('/v1/superwoman/blueprint-v36/send', {
+    superwoman_authorized: true, action: 'send', amount_minor: -5,
+    routing_number: '123', account_number: '12',
+    idempotency_key: 'v36-preflight-bad1' });
+  assert.equal(status, 422);
+  assert.equal(j.preflight_blocked, true);
+  const blockerErrors = j.blockers.map((b) => b.error);
+  for (const e of ['INVALID_AMOUNT_MINOR', 'RECIPIENT_NAME_REQUIRED',
+      'ROUTING_NUMBER_INVALID', 'ACCOUNT_NUMBER_INVALID'])
+    assert.ok(blockerErrors.includes(e), e);
+  assert.equal(j.settled_claimed, false);
+  assert.equal((srv._collections().destinations || []).length,
+    destBefore, 'nothing enrolled on preflight block');
+  assert.equal(srv._records().length, recordsBefore,
+    'nothing reserved on preflight block');
+
+  // Dispatch blockers together before reserve.
+  [status, j] = await post('/v1/superwoman/complete-out-v34/dispatch', {
+    superwoman_authorized: true, amount_minor: -1,
+    routing_number: '123', account_number: '12' });
+  assert.ok([409, 422, 503].includes(status));
+  assert.equal(j.preflight_blocked, true);
+  assert.ok(Array.isArray(j.blockers) && j.blockers.length >= 2);
+  assert.equal(srv._records().length, recordsBefore);
+
+  // Public checkout wiring: order created, no payment taken claimed.
+  let link;
+  [status, link] = await post('/v1/superwoman/blueprint/payment-links', {
+    superwoman_authorized: true,
+    idempotency_key: 'v36-preflight-link1', title: 'Preflight link',
+    amount_minor: 1200 });
+  assert.equal(status, 201);
+  const checkoutRes = await fetch(base + link.payment_url + '/checkout',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payer_name: 'Payer Person',
+        payer_contact: 'payer@example.com',
+        idempotency_key: 'v36-preflight-checkout1' }) });
+  assert.equal(checkoutRes.status, 201);
+  const checkout = await checkoutRes.json();
+  assert.equal(checkout.status, 'pending_payer_payment_evidence');
+  assert.equal(checkout.payment_taken_claimed, false);
+  assert.equal(checkout.settled_claimed, false);
+  assert.ok(!JSON.stringify(checkout).includes('payer@example.com'));
+
+  // Profile contact wiring: masked + hash only, never raw.
+  [status, j] = await post('/v1/superwoman/blueprint/settings', {
+    superwoman_authorized: true,
+    profile: { email: 'profile-person@example.com',
+      phone: '555-010-1234' } });
+  assert.equal(status, 200);
+  assert.equal(j.settings.profile_email_masked, 'p***@example.com');
+  assert.ok(!JSON.stringify(j).includes('profile-person@example.com'));
+  assert.ok(!('profile_email_hash' in j.settings));
+  const [, profile] = await get('/v1/superwoman/blueprint/profile');
+  assert.equal(profile.profile.email_status,
+    'entered_masked_hash_only');
+  assert.equal(profile.profile.phone_masked, '***1234');
+
+  // Security session wiring present.
+  const [, security] = await get('/v1/superwoman/blueprint/security');
+  assert.equal(security.security.session_management.status,
+    'identity_proven_this_request');
+
+  // Send page: no stale prefill, handle field accepts handles.
+  const sendHtml = await (await fetch(base + '/superwoman/send')).text();
+  assert.ok(!sendHtml.includes('gmm-live-20261223-1500-001'));
+  assert.ok(!sendHtml.includes('value="1500"'));
+  assert.ok(!sendHtml.includes('type="email"'));
+  assert.ok(sendHtml.includes('Not ready yet'));
+  assert.ok(!sendHtml.includes('>Ready.</pre>'));
+  assert.ok(!sendHtml.includes('encrypted at rest'));
+  assert.ok(!sendHtml.includes('Idempotency key'));
 });

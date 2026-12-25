@@ -917,3 +917,79 @@ remain; only the build marker moved to v35.
   latest commit on Render service gmm-station (auto-deploy never
   works), wait Live, verify root build marker is
   `gmm-paypal-copycat-dashboard-v35` and root advertises the dashboard.
+
+## v36 whole blueprint (`gmm-paypal-blueprint-v36`, local prep only until approval to push/merge/manual deploy)
+
+Complete function set inside GMM/Welcome identity only. PayPal authority
+false, no partnership, PayPal does no payouts and holds no money. GMM
+inside, Superwoman controls, Welcome to Any and Everything Banking
+outside recognition/third party, 14 station workers remain. UI uses
+clean product labels only (Home, Balance, Send, Request, Wallet,
+Activity, Cards, More).
+
+- Pages: `/superwoman/dashboard`, `/superwoman/send`,
+  `/superwoman/request` (dedicated request flow), `/superwoman/wallet`,
+  `/superwoman/activity`, `/superwoman/cards`, `/superwoman/blueprint`
+  (Receive, Invoices, Payment links, Pay bill, Checkout, Disputes,
+  Refunds, Recurring, Savings goals, Contacts, Notifications,
+  Statements, Crypto, Settings, Help), public `/pay/:token` payment
+  link page (truthful payment-setup-pending, takes no payment).
+- JSON: `GET /v1/superwoman/blueprint-v36` (authorized) — 26 functions
+  with pages/endpoints/operation status, counts, balances, wallet,
+  activity, 73 capabilities, exact pending gates, receive, crypto
+  (pending setup, not held), settings/profile/security/help,
+  statements, notifications. `GET /v1/superwoman/dashboard-v35` remains
+  for existing clients; its Request quick action now points at the
+  dedicated request endpoint.
+- Flows: `POST/GET /v1/superwoman/blueprint/{requests,invoices,
+  payment-links,disputes,refunds,recurring,contacts,savings-goals,
+  checkout-orders,bill-payments}` plus `/:id` and actions
+  (cancel/disable/delete, remind/send, dispute evidence, recurring
+  pause/resume, savings-goal contribute inside GMM). Records are
+  ledger-backed (collection + balanced memo journal + activity +
+  in-app notification), idempotent, contacts masked/hash-only, payment
+  link token hash-only with QR payload returned once. No balance moves
+  and no settled/credited/spendable claim for pending records; external
+  completion needs bound evidence. Savings-goal contributions move
+  inside GMM only.
+- Also: blueprint activity list/detail, balance, wallet, receive,
+  transfer map, statements list/detail (hash, delivery pending),
+  notifications list/read, settings read/update, profile, security,
+  help, crypto read + buy/sell/convert fail-closed 422.
+- Exact pending gates: GMM/Welcome numbers not entered, outside
+  dispatch env names missing (`GMM_OUTSIDE_DISPATCH_URL`,
+  `GMM_OUTSIDE_DISPATCH_SIGNING_KEY`), persistence disk not mounted
+  (paid Render disk), evidence fingerprint allowlist empty, card slots
+  1-4 not spendable, crypto not held pending setup, notification
+  channel delivery pending, public payment-link payer payment pending evidence, merchant checkout acceptance pending evidence, destination
+  credit pending bound evidence when pending sends exist.
+- Phone 1047 alignment: `GET/POST
+  /v1/superwoman/blueprint-v36/{section}` for all 21 phone sections
+  (dashboard, send, request, receive, activity, wallet, transfer,
+  bill-pay, checkout, invoices, payment-links, contacts,
+  notifications, statements, disputes, refunds, recurring, savings,
+  settings, security, help), authorized, dispatching to the existing
+  blueprint/welcome handlers with the phone body shape
+  (superwoman_authorized, action, amount_minor, recipient_name/contact,
+  note, reference_id, routing+account same-request, idempotency_key).
+  Send/transfer reuse the welcome-send-out core (pending destination
+  recognition); wallet add-bank enrolls encrypted/masked only and
+  never binds GMM/Welcome numbers; no fake settled/credited/spendable.
+- Preflight truth (phone 1048 batch): dashboard/send/blueprint/cards
+  and every phone-section answer carry preflight NOT_READY with exact
+  blocker gates in API and clean banking display items for app/pages
+  ("Not ready yet", "Add your GMM bank account", "Verification
+  needed", "Processing"). Send/transfer/dispatch/external-send collect
+  all hard blockers before any reserve or enrollment; no
+  reserve-then-fail. Stale send amount/idempotency prefills removed,
+  handle field accepts email or Venmo handle. Public payment-link
+  checkout order creation wired (POST /pay/:token/checkout, no payment
+  taken), support requests recorded in-app, profile email/phone stored
+  masked+hash via settings, security session identity proven.
+  Professional page design system (navy/blue, cards, sticky nav,
+  responsive) on dashboard/send/request/wallet/activity/blueprint/
+  cards/pay pages; clean banking language on pages, exact gates in API.
+- No new env names. Deploy prep (not done here): push, merge, then
+  manually deploy the latest commit on Render service gmm-station
+  (auto-deploy never works), wait Live, verify root build marker is
+  `gmm-paypal-blueprint-v36` and root advertises `blueprint`.
