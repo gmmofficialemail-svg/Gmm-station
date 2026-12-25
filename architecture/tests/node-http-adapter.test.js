@@ -5,6 +5,7 @@ import { createSuperwomanHttpServer } from '../src/node-http-adapter.js';
 test('Node HTTP adapter separates process liveness from external dependency readiness', async t => {
   const server = createSuperwomanHttpServer({
     gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
+    pool: { query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) },
     authenticateOwner: async () => ({ authenticated: false }),
     getReadiness: async () => ({ ready: false, bankingRailAuthorized: false, settlementFeedAvailable: false, detail: 'External rail not provisioned.' })
   });
