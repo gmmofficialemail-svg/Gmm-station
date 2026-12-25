@@ -62,14 +62,56 @@ export function createUnitExternalBankHandler({ pool, env = process.env, authent
         });
         let inserted = 0;
         for (const event of events) {
-          const result = await pool.query(
-            `INSERT INTO external_bank_webhook_inbox
-              (provider, provider_event_id, event_type, raw_payload, signature_verified_at)
-             VALUES ('unit',$1,$2,$3::jsonb,now())
-             ON CONFLICT (provider, provider_event_id) DO NOTHING`,
-            [event.id, event.type, JSON.stringify(event)]
-          );
-          inserted += result.rowCount ?? 0;
+          const client = await pool.connect();
+          try {
+            await client.query('BEGIN');
+            const result = await client.query(
+              `INSERT INTO external_bank_webhook_inbox
+                (provider, provider_event_id, event_type, raw_payload, signature_verified_at)
+               VALUES ('unit',$1,$2,$3::jsonb,now())
+               ON CONFLICT (provider, provider_event_id) DO NOTHING
+               RETURNING provider_event_id`,
+              [event.id, event.type, JSON.stringify(event)]
+            );
+            if (result.rowCount) {
+              inserted += 1;
+              if (event.type === 'customer.created') {
+                const providerCustomerId = event.relationships?.customer?.data?.id;
+                const userIds = event.attributes?.userIds;
+                if (providerCustomerId && Array.isArray(userIds) && userIds.length === 1 && typeof userIds[0] === 'string') {
+                  await client.query(
+                    `INSERT INTO external_bank_customers
+                      (owner_user_id, provider, provider_customer_id, environment, onboarding_state, compliance_state)
+                     VALUES ($1,'unit',$2,$3,'provider_created','pending')
+                     ON CONFLICT (provider_customer_id) DO NOTHING`,
+                    [userIds[0], providerCustomerId, configuredEnvironment]
+                  );
+                }
+              }
+              const accountId = event.relationships?.account?.data?.id;
+              const customerId = event.relationships?.customer?.data?.id;
+              const accountStatus = ({
+                'account.frozen': 'Frozen',
+                'account.unfrozen': 'Open',
+                'account.closed': 'Closed',
+                'account.reopened': 'Open'
+              })[event.type];
+              if (accountId && customerId && accountStatus) {
+                await client.query(
+                  `UPDATE external_bank_accounts
+                      SET provider_status=$3, updated_at=now()
+                    WHERE provider='unit' AND provider_account_id=$1 AND provider_customer_id=$2`,
+                  [accountId, customerId, accountStatus]
+                );
+              }
+            }
+            await client.query('COMMIT');
+          } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+          } finally {
+            client.release();
+          }
         }
         return { status: 202, body: { accepted: true, received: events.length, inserted, duplicate: inserted !== events.length } };
       } catch (error) {
