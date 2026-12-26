@@ -51,12 +51,16 @@ jobs:
 
   completion-gate:
     name: Owner-approved project completion gate
-    if: ${{ hashFiles('project-completion.json') != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Detect owner completion manifest
+        id: manifest
+        run: |
+          if [ -f project-completion.json ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
       - name: Enforce every approved requirement and nested task
+        if: steps.manifest.outputs.present == 'true'
         run: npm run completion:check
