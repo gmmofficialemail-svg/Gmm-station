@@ -69,6 +69,7 @@ const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   provider: 'GMM', authorization_and_execution: 'Superwoman',
   interface_code_present: true, provider_connection_verified: false,
   direct_ready: false, dispatch_authority: false,
+  promoted_from: 'station_worker', promoted_to: 'external_banking_interface',
   person: 'man', part: 'outside', boss: true,
   direct_missing: ['gmm_provider_adapter_not_connected'],
 });
@@ -1932,6 +1933,7 @@ async function handleV34CardBind(req, res) {
 }
 function v34StatusView() {
   return { build: BUILD, copycatting: true,
+    provider: 'GMM', authorization_and_execution: 'Superwoman',
     model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     outside_recognition: false,
     outside_recognition_role: 'delivery_interface', other_third_parties: 'none',
