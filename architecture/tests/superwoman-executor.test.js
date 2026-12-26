@@ -14,7 +14,15 @@ const bodyFor = kind => ({
 });
 
 test('Superwoman executor queues all seven, proof after execution delivers', async () => {
-  const executor = createSuperwomanExecutor();
+  const executor = createSuperwomanExecutor({
+    verifyExternalDelivery: async proof => ({
+      verified: proof.externalReference === `EXT-${proof.destinationKind}-1` &&
+        proof.transferId === `t-${proof.destinationKind}` &&
+        proof.amountMinor === 35000 && proof.currency === 'USD' &&
+        proof.recipientReference === `${proof.destinationKind}:••1234`,
+      evidenceReference: `VERIFIED-${proof.destinationKind}-1`,
+    }),
+  });
   assert.equal(executor.executor, 'Superwoman');
   assert.equal(executor.report().executor_present, true);
   for (const kind of KINDS) {
@@ -34,9 +42,11 @@ test('Superwoman executor queues all seven, proof after execution delivers', asy
     assert.equal(await executor.deliveredProof(kind), null);
     const delivered = await executor.confirm(queued.provider_reference, {
       externalReference: `EXT-${kind}-1`,
+      evidenceReference: 'OWNER_SUPPLIED_UNVERIFIED_STRING',
     });
     assert.equal(delivered.status, 'delivered');
     assert.equal(delivered.external_reference, `EXT-${kind}-1`);
+    assert.equal(delivered.evidence_reference, `VERIFIED-${kind}-1`);
     const proof = await executor.deliveredProof(kind);
     assert.equal(proof.recognitionReference, `EXT-${kind}-1`);
     const settled = await executor.status(queued.provider_reference, {
@@ -55,8 +65,10 @@ test('executor idempotency conflict and proof requirements are enforced', async 
     () => executor.execute('venmo', { ...bodyFor('venmo'), amount_minor: 1 }),
     /IDEMPOTENCY_CONFLICT/);
   await assert.rejects(
-    () => executor.confirm(queued.provider_reference, {}),
-    /PROOF_REQUIRED/);
+    () => executor.confirm(queued.provider_reference, {
+      externalReference: 'EXT-VENMO-UNVERIFIED',
+    }),
+    /VERIFIER_NOT_CONFIGURED/);
   const failed = await executor.fail(queued.provider_reference, {
     reason: 'recipient_account_closed',
   });
@@ -68,7 +80,15 @@ test('executor idempotency conflict and proof requirements are enforced', async 
 
 test('destination endpoint with Superwoman executor: submitted, then delivered on confirm', async () => {
   const identity = createDynamicWorkloadIdentity();
-  const executor = createSuperwomanExecutor();
+  const executor = createSuperwomanExecutor({
+    verifyExternalDelivery: async proof => ({
+      verified: proof.externalReference === 'VENMO-EXT-350' &&
+        proof.transferId === bodyFor('venmo').transfer_id &&
+        proof.amountMinor === 35000 && proof.currency === 'USD' &&
+        proof.destinationKind === 'venmo',
+      evidenceReference: 'VENMO-STATUS-EVIDENCE-350',
+    }),
+  });
   const endpoints = createDestinationEndpoints({
     trustedFingerprints: [identity.fingerprint],
     executor,
@@ -125,7 +145,12 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
 });
 
 test('owner execution routes list and confirm Superwoman executions', async () => {
-  const executor = createSuperwomanExecutor();
+  const executor = createSuperwomanExecutor({
+    verifyExternalDelivery: async proof => ({
+      verified: proof.externalReference === 'CASHAPP-EXT-1',
+      evidenceReference: 'CASHAPP-STATUS-EVIDENCE-1',
+    }),
+  });
   const queued = await executor.execute('cash_app', bodyFor('cash_app'));
   const handle = createSuperwomanRouteHandler({
     gmm: {

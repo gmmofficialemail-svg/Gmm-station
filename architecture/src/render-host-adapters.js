@@ -209,8 +209,29 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     adapterKinds: () => doorRegistry.registeredKinds,
     recognitionKinds: () => Object.entries(doorRegistry.adapters)
       .filter(([, a]) => a.recognitionVerified === true).map(([k]) => k) });
-  // Superwoman is the executor for the seven doors.
-  const superwomanExecutor = createSuperwomanExecutor({ pool });
+  // Superwoman is the executor for the seven doors. A submitted external
+  // reference cannot self-certify delivery: confirm() must query the
+  // configured destination status endpoint and pass the exact transfer,
+  // amount, currency, destination and recipient binding before delivery.
+  const superwomanExecutor = createSuperwomanExecutor({
+    pool,
+    verifyExternalDelivery: async ({ transferId, destinationKind,
+      amountMinor, currency, recipientReference, externalReference }) => {
+      const proof = await deliveryDoors.status(externalReference, {
+        transferId, amountMinor, currency, recipientReference, destinationKind,
+      });
+      const verified = proof?.state === 'settled' &&
+        await deliveryDoors.verifyStatusEvidence(proof, {
+          id: transferId, amountMinor, currency,
+          providerReference: externalReference,
+          destination: { kind: destinationKind },
+        });
+      return {
+        verified: verified === true,
+        evidenceReference: verified === true ? proof.evidenceId : null,
+      };
+    },
+  });
   const deliveredProofKinds = new Set();
   const destinationEndpoints = createDestinationEndpoints({
     trustedFingerprints: [doorIdentity.fingerprint],

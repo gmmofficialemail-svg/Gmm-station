@@ -5,8 +5,9 @@
  * A dispatch-configured door creates a durable Superwoman execution
  * instruction (status awaiting_superwoman_execution, reported to the
  * door chain as bound `submitted` evidence, never delivered).
- * Superwoman executes through her app capabilities and confirms with
- * the external reference/proof; only then does status become
+ * Superwoman executes through the configured delivery door. A supplied
+ * external reference is never proof by itself: the host must independently
+ * query and verify bound provider status before this record can become
  * delivered. Queuing an instruction is not activation or settlement.
  *
  * Durable in Postgres (migration 014) when a pool is supplied; an
@@ -96,7 +97,8 @@ const fromRow = row => row && ({
   confirmedAt: row.confirmed_at?.toISOString?.() ?? row.confirmed_at ?? null,
 });
 
-export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}) {
+export function createSuperwomanExecutor({ pool = null, store = new Map(),
+  verifyExternalDelivery = null } = {}) {
   const durable = Boolean(pool && typeof pool.query === 'function');
   const deliveredKinds = new Map(); // kind -> external reference (proof cache)
   let ensured = null;
@@ -231,9 +233,11 @@ export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}
     });
   }
 
-  async function confirm(reference, { externalReference, evidenceReference } = {}) {
-    if (!str(reference) || !str(externalReference)) {
-      throw new Error('SUPERWOMAN_EXECUTION_PROOF_REQUIRED');
+  async function confirm(reference, { externalReference } = {}) {
+    if (!str(reference) || !str(externalReference) ||
+        externalReference.startsWith('GMM-EXEC-') ||
+        externalReference.startsWith('GMM-DOOR-')) {
+      throw new Error('SUPERWOMAN_EXECUTION_EXTERNAL_PROOF_REQUIRED');
     }
     const record = await findByReference(reference);
     if (!record) throw new Error('SUPERWOMAN_EXECUTION_NOT_FOUND');
@@ -246,10 +250,29 @@ export function createSuperwomanExecutor({ pool = null, store = new Map() } = {}
     if (record.status === 'failed') {
       throw new Error('SUPERWOMAN_EXECUTION_ALREADY_FAILED');
     }
+    if (typeof verifyExternalDelivery !== 'function') {
+      throw new Error('SUPERWOMAN_EXTERNAL_DELIVERY_VERIFIER_NOT_CONFIGURED');
+    }
+    let proof;
+    try {
+      proof = await verifyExternalDelivery(Object.freeze({
+        transferId: record.transferId,
+        destinationKind: record.kind,
+        amountMinor: record.amountMinor,
+        currency: 'USD',
+        recipientReference: record.recipientReference,
+        externalReference,
+      }));
+    } catch {
+      throw new Error('SUPERWOMAN_EXTERNAL_DELIVERY_NOT_VERIFIED');
+    }
+    if (proof?.verified !== true || !str(proof.evidenceReference)) {
+      throw new Error('SUPERWOMAN_EXTERNAL_DELIVERY_NOT_VERIFIED');
+    }
     return publicRecord(await update(reference, {
       status: 'delivered',
       externalReference,
-      evidenceReference: evidenceReference ?? externalReference,
+      evidenceReference: proof.evidenceReference,
       failureReason: null,
     }));
   }
