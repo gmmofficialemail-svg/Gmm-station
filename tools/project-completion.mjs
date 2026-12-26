@@ -125,12 +125,9 @@ export function auditManifest(manifest, root = ROOT) {
   return { errors, tasks, scopeSha256: digest };
 }
 
-function runCommand(argv, timeoutMs = DEFAULT_TIMEOUT, envAllowlist = []) {
+function runCommand(argv, timeoutMs = DEFAULT_TIMEOUT) {
   validateArgv(argv, 'command');
-  if (!Array.isArray(envAllowlist) || envAllowlist.some(name => typeof name !== 'string')) {
-    throw new Error('Environment allowlist must be an array of variable names');
-  }
-  const allowed = new Set(['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'SystemRoot', ...envAllowlist]);
+  const allowed = new Set(['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'SystemRoot']);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key)));
   const result = spawnSync(argv[0], argv.slice(1), {
     cwd: ROOT, shell: false, stdio: 'inherit', windowsHide: true,
@@ -143,12 +140,12 @@ function verify(manifest, audit) {
   const results = [];
   for (const { label, item } of audit.tasks) {
     if (item.status !== 'VERIFIED') continue;
-    const result = runCommand(item.verificationCommand, item.timeoutMs, item.envAllowlist || []);
+    const result = runCommand(item.verificationCommand, item.timeoutMs);
     results.push({ requirement: label, ...result });
     if (!result.passed) return { passed: false, results };
   }
   for (const [index, argv] of manifest.testCommands.entries()) {
-    const result = runCommand(argv, manifest.testTimeoutMs, manifest.testEnvAllowlist || []);
+    const result = runCommand(argv, manifest.testTimeoutMs);
     results.push({ test: index + 1, ...result });
     if (!result.passed) return { passed: false, results };
   }
