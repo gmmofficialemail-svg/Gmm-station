@@ -39,6 +39,7 @@ const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
+  isOwnStationRailUrl, externalOriginationView,
   validateRailAck, nachaCompanyIdGate, submitUnitAchPayment,
   getUnitPayment, mapUnitPaymentStatus, verifyUnitWebhookSignature,
   parseUnitWebhookEvents, submitSftpNacha } =
@@ -61,7 +62,7 @@ const { createInsideEvidenceValues, fillArchitectureSlots,
 const welcomeRail = require('./welcome-rail.js');
 const { fiveScreenAppHtml } = require('./five-screen-app.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-builder-enforcement-v56'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-external-origination-v58'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -2154,10 +2155,28 @@ function welcomeRailPreflightBlocker(env = process.env) {
   const config = v34DispatchConfig(env);
   if (config.selection_invalid)
     return { ...v36SendBlocker('WELCOME_RAIL_ADAPTER_INVALID',
+        'NO_EXTERNAL_ORIGINATION_CONFIGURED',
       'GMM_WELCOME_RAIL_ADAPTER must be one of ' +
       config.rail_view.allowed_adapters.join(', ') + '.'),
       missing_env_names: config.missing,
       selected_rail_adapter: null };
+  const extOrig = externalOriginationView(welcomeInsideConfigEnv(env));
+  const ownServiceSelected =
+    ['generic_bank_api', 'venmo_ach_direct_deposit']
+      .includes(config.adapter) &&
+    extOrig.selected_url_is_own_station_rail;
+  if (!extOrig.configured && ownServiceSelected)
+    return { ...v36SendBlocker(
+      'NO_EXTERNAL_ORIGINATION_CONFIGURED',
+      'Not sent outside: no external origination transport ' +
+      'is configured to reach the receiving bank. Welcome ' +
+      'rail/destination endpoints inside her own services ' +
+      'accept and record only; they do not transmit to ' +
+      'Venmo or any bank. Blocked before any reserve. ' +
+      extOrig.exact_next_step),
+      missing_env_names: extOrig.missing_env_names,
+      selected_rail_adapter: config.adapter,
+      external_origination: extOrig };
   if (config.configured) return null;
   const companyGate = config.adapter === 'ach_nacha_https' &&
     !config.nacha_company_id.configured;
@@ -3308,6 +3327,39 @@ async function submitWelcomeDispatchRail(record, { destRouting,
           wd.error_code + '); not submitted, not settled, ' +
           'destination credited 0, reserve held exact.' };
     }
+    // v57: a submission URL pointing back at Welcome's own rail
+    // inside this station is internal acceptance only. It never
+    // reaches the receiving bank (the $700 Venmo send proved it:
+    // bound-ack from her own station, destination credited 0, no
+    // external origination). Do not mark submitted/accepted
+    // outside; hold the reserve exact for retry once a real
+    // external origination transport is configured.
+    if (isOwnStationRailUrl(submission.url)) {
+      const ext = externalOriginationView(welcomeInsideConfigEnv());
+      wd.status =
+        'welcome_dispatch_internal_acceptance_no_external_origination';
+      wd.submitted = false;
+      wd.submitted_to_rail = false;
+      wd.rail_accepted = false;
+      wd.external_submission = false;
+      wd.internal_acceptance_only = true;
+      wd.error_code = 'NO_EXTERNAL_ORIGINATION_CONFIGURED';
+      wd.missing_env_names = ext.missing_env_names;
+      record.delivery_status = wd.status;
+      record.external_settled = false;
+      record.destination_credited_minor = 0;
+      saveRecords();
+      return { http: 409, kind: 'no_external_origination',
+        error: wd.error_code,
+        missing_env_names: ext.missing_env_names,
+        message: 'Not sent outside: Welcome rail inside the ' +
+          'station accepted the packet, but no external ' +
+          'origination transport is configured to reach the ' +
+          'receiving bank, so nothing was submitted to Venmo ' +
+          'or any bank. Destination credited 0, reserve held ' +
+          'exact in Welcome clearing for retry with the same ' +
+          'idempotency key. ' + ext.exact_next_step };
+    }
     if (submission.transport === 'sftp') {
       const up = await submitSftpNacha({ env: welcomeInsideConfigEnv(),
         packet: { reference: record.reference,
@@ -3637,6 +3689,7 @@ async function handleWelcomeDispatch(req, res) {
         'WELCOME_BALANCE_INSUFFICIENT', 'UNIT_RAIL_NOT_CONFIGURED',
         'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED',
         'WELCOME_RAIL_ADAPTER_INVALID',
+        'NO_EXTERNAL_ORIGINATION_CONFIGURED',
         'GMM_WELCOME_NACHA_COMPANY_ID_NOT_CONFIGURED_OR_PLACEHOLDER']
         .includes(b.error)) ? 409 : 422,
       { error: primary.error, blockers, preflight: v36Preflight(),
@@ -4212,6 +4265,14 @@ function v35PendingGates(status) {
     exact_next_step: 'Welcome dispatch is configured in code; the signed packet and Nacha file are ready to download. Rail submission needs ' + status.dispatch.missing_env_names.join(' + ') + ' (names only here); submitted is claimed only on a rail acknowledgement with a reference.',
     missing_env_names: status.dispatch.missing_env_names,
     endpoint: 'POST /v1/superwoman/welcome-dispatch' });
+  const extOrigGate = externalOriginationView(
+    welcomeInsideConfigEnv());
+  if (!extOrigGate.configured) gates.push({
+    gate: 'external_origination_not_configured',
+    status: 'pending',
+    exact_next_step: extOrigGate.exact_next_step,
+    missing_env_names: extOrigGate.missing_env_names,
+    endpoint: 'POST /v1/superwoman/welcome-send-out' });
   if (!status.persistence.survives_deploy_restart) gates.push({
     gate: 'persistence_disk_not_mounted', status: 'pending',
     exact_next_step: 'Free persistence: ' +
@@ -4279,6 +4340,7 @@ function v36Preflight(status, pendingGates, activity) {
       endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
   const sendGateIds = ['gmm_numbers_not_entered',
     'welcome_numbers_not_entered', 'rail_transport_not_configured',
+    'external_origination_not_configured',
     'persistence_disk_not_mounted',
     'welcome_evidence_approver_url_not_configured',
     'destination_credit_pending_bound_evidence'];
@@ -4294,7 +4356,8 @@ function v36Preflight(status, pendingGates, activity) {
       return 'Add your GMM bank account';
     if (gate === 'welcome_numbers_not_entered')
       return 'Add your Welcome bank account';
-    if (gate === 'rail_transport_not_configured')
+    if (gate === 'rail_transport_not_configured' ||
+        gate === 'external_origination_not_configured')
       return 'Transfer setup needed';
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
@@ -16185,6 +16248,7 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
          'UNIT_RAIL_NOT_CONFIGURED',
          'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED',
          'WELCOME_RAIL_ADAPTER_INVALID',
+        'NO_EXTERNAL_ORIGINATION_CONFIGURED',
          'GMM_WELCOME_NACHA_COMPANY_ID_NOT_CONFIGURED_OR_PLACEHOLDER']
           .includes(b.error)) ? 409 : 422),
       payload: { error: (validationBlocker || blockers[0]).error, blockers,
