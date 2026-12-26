@@ -8,6 +8,8 @@ This repository includes a fail-closed completion gate and a bounded AI-builder 
 - `test/project-completion.test.mjs`: regression tests.
 
 ## Configure
+
+The example manifest is intentionally not an approved GMM scope. The owner-specific `project-completion.json` and generated report are gitignored by default so private project instructions are not accidentally published. To enforce a manifest in GitHub Actions, first ensure the repository is private or the manifest contains no confidential material, then remove its ignore entry and commit the owner-reviewed manifest.
 1. Copy the example manifest to `project-completion.json`.
 2. Enter every original numbered requirement and nested bullet. Do not abbreviate or omit scope.
 3. Keep `children` arrays on every task, including `[]` for leaves.
