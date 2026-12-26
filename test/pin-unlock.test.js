@@ -71,7 +71,7 @@ test('workload identity still works for phone/machine', async () => {
 test('PIN unlock issues GMM + Welcome numbers inside app, masked', async () => {
   const [status, body] = await unlock('2468');
   assert.equal(status, 200);
-  assert.equal(body.build, 'gmm-rail-acknowledgement-v52');
+  assert.equal(body.build, 'gmm-dashboard-pin-fix-v53');
   const ni = body.number_issuance;
   assert.ok(ni && ni.issued_inside_app_on_unlock);
   assert.equal(ni.gmm_numbers.numbers_entered, true);
@@ -88,4 +88,20 @@ test('PIN unlock issues GMM + Welcome numbers inside app, masked', async () => {
   assert.equal(again.number_issuance.welcome_numbers.account_last4,
     ni.welcome_numbers.account_last4);
   assert.equal(again.number_issuance.gmm_already_issued_or_bound, true);
+});
+
+test('every page script parses so PIN buttons actually bind (v53)', async () => {
+  for (const p of ['/superwoman/dashboard', '/superwoman/send',
+    '/superwoman/cards', '/superwoman/request',
+    '/superwoman/activity', '/superwoman/wallet',
+    '/superwoman/blueprint', '/superwoman/routing-account']) {
+    const html = await (await fetch(base + p)).text();
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((m) => m[1]);
+    assert.ok(scripts.length, p + ' has no script');
+    for (const s of scripts) {
+      assert.doesNotThrow(() => new Function(s),
+        p + ' script must parse or its PIN button does nothing');
+    }
+  }
 });
