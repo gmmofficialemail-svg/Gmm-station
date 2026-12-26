@@ -41,12 +41,14 @@ const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   validateRailAck, nachaCompanyIdGate, submitUnitAchPayment,
   getUnitPayment, mapUnitPaymentStatus, verifyUnitWebhookSignature,
-  parseUnitWebhookEvents } = require('./welcome-rail-adapters.js');
+  parseUnitWebhookEvents, submitSftpNacha } =
+  require('./welcome-rail-adapters.js');
 const { railStatusConfig, railStatusView, buildRailStatusRequest,
   validateRailStatusResponse, welcomeSetupReadinessView,
-  rotateDataBackups, scanForFullNumbers } =
+  rotateDataBackups, scanForFullNumbers,
+  bankRecordToEvidenceDraft } =
   require('./welcome-backend-ops.js');
-const BUILD = 'gmm-welcome-five-pin-v39'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-finish-v40'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -191,7 +193,8 @@ function verifyEvidenceObject(obj, expected = {}, env = process.env) {
     const now = Date.now();
     if (!Number.isFinite(issued) || !Number.isFinite(expires) ||
         issued > now + 5 * 60 * 1000 || expires <= now ||
-        expires - issued > EVIDENCE_OBJECT_MAX_TTL_MS || expires <= issued) return null;
+        expires - issued > (expected.max_ttl_ms ||
+          EVIDENCE_OBJECT_MAX_TTL_MS) || expires <= issued) return null;
     // Gate / subject / amount / last4 binding to the exact expected record.
     if (expected.gate && obj.gate !== expected.gate) return null;
     if (expected.subject_id && obj.subject_id !== expected.subject_id) return null;
@@ -1109,6 +1112,11 @@ function v34NumbersView(which) {
     encryption: st.encryption ? 'aes-256-gcm_at_rest' : null,
     full_numbers_stored: false, full_numbers_logged: false,
     bound_at: st.bound_at || null,
+    numbers_audit_count: (() => { const a =
+      v34InstitutionAccount(which);
+      return a && Array.isArray(a.numbers_audit)
+        ? a.numbers_audit.length : 0; })(),
+    rebind_requires_old_last4_confirmation: true,
     bind_endpoint: which === 'welcome'
       ? 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers'
       : 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers' };
@@ -1136,6 +1144,23 @@ function v34BindNumbers(which, body) {
   if (!/^\d{4,17}$/.test(account))
     return { http: 422, payload: { error: 'ACCOUNT_NUMBER_INVALID',
       message: 'Nothing bound, nothing invented.' } };
+  const priorAcct = v34InstitutionAccount(which);
+  const prior = priorAcct && priorAcct.bound_numbers;
+  const priorEntered = !!(prior && prior.routing_last4 &&
+    prior.account_last4 && prior.encryption);
+  const changed = priorEntered &&
+    (prior.routing_last4 !== routing.slice(-4) ||
+     prior.account_last4 !== account.slice(-4));
+  if (changed &&
+      String(body.confirm_replace_old_account_last4 || '') !==
+        prior.account_last4)
+    return { http: 409, payload: {
+      error: 'NUMBERS_REBIND_CONFIRMATION_REQUIRED',
+      which, old_routing_last4: prior.routing_last4,
+      old_account_last4: prior.account_last4,
+      message: 'Numbers already bound. Rebinding to different ' +
+        'numbers requires confirm_replace_old_account_last4 ' +
+        'equal to the old account last4. Nothing overwritten.' } };
   const encryption = v34EncryptSecret('v34-bound-numbers:' + which,
     JSON.stringify({ routing_number: routing, account_number: account }));
   if (!encryption)
@@ -1161,6 +1186,15 @@ function v34BindNumbers(which, body) {
       account_number: 'masked_last4_only', account_last4: account.slice(-4),
       account_type: acct.bound_numbers.account_type, encryption, bound_at: now };
   }
+  if (!Array.isArray(acct.numbers_audit)) acct.numbers_audit = [];
+  acct.numbers_audit.push({ at: now, which,
+    action: changed ? 'rebind_confirmed' : priorEntered
+      ? 'rebind_same_last4' : 'initial_bind',
+    old_routing_last4: priorEntered ? prior.routing_last4 : null,
+    old_account_last4: priorEntered ? prior.account_last4 : null,
+    new_routing_last4: routing.slice(-4),
+    new_account_last4: account.slice(-4) });
+  acct.numbers_audit = acct.numbers_audit.slice(-50);
   v37IssuanceOnBind(which, acct.bound_numbers);
   saveRecords();
   return { http: 200, payload: { build: BUILD, copycatting: true,
@@ -1174,6 +1208,7 @@ async function handleV34BindNumbers(req, res, which) {
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (body.superwoman_authorized !== true)
     return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  if (!steelHighRiskGate(req, res, 'bind_real_numbers', body)) return;
   const w = which || String(body.institution || '').trim().toLowerCase();
   if (!['gmm', 'welcome'].includes(w))
     return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
@@ -1669,7 +1704,7 @@ function welcomeRailPreflightBlocker(env = process.env) {
     : config.adapter === 'paypal_capability_only'
       ? ['PAYPAL_IS_CAPABILITY_SOURCE_ONLY_NEVER_A_RAIL']
       : config.adapter === 'ach_nacha_sftp'
-        ? ['ACH_NACHA_SFTP_TRANSPORT_NOT_IMPLEMENTED']
+        ? config.missing
         : ['RAIL_TRANSPORT_NOT_CONFIGURED'];
   const error = companyGate &&
       config.missing.includes('GMM_WELCOME_NACHA_COMPANY_ID')
@@ -2283,6 +2318,29 @@ function welcomeSetupReadiness() {
     workloadConfigured: !!process.env.GMM_WORKLOAD_IDENTITY,
     pinConfigured: !!(process.env.GMM_OWNER_PIN_HASH || process.env.GMM_OWNER_PIN) });
 }
+async function handleEvidenceFromBankRecord(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true)
+    return sendJson(res, 422,
+      { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  if (!steelHighRiskGate(req, res, 'evidence_from_bank_record', body))
+    return;
+  const record = records.find((r) =>
+    String(r.reference || '') === String(body.reference || '') ||
+    String(r.id || '') === String(body.reference || ''));
+  if (!record) return sendJson(res, 404,
+    { error: 'DISPATCH_RECORD_NOT_FOUND' });
+  const draft = bankRecordToEvidenceDraft(body.bank_record || {},
+    record);
+  if (!draft.ok) return sendJson(res, 422, draft);
+  return sendJson(res, 200, { build: BUILD, ...draft,
+    settled_claimed: false, destination_credited_minor: 0,
+    exact_next_step: 'External approver signs this draft with ' +
+      'tools/welcome-evidence-producer.mjs; station never signs ' +
+      'its own evidence. Submit signed object to evidence endpoint.' });
+}
 async function handleWelcomeSetupReadiness(req, res) {
   if (!authorize(req, res)) return;
   return sendJson(res, 200, welcomeSetupReadiness());
@@ -2576,6 +2634,45 @@ async function submitWelcomeDispatchRail(record, { destRouting,
         message: 'Selected rail adapter cannot submit (' +
           wd.error_code + '); not submitted, not settled, ' +
           'destination credited 0, reserve held exact.' };
+    }
+    if (submission.transport === 'sftp') {
+      const up = await submitSftpNacha({ env: process.env,
+        packet: { reference: record.reference,
+          idempotency_key: dispatchKey,
+          amount_minor: record.amount_minor, currency: 'USD',
+          nacha_file: nachaFile, nacha_sha256: wd.nacha_sha256,
+          entry_trace_number: wd.entry_trace_number } });
+      wd.payload_sha256 = submission.body_sha256;
+      if (up.outcome === 'submitted_to_bank_drop') {
+        wd.status = 'welcome_dispatched_sftp_submitted_pending_rail_acceptance';
+        wd.submitted = true; wd.submitted_to_rail = true;
+        wd.rail_accepted = false; wd.outcome_unknown = false;
+        wd.ack_reference = up.ack_reference; wd.error_code = null;
+        record.status = 'submitted_pending_rail_acceptance';
+        record.delivery_status = wd.status;
+        record.external_settled = false;
+        record.destination_credited_minor = 0;
+        saveRecords();
+        return { http: 200, kind: 'submitted_pending_rail_acceptance',
+          message: 'Nacha file uploaded to bank SFTP drop. ' +
+            'Submitted to drop only: NOT accepted, NOT settled, ' +
+            'destination credited 0 until bound evidence.' };
+      }
+      wd.outcome_unknown = up.outcome === 'outcome_unknown';
+      wd.submitted = false;
+      wd.submitted_to_rail = wd.outcome_unknown ? 'unknown' : false;
+      wd.rail_accepted = false; wd.error_code = up.error_code;
+      wd.status = wd.outcome_unknown
+        ? 'welcome_dispatched_rail_outcome_unknown_hold_exact'
+        : 'welcome_dispatched_rail_submission_failed';
+      record.delivery_status = wd.status; saveRecords();
+      return { http: wd.outcome_unknown ? 409 : 502,
+        kind: wd.outcome_unknown ? 'outcome_unknown'
+          : 'definite_not_submitted',
+        error: up.error_code,
+        missing_env_names: up.missing_env_names || [],
+        message: 'SFTP submission ' + up.error_code +
+          '; not accepted, not settled, credited 0, reserve held.' };
     }
     wd.status = 'welcome_dispatched_rail_submission_pending_ack';
     wd.payload_sha256 = submission.body_sha256;
@@ -3258,8 +3355,16 @@ function v34CardSlotView(slot) {
     missing, bound_at: slot.bound_at || null };
 }
 function v34CardsView() {
+  const slots = v34CardSlots().map(v34CardSlotView);
   return { build: BUILD, copycatting: true, slot_count: 4,
-    slots: v34CardSlots().map(v34CardSlotView),
+    canonical_card_view: 'unified_slots_plus_architecture_forms',
+    slots,
+    unified_cards: { slots,
+      architecture_forms: architectureCardsView(),
+      spendable_retail_online:
+        slots.some((x) => x.spendable_retail_online),
+      truth_rule: 'one_unified_view_no_parallel_claims_' +
+        'spendable_only_bound_issuer_network_evidence' },
     card_network: cardNetworkReadiness(),
     bind_endpoint: 'POST /v1/superwoman/complete-out-v34/cards/bind',
     truth_rule: 'no_pan_no_cvv_no_fake_issued_no_fake_spendable' };
@@ -3270,6 +3375,7 @@ async function handleV34CardBind(req, res) {
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (body.superwoman_authorized !== true)
     return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  if (!steelHighRiskGate(req, res, 'bind_card_slot', body)) return;
   if (body.pan || body.card_number || body.cvv || body.card_cvv)
     return sendJson(res, 422, { error: 'PAN_CVV_NOT_ACCEPTED',
       message: 'Never send or store a full card number or CVV. Nothing bound.' });
@@ -6490,6 +6596,33 @@ async function handlePinUnlock(req, res) {
   return sendJson(res, 200, { unlocked: true, ...issuePinSession() });
 }
 const authFailures = new Map();
+// Steel Immunity wired into the request path (not declarative):
+// high-risk owner actions pass enforcerDecision; builder
+// self-approval / policy-disable / audit-alteration attempts in
+// the request are blocked before any state change.
+function steelHighRiskGate(req, res, action, body = {}) {
+  const ownerApproved = req._auth_kind === 'owner_pin_session' ||
+    body.superwoman_authorized === true;
+  const decision = enforcerDecision({
+    policy_hash: steelPolicyHash(), high_risk: true,
+    actor: 'builder', approver: ownerApproved ? 'owner' : 'builder',
+    approver_role: ownerApproved ? 'owner' : 'builder',
+    policy_disable_attempted: body.policy_disable_attempted === true ||
+      body.disable_policy === true,
+    audit_alteration_attempted:
+      body.audit_alteration_attempted === true,
+    critical_conflicts: Number(body.critical_conflicts || 0),
+    unapproved_change: !ownerApproved,
+    reason: action, timestamp: new Date().toISOString() });
+  req._steel_decision = decision;
+  if (!decision.allowed) {
+    sendJson(res, 403, { error: 'STEEL_ENFORCER_BLOCKED',
+      action, reasons: decision.reasons,
+      builder_self_approval_high_risk_allowed: false });
+    return false;
+  }
+  return true;
+}
 function authorize(req, res) {
   const ip = clientIp(req);
   const now = Date.now();
@@ -6506,6 +6639,8 @@ function authorize(req, res) {
   }
   const match = /^Bearer\s+(.+)$/.exec(req.headers.authorization || '');
   const presented = match ? match[1].trim() : '';
+  req._auth_kind = match && pinSessionValid(presented)
+    ? 'owner_pin_session' : 'workload_identity';
   if (!match || !(tokenMatches(presented, expected) ||
       pinSessionValid(presented))) {
     recent.push(now); authFailures.set(ip, recent);
@@ -14546,7 +14681,8 @@ function cardNetworkReadiness() {
     const ref = String(process.env[envName] || '').trim();
     const objectEnvName = envName.replace(/_EVIDENCE_REF$/, '_EVIDENCE_OBJECT_JSON');
     const signed = signedEvidenceFromEnv(objectEnvName, {
-      gate: 'card_network_' + gate, subject_id: 'welcome_card_program' });
+      gate: 'card_network_' + gate, subject_id: 'welcome_card_program',
+      max_ttl_ms: 90 * 24 * 60 * 60 * 1000 });
     const distinct = !!signed && !seen.has(signed.evidence_reference);
     if (signed) seen.add(signed.evidence_reference);
     const ok = !!signed && distinct && Boolean(approver) && !selfApprover &&
@@ -14555,6 +14691,9 @@ function cardNetworkReadiness() {
       evidence_ref_valid: false, evidence_ref_distinct: distinct,
       string_evidence_ref_accepted: false,
       signed_evidence_verified: !!signed,
+      evidence_expires_at: signed ? signed.expires_at : null,
+      evidence_max_ttl_days: 90,
+      renewal_required_before: signed ? signed.expires_at : null,
       evidence_env_name: envName, evidence_object_env_name: objectEnvName,
       blocker: ok ? null : blocker };
     if (!ok) blockers.push(blocker);
@@ -14593,9 +14732,10 @@ function cardNetworkReadiness() {
     note: 'Copycatting: spendable only with distinct signed GMM_EVIDENCE_OBJECT v1 evidence per gate, issued active card, controlled live transaction settled/reconciled. Env string ref alone is never spendable.' };
 }
 function architectureCardsView() {
-  const ensured = ensureGmmCheckingBalance('checking');
-  const balance = ensured && Number.isSafeInteger(ensured.account.balance_minor)
-    ? ensured.account.balance_minor : null;
+  // Read-only view: never create/seed accounts as a side effect.
+  const existing = gmmAccountById('checking');
+  const balance = existing && Number.isSafeInteger(existing.balance_minor)
+    ? existing.balance_minor : null;
   const last4 = (name) => {
     const d = digits(process.env[name]);
     return /^\d{4}$/.test(d) ? d : null;
@@ -16045,6 +16185,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-unit-webhook') {
       return await handleWelcomeUnitWebhook(req, res);
     }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/evidence/from-bank-record') { return await handleEvidenceFromBankRecord(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-setup-readiness') {
       return await handleWelcomeSetupReadiness(req, res);
     }

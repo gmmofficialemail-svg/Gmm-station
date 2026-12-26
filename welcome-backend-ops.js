@@ -86,7 +86,7 @@ function signEvidenceObject(fields, privateKeyPem, now = new Date()) {
     throw new Error('EVIDENCE_APPROVER_MUST_NOT_BE_SUBJECT');
   const ttlMs = Number(f.ttl_ms || 3600000);
   if (!Number.isFinite(ttlMs) || ttlMs <= 0 ||
-      ttlMs > 30 * 24 * 3600000)
+      ttlMs > 90 * 24 * 3600000)
     throw new Error('EVIDENCE_TTL_OUT_OF_RANGE');
   const issued = now instanceof Date ? now : new Date(now);
   const obj = {
@@ -405,9 +405,53 @@ function scanForFullNumbers(value, at = 'state', hits = []) {
   return hits;
 }
 
+/* Bank-record -> evidence draft converter. Turns a destination
+ * bank statement/credit record into the exact unsigned fields an
+ * external approver signs. Never signs, never settles: binding
+ * mismatches (amount/last4/reference) are refused exact. */
+function bankRecordToEvidenceDraft(bankRecord = {}, dispatch = {}) {
+  const amount = Number(bankRecord.amount_minor);
+  const creditRef = String(bankRecord.credit_reference ||
+    bankRecord.evidence_reference || '').trim();
+  const acctLast4 = String(bankRecord.account_last4 || '').trim();
+  const routingLast4 = String(bankRecord.routing_last4 || '').trim();
+  const dest = dispatch.destination || {};
+  const errors = [];
+  if (!Number.isSafeInteger(amount) || amount <= 0)
+    errors.push('BANK_RECORD_AMOUNT_MINOR_REQUIRED');
+  else if (dispatch.amount_minor != null &&
+      amount !== dispatch.amount_minor)
+    errors.push('BANK_RECORD_AMOUNT_MISMATCH');
+  if (!creditRef) errors.push('BANK_RECORD_CREDIT_REFERENCE_REQUIRED');
+  if (acctLast4 && dest.account_last4 &&
+      acctLast4 !== dest.account_last4)
+    errors.push('BANK_RECORD_ACCOUNT_LAST4_MISMATCH');
+  if (routingLast4 && dest.routing_last4 &&
+      routingLast4 !== dest.routing_last4)
+    errors.push('BANK_RECORD_ROUTING_LAST4_MISMATCH');
+  if (bankRecord.status && !['credited','posted','settled',
+      'destination_credited'].includes(
+        String(bankRecord.status).toLowerCase()))
+    errors.push('BANK_RECORD_NOT_CREDITED_STATUS');
+  if (errors.length) return { ok: false, errors,
+    error: errors[0], settled_claimed: false };
+  return { ok: true, unsigned_draft: {
+      gate: 'destination_credit',
+      subject_id: String(dispatch.reference || dispatch.id || ''),
+      amount_minor: amount, currency: 'USD',
+      account_last4: acctLast4 || dest.account_last4 || null,
+      routing_last4: routingLast4 || dest.routing_last4 || null,
+      evidence_reference: creditRef,
+      settlement_kind: 'destination_credit',
+      event_id: bankRecord.event_id || null },
+    approver_must_be_external: true, self_signing_rejected: true,
+    settled_claimed: false };
+}
+
 module.exports = { evidenceObjectCanonical, evidenceFingerprint,
   createEvidenceKeypair, signEvidenceObject,
   RAIL_STATUS_ENV, railStatusConfig, railStatusView,
   buildRailStatusRequest, validateRailStatusResponse,
   welcomeSetupReadinessView, rotateDataBackups,
-  scanForFullNumbers, loopbackTestAllowed };
+  scanForFullNumbers, loopbackTestAllowed,
+  bankRecordToEvidenceDraft };

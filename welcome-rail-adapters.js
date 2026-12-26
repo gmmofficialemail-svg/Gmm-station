@@ -17,6 +17,10 @@
  */
 const crypto = require('node:crypto');
 const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
 
 const ADAPTER_IDS = Object.freeze([
   'manual_nacha_download',
@@ -25,6 +29,9 @@ const ADAPTER_IDS = Object.freeze([
   'ach_nacha_sftp',
   'generic_bank_api',
   'venmo_ach_direct_deposit',
+  'rtp_https',
+  'fednow_https',
+  'wire_https',
   'paypal_capability_only',
 ]);
 
@@ -124,22 +131,25 @@ const ADAPTERS = Object.freeze({
   }),
   ach_nacha_sftp: Object.freeze({
     label: 'ACH/Nacha file submission to ODFI/bank SFTP drop',
-    submits: false,
-    transport_implemented: false,
+    submits: true,
+    transport_implemented: true,
     required: ['GMM_WELCOME_ACH_SFTP_HOST', 'GMM_WELCOME_ACH_SFTP_USERNAME',
       'GMM_WELCOME_ACH_SFTP_REMOTE_DIR',
-      'GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256'],
-    oneOfAuth: ['GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_REF'],
-    optional: ['GMM_WELCOME_ACH_SFTP_PORT', 'GMM_WELCOME_NACHA_COMPANY_ID',
+      'GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256',
+      'GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH',
+      'GMM_WELCOME_NACHA_COMPANY_ID'],
+    oneOfAuth: ['GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH'],
+    optional: ['GMM_WELCOME_ACH_SFTP_PORT',
       'GMM_WELCOME_NACHA_SEC_CODE',
-      'GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS'],
-    exact_next_step: 'Config contract only in this build: no SFTP ' +
-      'client is bundled, so submission fails closed (never faked). ' +
-      'Connecting SFTP needs the bank-issued host, username, remote ' +
-      'dir, pinned host-key fingerprint, and a private key held in ' +
-      'the secret store (referenced by name, never in env plaintext ' +
-      'in git/chat), plus an SFTP client dependency approved for ' +
-      'the station. Until then use ach_nacha_https or manual download.',
+      'GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS',
+      'GMM_WELCOME_RAIL_TIMEOUT_MS'],
+    body: 'Nacha file uploaded by OpenSSH sftp, atomic rename',
+    exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=ach_nacha_sftp, ' +
+      'bank-issued host/username/remote dir, pinned host-key ' +
+      'SHA256 fingerprint, known-hosts file path, private-key ' +
+      'FILE PATH (key itself in secret store, never env/chat/git), ' +
+      'and real Nacha company ID. Upload success is submitted to ' +
+      'the bank drop only, not accepted or credited.',
   }),
   generic_bank_api: Object.freeze({
     label: 'Generic bank API (signed JSON transfer packet)',
@@ -173,6 +183,40 @@ const ADAPTERS = Object.freeze({
       'venmo_direct_deposit, submitted through the configured ACH/' +
       'generic rail transport. Destination credit only when it ' +
       'shows in Venmo (bound evidence), never on dispatch.',
+  }),
+  rtp_https: Object.freeze({
+    label: 'RTP instant payment via bank HTTPS API under Welcome',
+    submits: true, rail: 'rtp', message_format: 'iso20022_pacs008',
+    required: ['GMM_WELCOME_RTP_URL'],
+    oneOfAuth: ['GMM_WELCOME_RTP_SIGNING_KEY', 'GMM_WELCOME_RTP_BEARER_TOKEN'],
+    optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
+    body: 'signed JSON pacs.008 credit transfer packet',
+    exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=rtp_https, the ' +
+      'RTP participant/bank HTTPS URL and issued auth. Welcome ' +
+      'remains external bank; ack is submission only, credit ' +
+      'only on bound destination evidence.',
+  }),
+  fednow_https: Object.freeze({
+    label: 'FedNow instant payment via bank HTTPS API under Welcome',
+    submits: true, rail: 'fednow', message_format: 'iso20022_pacs008',
+    required: ['GMM_WELCOME_FEDNOW_URL'],
+    oneOfAuth: ['GMM_WELCOME_FEDNOW_SIGNING_KEY', 'GMM_WELCOME_FEDNOW_BEARER_TOKEN'],
+    optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
+    body: 'signed JSON pacs.008 credit transfer packet',
+    exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=fednow_https, ' +
+      'the FedNow participant/bank HTTPS URL and issued auth. ' +
+      'Ack is submission only, credit only on bound evidence.',
+  }),
+  wire_https: Object.freeze({
+    label: 'Wire transfer via bank HTTPS API under Welcome',
+    submits: true, rail: 'wire', message_format: 'fedwire_funds_service',
+    required: ['GMM_WELCOME_WIRE_URL'],
+    oneOfAuth: ['GMM_WELCOME_WIRE_SIGNING_KEY', 'GMM_WELCOME_WIRE_BEARER_TOKEN'],
+    optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
+    body: 'signed JSON wire credit transfer packet',
+    exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=wire_https, ' +
+      'the bank wire HTTPS URL and issued auth. Ack (IMAD/OMAD ' +
+      'reference) is submission only, credit only on bound evidence.',
   }),
   paypal_capability_only: Object.freeze({
     label: 'PayPal capability source only (never a dispatch rail)',
@@ -271,6 +315,39 @@ function adapterConfig(id, env = {}) {
     unit = unitConfig(env);
     missing.push(...unit.missing_env_names);
     url = unit.base_url || '';
+  } else if (['rtp_https','fednow_https','wire_https'].includes(id)) {
+    const prefix = id === 'rtp_https' ? 'GMM_WELCOME_RTP'
+      : id === 'fednow_https' ? 'GMM_WELCOME_FEDNOW' : 'GMM_WELCOME_WIRE';
+    urlEnvName = prefix + '_URL'; url = get(urlEnvName);
+    signingKey = get(prefix + '_SIGNING_KEY');
+    bearerToken = get(prefix + '_BEARER_TOKEN');
+  } else if (id === 'ach_nacha_sftp') {
+    const host = get('GMM_WELCOME_ACH_SFTP_HOST');
+    const user = get('GMM_WELCOME_ACH_SFTP_USERNAME');
+    const dir = get('GMM_WELCOME_ACH_SFTP_REMOTE_DIR');
+    const fp = get('GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256');
+    const kh = get('GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH');
+    const keyPath = get('GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH');
+    const portRaw = get('GMM_WELCOME_ACH_SFTP_PORT') || '22';
+    if (!host || net.isIP(host) && isPrivateOrReservedIp(host) ||
+        /[\s/@:]/.test(host) || !host.includes('.'))
+      missing.push('GMM_WELCOME_ACH_SFTP_HOST');
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(user))
+      missing.push('GMM_WELCOME_ACH_SFTP_USERNAME');
+    if (!/^\/[A-Za-z0-9._\/-]{0,200}$/.test(dir) || dir.includes('..'))
+      missing.push('GMM_WELCOME_ACH_SFTP_REMOTE_DIR');
+    if (!/^(SHA256:)?[A-Za-z0-9+/=_-]{20,100}$/.test(fp))
+      missing.push('GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256');
+    if (!kh.startsWith('/')) missing.push('GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH');
+    if (!keyPath.startsWith('/')) missing.push('GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH');
+    if (!/^\d{1,5}$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535)
+      missing.push('GMM_WELCOME_ACH_SFTP_PORT');
+    for (const n of nachaCompanyIdGate(env).missing_env_names)
+      if (!missing.includes(n)) missing.push(n);
+    url = host ? 'sftp://' + host : '';
+    var sftp = { host, username: user, remote_dir: dir,
+      host_key_sha256: fp, known_hosts_path: kh,
+      private_key_path: keyPath, port: Number(portRaw) || 22 };
   } else if (id === 'ach_nacha_https') {
     urlEnvName = 'GMM_WELCOME_ACH_FILE_URL';
     url = get(urlEnvName);
@@ -320,9 +397,10 @@ function adapterConfig(id, env = {}) {
   const configured = !!spec.submits && missing.length === 0;
   return { id, spec, url, url_env_name: urlEnvName, url_valid: urlValid,
     loopback_local_test_only: loopback, signingKey, bearerToken,
-    unit,
+    unit, sftp: typeof sftp !== 'undefined' ? sftp : null,
     auth_mode: id === 'unit_ach'
       ? 'unit_bearer_token_rail_under_welcome'
+      : id === 'ach_nacha_sftp' ? 'sftp_private_key_file_pinned_host_key'
       : signingKey ? 'hmac_sha256_timestamp_body'
       : bearerToken ? 'bearer_token_issued_by_bank' : 'none',
     missing, configured, timeout_ms: timeoutMs(env) };
@@ -363,8 +441,9 @@ function resolveWelcomeRail(env = process.env) {
       ...(c.spec.legacy ? { legacy_env_names: { ...c.spec.legacy } } : {}),
       ...(c.spec.paypal_authority === false
         ? { paypal_authority: false } : {}),
-      ...(c.spec.transport_implemented === false
-        ? { transport_implemented: false } : {}),
+      ...(c.spec.transport_implemented != null
+        ? { transport_implemented: !!c.spec.transport_implemented }
+        : {}),
       ...(c.spec.rail_under_welcome
         ? { rail_under_welcome: true,
             external_bank_identity: c.spec.external_bank_identity,
@@ -430,11 +509,30 @@ function buildRailSubmission(env, packet, now = new Date()) {
     e.adapter = c.id;
     throw e;
   }
+  if (c.id === 'ach_nacha_sftp') {
+    const body = String(packet.nacha_file || '');
+    if (!body) { const e = new Error('NACHA_FILE_MISSING');
+      e.code = 'NACHA_FILE_MISSING'; throw e; }
+    const safeRef = String(packet.reference || 'welcome')
+      .replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+    return { adapter: c.id, transport: 'sftp', method: 'SFTP_PUT',
+      sftp: c.sftp, filename: safeRef + '.nacha',
+      headers: {}, body, timeout_ms: c.timeout_ms,
+      body_sha256: crypto.createHash('sha256').update(body).digest('hex') };
+  }
   const isAchFile = c.id === 'ach_nacha_https' ||
     (c.id === 'venmo_ach_direct_deposit' &&
       c.url_env_name === 'GMM_WELCOME_ACH_FILE_URL');
+  const instant = ['rtp_https','fednow_https','wire_https'].includes(c.id);
   const body = isAchFile ? String(packet.nacha_file || '')
-    : JSON.stringify(packet.json_payload);
+    : JSON.stringify(instant ? { ...(packet.json_payload || {}),
+        rail: c.spec.rail, message_format: c.spec.message_format,
+        message: { type: c.spec.message_format,
+          reference: packet.reference,
+          idempotency_key: packet.idempotency_key,
+          amount_minor: packet.amount_minor,
+          currency: packet.currency || 'USD' } }
+      : packet.json_payload);
   if (isAchFile && !body) {
     const e = new Error('NACHA_FILE_MISSING');
     e.code = 'NACHA_FILE_MISSING';
@@ -837,6 +935,64 @@ function parseUnitWebhookEvents(payload) {
   }).filter((e) => e && (e.event_id || e.event_type));
 }
 
+/* Real SFTP transport via OpenSSH sftp (no bundled dependency).
+ * Upload to a temp name then atomic rename; host key pinned via
+ * known-hosts file + StrictHostKeyChecking. Private key is a file
+ * path from secret store; contents never read/logged here. Success
+ * = file in bank drop (submitted), NOT accepted/credited. */
+function submitSftpNacha({ env = {}, packet, execImpl } = {}) {
+  const r = resolveWelcomeRail({ ...env,
+    GMM_WELCOME_RAIL_ADAPTER: 'ach_nacha_sftp' });
+  const c = r._selected;
+  if (!c || !c.configured)
+    return Promise.resolve({ outcome: 'definite_not_submitted',
+      error_code: 'ACH_NACHA_SFTP_NOT_CONFIGURED',
+      missing_env_names: r.missing_env_names });
+  let sub;
+  try { sub = buildRailSubmission({ ...env,
+    GMM_WELCOME_RAIL_ADAPTER: 'ach_nacha_sftp' }, packet); }
+  catch (e) { return Promise.resolve({
+    outcome: 'definite_not_submitted',
+    error_code: e.code || 'NACHA_FILE_MISSING' }); }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-sftp-'));
+  const local = path.join(dir, sub.filename);
+  fs.writeFileSync(local, sub.body, { mode: 0o600 });
+  const remoteTmp = c.sftp.remote_dir.replace(/\/$/, '') + '/' +
+    sub.filename + '.tmp';
+  const remoteFinal = c.sftp.remote_dir.replace(/\/$/, '') + '/' +
+    sub.filename;
+  const batch = ['put ' + local + ' ' + remoteTmp,
+    'rename ' + remoteTmp + ' ' + remoteFinal, 'bye', ''].join('\n');
+  const args = ['-b', '-', '-P', String(c.sftp.port),
+    '-i', c.sftp.private_key_path,
+    '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    '-o', 'UserKnownHostsFile=' + c.sftp.known_hosts_path,
+    '-o', 'ConnectTimeout=15',
+    c.sftp.username + '@' + c.sftp.host];
+  const run = execImpl || ((cmd, a, opts, cb) =>
+    execFile(cmd, a, opts, cb));
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+      resolve(v); };
+    const child = run('sftp', args,
+      { timeout: c.timeout_ms, maxBuffer: 65536 },
+      (err) => {
+        if (err) return finish({ outcome: 'outcome_unknown',
+          error_code: 'ACH_NACHA_SFTP_UPLOAD_OUTCOME_UNKNOWN',
+          filename: sub.filename, body_sha256: sub.body_sha256 });
+        finish({ outcome: 'submitted_to_bank_drop',
+          ack_reference: 'sftp:' + sub.filename + ':' +
+            sub.body_sha256.slice(0, 16),
+          filename: sub.filename, body_sha256: sub.body_sha256,
+          rail_accepted: false, destination_credited: false });
+      });
+    if (child && child.stdin) { child.stdin.end(batch); }
+    else if (execImpl) { /* mock execImpl calls back itself */ }
+  });
+}
+
 module.exports = { ADAPTER_IDS, ADAPTERS, ACK_CONTRACT,
   UNIT_ENV_NAMES, UNIT_BASE_URLS, nachaCompanyIdGate,
   resolveWelcomeRail, welcomeRailView, buildRailSubmission,
@@ -844,4 +1000,5 @@ module.exports = { ADAPTER_IDS, ADAPTERS, ACK_CONTRACT,
   unitConfig, unitRailView, buildUnitCounterpartyBody,
   buildUnitPaymentBody, mapUnitPaymentStatus, parseUnitPayment,
   submitUnitAchPayment, getUnitPayment,
-  verifyUnitWebhookSignature, parseUnitWebhookEvents };
+  verifyUnitWebhookSignature, parseUnitWebhookEvents,
+  submitSftpNacha };

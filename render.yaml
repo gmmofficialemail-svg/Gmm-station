@@ -99,3 +99,35 @@ services:
         sync: false
       - key: GMM_STATION_BACKUP_INTERVAL_MS
         sync: false
+      - key: GMM_WELCOME_ACH_SFTP_HOST
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_PORT
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_USERNAME
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_REMOTE_DIR
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH
+        sync: false
+      - key: GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH
+        sync: false
+      - key: GMM_WELCOME_RTP_URL
+        sync: false
+      - key: GMM_WELCOME_RTP_SIGNING_KEY
+        sync: false
+      - key: GMM_WELCOME_RTP_BEARER_TOKEN
+        sync: false
+      - key: GMM_WELCOME_FEDNOW_URL
+        sync: false
+      - key: GMM_WELCOME_FEDNOW_SIGNING_KEY
+        sync: false
+      - key: GMM_WELCOME_FEDNOW_BEARER_TOKEN
+        sync: false
+      - key: GMM_WELCOME_WIRE_URL
+        sync: false
+      - key: GMM_WELCOME_WIRE_SIGNING_KEY
+        sync: false
+      - key: GMM_WELCOME_WIRE_BEARER_TOKEN
+        sync: false
