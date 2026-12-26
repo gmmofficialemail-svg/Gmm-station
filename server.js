@@ -55,10 +55,12 @@ const { issueNumbers, issuanceView } =
 const { circulationView, armsView } =
   require('./welcome-circulation.js');
 const { createInsideEvidenceValues, fillArchitectureSlots,
-  RAIL_ACK_STATUS_URL_TEMPLATE } =
+  RAIL_ACK_STATUS_URL_TEMPLATE, WELCOME_RAIL_SUBMIT_URL,
+  WELCOME_RAIL_EVENTS_URL } =
   require('./welcome-evidence-values.js');
+const welcomeRail = require('./welcome-rail.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-dashboard-pin-fix-v53'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-rail-v54'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -2872,6 +2874,98 @@ async function handleWelcomeRailAcknowledgement(req, res) {
       record.destination_credited_minor || 0,
     ack_is_destination_credit: false,
     welcome_five_steps: welcomeFiveStepView(record) });
+}
+
+// v54 Welcome rail: created inside her own system and given to
+// Welcome. Signed submit/status/events + owner readiness. Ack is
+// rail acceptance pending destination credit, never landed.
+function welcomeRailEntries() {
+  if (!Array.isArray(collections.welcome_rail_entries))
+    collections.welcome_rail_entries = [];
+  return collections.welcome_rail_entries;
+}
+function welcomeRailKeys() {
+  const secrets = welcomeInsideSecrets();
+  const rail = (secrets && secrets.rail) || {};
+  return {
+    signingKey: String(process.env.GMM_WELCOME_BANK_API_SIGNING_KEY ||
+      rail.signing_key || '').trim(),
+    bearerToken: String(process.env.GMM_WELCOME_BANK_API_BEARER_TOKEN ||
+      rail.bearer_token || '').trim() };
+}
+function welcomeRailAuth(req, rawBody, pathname) {
+  const { signingKey, bearerToken } = welcomeRailKeys();
+  return welcomeRail.authenticateRailCaller({
+    headers: req.headers, rawBody, path: pathname,
+    signingKey, bearerToken });
+}
+async function handleWelcomeRailSubmit(req, res) {
+  const rawBody = await readBody(req, 1024 * 1024);
+  const auth = welcomeRailAuth(req, rawBody, '/v1/welcome/rail/submit');
+  if (!auth.ok) return sendJson(res, auth.configured ? 401 : 503, {
+    build: BUILD, error: auth.error, acknowledged: false,
+    exact_next_step: auth.configured ? null :
+      'Owner PIN unlock creates Welcome rail keys inside the app.' });
+  let body; try { body = JSON.parse(rawBody || '{}'); }
+  catch { return sendJson(res, 400, { build: BUILD,
+    error: 'INVALID_JSON', acknowledged: false }); }
+  const v = welcomeRail.validateRailSubmission(body);
+  if (!v.ok) return sendJson(res, 422, { build: BUILD,
+    error: v.error, acknowledged: false });
+  const result = welcomeRail.acceptRailSubmission(
+    welcomeRailEntries(), v, { effectiveOffsetDays: Number(
+      welcomeInsideConfigEnv()
+        .GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS || 1) });
+  if (!result.ok) return sendJson(res, result.http, { build: BUILD,
+    error: result.error, acknowledged: false });
+  saveRecords();
+  return sendJson(res, 200, { build: BUILD,
+    ...welcomeRail.railAckView(result.entry, result.duplicate) });
+}
+async function handleWelcomeRailStatus(req, res, reference) {
+  const pathname = '/v1/welcome/rail/status/' +
+    encodeURIComponent(String(reference || ''));
+  const auth = welcomeRailAuth(req, '', pathname);
+  if (!auth.ok) return sendJson(res, auth.configured ? 401 : 503, {
+    build: BUILD, error: auth.error });
+  const entry = welcomeRailEntries().find((e) =>
+    e.reference === String(reference || ''));
+  if (!entry) return sendJson(res, 404, { build: BUILD,
+    error: 'WELCOME_RAIL_ENTRY_NOT_FOUND' });
+  return sendJson(res, 200, { build: BUILD,
+    ...welcomeRail.railStatusView(entry) });
+}
+async function handleWelcomeRailEvents(req, res) {
+  const rawBody = await readBody(req);
+  const auth = welcomeRailAuth(req, rawBody, '/v1/welcome/rail/events');
+  if (!auth.ok) return sendJson(res, auth.configured ? 401 : 503, {
+    build: BUILD, error: auth.error, applied: false });
+  let body; try { body = JSON.parse(rawBody || '{}'); }
+  catch { return sendJson(res, 400, { build: BUILD,
+    error: 'INVALID_JSON', applied: false }); }
+  const result = welcomeRail.applyRailEvent(
+    welcomeRailEntries(), body);
+  if (!result.ok) return sendJson(res, result.http, { build: BUILD,
+    error: result.error, applied: false });
+  saveRecords();
+  return sendJson(res, 200, { build: BUILD, applied: result.applied,
+    duplicate: !!result.duplicate,
+    ...welcomeRail.railStatusView(result.entry),
+    settled_claimed: false,
+    exact_next_step: result.entry.status ===
+        'destination_credited'
+      ? 'Welcome signs bound evidence after destination credit; ' +
+        'landed only on that signed evidence.'
+      : null });
+}
+function welcomeRailReadiness() {
+  const { signingKey, bearerToken } = welcomeRailKeys();
+  return welcomeRail.welcomeRailReadinessView({
+    configured: !!(signingKey || bearerToken),
+    entries: welcomeRailEntries(),
+    submitUrl: WELCOME_RAIL_SUBMIT_URL,
+    statusUrlTemplate: RAIL_ACK_STATUS_URL_TEMPLATE,
+    eventsUrl: WELCOME_RAIL_EVENTS_URL });
 }
 async function handleWelcomeReconciliation(req, res) {
   if (!authorize(req, res)) return;
@@ -7027,7 +7121,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -7039,7 +7133,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -16900,6 +16994,24 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-rail-acknowledgement') {
       return await handleWelcomeRailAcknowledgement(req, res);
     }
+    if (req.method === 'POST' && pathname === '/v1/welcome/rail/submit') {
+      return await handleWelcomeRailSubmit(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/welcome/rail/events') {
+      return await handleWelcomeRailEvents(req, res);
+    }
+    if (req.method === 'GET' &&
+        pathname.startsWith('/v1/welcome/rail/status/')) {
+      // rawPath, not lowercased pathname: references are
+      // case-sensitive and the status signature signs the path.
+      return await handleWelcomeRailStatus(req, res,
+        decodeURIComponent(rawPath.slice(
+          '/v1/welcome/rail/status/'.length)));
+    }
+    if (req.method === 'GET' && pathname === '/v1/welcome/rail') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { build: BUILD, ...welcomeRailReadiness() });
+    }
     if (req.method === 'POST' && pathname === '/v1/superwoman/evidence/from-bank-record') { return await handleEvidenceFromBankRecord(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-setup-readiness') {
       return await handleWelcomeSetupReadiness(req, res);
@@ -17370,6 +17482,7 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   welcomeEvidenceApproverView, ensureWelcomeEvidenceApprover,
   welcomeEvidenceValuesView, ensureWelcomeEvidenceValues,
   welcomeArchitectureSlotsView, welcomeInsideConfigView,
+  welcomeRailReadiness, welcomeInsideSecrets,
   signWelcomeEvidenceObject, WELCOME_EVIDENCE_APPROVER_ID,
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,

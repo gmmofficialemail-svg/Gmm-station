@@ -39,7 +39,7 @@ test.after(() => server.close());
 test('ack slot has architectures and inside status URL', () => {
   assert.ok(ARCHITECTURE_SLOT_MAP.rail_acknowledgement.length >= 3);
   assert.match(RAIL_ACK_STATUS_URL_TEMPLATE,
-    /^https:\/\/superwoman-gmm-api\.onrender\.com\/.*\{reference\}$/);
+    /^https:\/\/gmm-station\.onrender\.com\/v1\/welcome\/rail\/status\/\{reference\}$/);
 });
 
 test('PIN unlock configures ack inside; polling uses it', async () => {
@@ -48,7 +48,7 @@ test('PIN unlock configures ack inside; polling uses it', async () => {
     body: JSON.stringify({ pin: '2468' }) });
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.equal(body.build, 'gmm-dashboard-pin-fix-v53');
+  assert.equal(body.build, 'gmm-welcome-rail-v54');
   const ack = body.evidence_values.architecture_slots
     .rail_acknowledgement;
   assert.equal(ack.configured_inside_app, true);

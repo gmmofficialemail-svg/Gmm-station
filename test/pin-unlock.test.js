@@ -71,7 +71,7 @@ test('workload identity still works for phone/machine', async () => {
 test('PIN unlock issues GMM + Welcome numbers inside app, masked', async () => {
   const [status, body] = await unlock('2468');
   assert.equal(status, 200);
-  assert.equal(body.build, 'gmm-dashboard-pin-fix-v53');
+  assert.equal(body.build, 'gmm-welcome-rail-v54');
   const ni = body.number_issuance;
   assert.ok(ni && ni.issued_inside_app_on_unlock);
   assert.equal(ni.gmm_numbers.numbers_entered, true);
