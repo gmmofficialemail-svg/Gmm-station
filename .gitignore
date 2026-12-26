@@ -1,2 +1,8 @@
+data.json
+data.json.bak.*
+.env
+.env.*
+!.env.example
 project-completion.json
 project-completion-report.json
+node_modules/

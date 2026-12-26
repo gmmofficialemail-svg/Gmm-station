@@ -25,6 +25,8 @@ services:
         value: /var/data
       - key: GMM_WORKLOAD_IDENTITY
         sync: false
+      - key: GMM_TRUST_PROXY
+        value: "1"
       # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.
       # GMM_OWNER_PIN_HASH preferred (scrypt$saltB64$hashB64);
       # GMM_OWNER_PIN is the plain Render-secret alternative.

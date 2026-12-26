@@ -46,7 +46,7 @@ const { railStatusConfig, railStatusView, buildRailStatusRequest,
   validateRailStatusResponse, welcomeSetupReadinessView,
   rotateDataBackups, scanForFullNumbers } =
   require('./welcome-backend-ops.js');
-const BUILD = 'gmm-welcome-dispatch-v38'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-five-pin-v39'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -994,7 +994,7 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
   message:{generated:true,submitted:false,sha256:v27MessageHash(cap,amount,ref),format:cap==='rtp'||cap==='fednow'?'iso20022_pacs008':cap==='wires'?'fedwire':cap==='ach'?'nacha':'internal_capability_record'},
   evidence_required:mod.evidence,journal,reconciled_at:now,receipt:{reference:ref,kind:'reservation_receipt_not_settlement',stamped:'last_after_reconciliation'},receipt_stamped_at:now,welcome_balance_after_minor:welcome.balance_minor,created_at:now,updated_at:now,
   message_text:'Copycatting '+mod.label+' inside GMM/Welcome outside recognition: pending destination evidence, NOT settled/credited.'};
- if(mod.money_out)attachWelcomeDispatchPacket(record,{destRouting:routing,destAccount:account,recipientName:String(body.recipient_name||'Recipient')});records.push(record);const st=v27State();st.notifications.push({record_id:id,channel:'pending_channel_confirmation',status:'queued_not_delivered',at:now});saveRecords();return sendJson(res,200,v27RecordView(record));}
+ records.push(record);if(mod.money_out){await submitWelcomeDispatchRail(record,{destRouting:routing,destAccount:account,recipientName:String(body.recipient_name||'Recipient'),accountType:'checking',destKind:'external_bank_account',via:'v27_'+cap});if(record.welcome_dispatch&&record.welcome_dispatch.submitted)record.status='submitted_pending_destination_credit';}const st=v27State();st.notifications.push({record_id:id,channel:'pending_channel_confirmation',status:'queued_not_delivered',at:now});saveRecords();return sendJson(res,200,v27RecordView(record));}
 function v27RecordView(r){return{build:BUILD,id:r.id,capability:r.capability,status:r.status,amount_minor:r.amount_minor,reference:r.reference,external_settled:r.external_settled,settled_at:r.settled_at,destination_credited_minor:r.destination_credited_minor,destination:r.destination,card:r.card||null,message:r.message,evidence_required:r.evidence_required,journal:r.journal,receipt:r.receipt,welcome_balance_after_minor:r.welcome_balance_after_minor,note:r.message_text,...(r.capability?v38CapabilityRoute(r.capability):{}),welcome_dispatch:r.welcome_dispatch||null,dispatch:r.welcome_dispatch||null,submitted:!!(r.welcome_dispatch&&r.welcome_dispatch.submitted)};}
 async function handleV27Status(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND'});return sendJson(res,200,v27RecordView(r));}
 async function handleV27Evidence(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
@@ -1010,7 +1010,7 @@ async function handleV27Evidence(req,res){if(!authorize(req,res))return;let body
  const ref=signed.evidence_reference;
  if(['settled','failed_reserve_released'].includes(r.status))return sendJson(res,409,{error:'TERMINAL_STATE_IMMUTABLE',applied:false});
  const mod=V27_MODULES[r.capability];
- if(type==='settled'&&(!mod||!mod.money_out||r.amount_minor<=0||!r.journal||!r.journal.length||!(r.destination&&r.destination.account_last4)))return sendJson(res,422,{error:'CAPABILITY_CANNOT_SETTLE',applied:false,message:'Settled needs a money-out capability, an exact reserve journal, and a bound destination account_last4. Nothing applied.'});
+ if(type==='settled'&&(!mod||!mod.money_out||r.amount_minor<=0||!r.journal||!r.journal.length||!(r.destination&&r.destination.account_last4)||!(r.welcome_dispatch&&r.welcome_dispatch.submitted&&r.welcome_dispatch.ack_reference)))return sendJson(res,422,{error:'CAPABILITY_CANNOT_SETTLE',applied:false,message:'Settled needs a money-out capability, an exact reserve journal, and a bound destination account_last4. Nothing applied.'});
  const now=new Date().toISOString();
  if(type==='failed'){if(r.journal&&r.journal.length&&!r.external_settled){const welcome=welcomeAccount();const clearing=gmmNamedAccount('welcome-destination-clearing','Welcome destination external-account clearing','external_clearing');if(clearing.balance_minor>=r.amount_minor){clearing.balance_minor-=r.amount_minor;welcome.balance_minor+=r.amount_minor;r.welcome_balance_after_minor=welcome.balance_minor;}}r.status='failed_reserve_released';r.destination_credited_minor=0;}
  else if(type==='verified'){r.status='verified_with_bound_evidence';}
@@ -2280,7 +2280,8 @@ function welcomeSetupReadiness() {
     persistence: persistenceReadiness(),
     evidenceGate: evidenceObjectGateView(),
     cards: v34CardsView(),
-    workloadConfigured: !!process.env.GMM_WORKLOAD_IDENTITY });
+    workloadConfigured: !!process.env.GMM_WORKLOAD_IDENTITY,
+    pinConfigured: !!(process.env.GMM_OWNER_PIN_HASH || process.env.GMM_OWNER_PIN) });
 }
 async function handleWelcomeSetupReadiness(req, res) {
   if (!authorize(req, res)) return;
@@ -15828,31 +15829,35 @@ function handleSuperwomanSendPage(req, res) {
   return res.end(html);
 }
 
-let apk1049Cache = null;
-function handleApk1049Download(req, res) {
+const APK_DOWNLOADS = {
+  1049: { sha256: '46f71bcf556eb289afbd98844787850d137fe5a48987f17e485a31c68869ebb2' },
+  1051: { sha256: 'ced6de72a7866a66eecc40826f9908ac21bd31be797e7c4d94e70b6b4f96b514' },
+};
+const apkCache = {};
+function handleApkDownload(req, res, version) {
   try {
-    if (!apk1049Cache) {
+    if (!apkCache[version]) {
       const dir = path.join(__dirname, 'downloads');
       const parts = fs.readdirSync(dir)
-        .filter((name) => name.startsWith('superwoman-gmm-1049.b64.part'))
+        .filter((name) => name.startsWith(`superwoman-gmm-${version}.b64.part`))
         .sort();
       if (!parts.length) throw new Error('apk_parts_missing');
       const b64 = parts.map((name) =>
         fs.readFileSync(path.join(dir, name), 'utf8')).join('');
-      apk1049Cache = Buffer.from(b64, 'base64');
+      apkCache[version] = Buffer.from(b64, 'base64');
     }
+    const buf = apkCache[version];
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
       'Content-Disposition':
-        'attachment; filename="superwoman-gmm-1049.apk"',
-      'Content-Length': apk1049Cache.length,
-      'X-Apk-Version': '1049',
-      'X-Apk-Sha256':
-        '46f71bcf556eb289afbd98844787850d137fe5a48987f17e485a31c68869ebb2',
+        `attachment; filename="superwoman-gmm-${version}.apk"`,
+      'Content-Length': buf.length,
+      'X-Apk-Version': String(version),
+      'X-Apk-Sha256': APK_DOWNLOADS[version].sha256,
       'Cache-Control': 'no-store',
     });
     if (req.method === 'HEAD') return res.end();
-    return res.end(apk1049Cache);
+    return res.end(buf);
   } catch (error) {
     return sendJson(res, 500, { error: 'APK_DOWNLOAD_UNAVAILABLE' });
   }
@@ -15869,15 +15874,19 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if ((req.method === 'GET' || req.method === 'HEAD') &&
-        (pathname === '/download/superwoman-gmm-1049.apk' ||
+        (pathname === '/download/superwoman-gmm-1051.apk' ||
          pathname === '/download/gmm-app.apk')) {
-      return handleApk1049Download(req, res);
+      return handleApkDownload(req, res, 1051);
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        pathname === '/download/superwoman-gmm-1049.apk') {
+      return handleApkDownload(req, res, 1049);
     }
     if (req.method === 'GET' && pathname === '/') {
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD,
-        app_download: { version: 1049,
-          url: '/download/superwoman-gmm-1049.apk',
-          sha256: '46f71bcf556eb289afbd98844787850d137fe5a48987f17e485a31c68869ebb2' },
+        app_download: { version: 1051,
+          url: '/download/superwoman-gmm-1051.apk',
+          sha256: 'ced6de72a7866a66eecc40826f9908ac21bd31be797e7c4d94e70b6b4f96b514' },
         persistence_mode: persistenceReadiness().persistence_mode,
         persistence: persistenceReadiness(),
         evidence_object: evidenceObjectGateView(),

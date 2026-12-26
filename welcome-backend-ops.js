@@ -236,7 +236,7 @@ function validateRailStatusResponse(json, expected) {
 function welcomeSetupReadinessView({ env = {}, build = null,
     welcomeNumbers = {}, gmmNumbers = {}, dispatch = {},
     persistence = {}, evidenceGate = {}, cards = {},
-    workloadConfigured = false } = {}) {
+    workloadConfigured = false, pinConfigured = false } = {}) {
   const rail = dispatch.rail_adapters || {};
   const status = railStatusView(env);
   const publicBase = String(env.GMM_PUBLIC_BASE_URL || '').trim();
@@ -247,6 +247,11 @@ function welcomeSetupReadinessView({ env = {}, build = null,
       status: ready ? 'ready' : 'pending_external_input',
       exact_next_step: ready ? null : exact_next_step, ...extra });
   const checklist = [
+    item('owner_pin_configured', pinConfigured,
+      'Set GMM_OWNER_PIN_HASH (preferred) or GMM_OWNER_PIN in ' +
+      'Render env via secure entry only, never chat. PIN, not ' +
+      'sign-in; until set, dashboard unlock answers PIN_NOT_SET.',
+      { env_names: ['GMM_OWNER_PIN_HASH', 'GMM_OWNER_PIN'] }),
     item('workload_identity', workloadConfigured,
       'Set GMM_WORKLOAD_IDENTITY in Render env (value never in ' +
       'chat/git); it authenticates owner routes and encrypts ' +
