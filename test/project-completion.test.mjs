@@ -74,3 +74,10 @@ test('rejects shell command strings', () => {
   assert.ok(auditManifest(manifest, root).errors.some(error => error.includes('argv array')));
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('rejects changes to the configured builder executable', () => {
+  const { root, manifest } = fixture();
+  manifest.builder.command = ['different-builder'];
+  assert.ok(auditManifest(manifest, root).errors.some(error => error.includes('fingerprint')));
+  fs.rmSync(root, { recursive: true, force: true });
+});
