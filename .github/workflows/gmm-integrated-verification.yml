@@ -48,3 +48,15 @@ jobs:
         run: npm run check
       - name: Run static security preflight
         run: npm run preflight
+
+  completion-gate:
+    name: Owner-approved project completion gate
+    if: ${{ hashFiles('project-completion.json') != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Enforce every approved requirement and nested task
+        run: npm run completion:check
