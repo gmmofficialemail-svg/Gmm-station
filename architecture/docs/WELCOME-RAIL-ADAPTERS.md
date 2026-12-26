@@ -1,7 +1,7 @@
 # Welcome rail adapters (v38)
 
 Model: GMM inside -> Welcome to Any and Everything Banking (outside
-recognition / third party / external account, dispatch authority) ->
+recognition / third party / external bank in the pathway out, dispatch authority; not a designated bank, not interface-only) ->
 destination. `welcome-rail-adapters.js` is only the submission
 transport from Welcome to a real rail. Welcome dispatch is configured
 in code; with no rail env the signed packet + Nacha file are ready for

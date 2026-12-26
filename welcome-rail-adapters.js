@@ -3,7 +3,7 @@
  * Welcome rail adapters (v38 audit follow-up).
  *
  * GMM inside -> Welcome to Any and Everything Banking (outside
- * recognition / third party / external account, dispatch authority)
+ * recognition / third party / external bank in the pathway out, dispatch authority; not a designated bank, not interface-only)
  * -> destination. This module is ONLY the submission transport from
  * Welcome to a real rail. It never claims delivery: `submitted`
  * requires a bound acknowledgement (see validateRailAck), and
@@ -29,7 +29,7 @@ const ADAPTER_IDS = Object.freeze([
 ]);
 
 // Unit is ONLY an ACH rail/capability underneath Welcome. Welcome to
-// Any and Everything Banking remains the external account identity
+// Any and Everything Banking remains the external bank in the pathway out (not a designated bank, not interface-only) identity
 // that holds GMM money and sends; Unit never replaces that identity,
 // and no Unit value (token/customer/deposit/webhook secret) is ever
 // returned by a view function -- env NAMES and missing lists only.
@@ -87,7 +87,7 @@ const ADAPTERS = Object.freeze({
   }),
   unit_ach: Object.freeze({
     label: 'Unit ACH rail underneath Welcome (Welcome remains ' +
-      'the external account)',
+      'the external bank in the pathway out)',
     submits: true,
     rail_under_welcome: true,
     external_bank_identity:
@@ -101,7 +101,7 @@ const ADAPTERS = Object.freeze({
       'UNIT_WEBHOOK_SECRET from a Unit account approved for ACH ' +
       'origination, with the Welcome deposit account funded. ' +
       'Unit is the rail underneath Welcome; Welcome stays the ' +
-      'external account. Code cannot grant Unit approval, a ' +
+      'external bank. Code cannot grant Unit approval, a ' +
       'customer, a deposit account, or funding.',
   }),
   ach_nacha_https: Object.freeze({
