@@ -572,6 +572,10 @@ async function handleWelcomeDirectDepositEnroll(req, res) {
 }
 async function handleWelcomeAchOriginate(req, res) {
   if (!authorize(req, res)) return;
+  return sendJson(res, 503, { error: 'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',
+    provider: 'GMM', authorization_and_execution: 'Superwoman',
+    delivery_interface: 'Welcome to Any and Everything Banking',
+    message: 'Nothing reserved, debited, submitted, or moved.' });
   let body; try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (body.superwoman_authorized !== true) return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
@@ -848,6 +852,7 @@ async function handleV27Phone(req,res){if(!authorize(req,res))return;return send
 async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
  const cap=String(body.capability||'').trim();const mod=V27_MODULES[cap];if(!mod)return sendJson(res,422,{error:'CAPABILITY_INVALID',capabilities:Object.keys(V27_MODULES)});
+ if(mod.money_out)return sendJson(res,503,{error:'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',provider:'GMM',authorization_and_execution:'Superwoman',delivery_interface:'Welcome to Any and Everything Banking',message:'Nothing reserved, debited, submitted, or moved.'});
  const amount=body.amount_minor==null?0:body.amount_minor;if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(mod.money_out&&amount<=0))return sendJson(res,422,{error:'INVALID_AMOUNT_MINOR'});
  const key=String(req.headers['idempotency-key']||body.idempotency_key||'').trim();if(!/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(key))return sendJson(res,400,{error:'IDEMPOTENCY_KEY_REQUIRED'});
  const routing=digits(body.routing_number||'');const account=digits(body.account_number||'');body.routing_number='';body.account_number='';
@@ -11944,6 +11949,10 @@ function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
 }
 async function handlePayoutCapabilitySendOut(req,res){
   if(!authorize(req,res))return;
+  return sendJson(res,503,{error:'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',
+    provider:'GMM',authorization_and_execution:'Superwoman',
+    delivery_interface:'Welcome to Any and Everything Banking',
+    message:'Nothing reserved, debited, submitted, or moved.'});
   const body=await readJsonBody(req,res);if(!body)return;
   if(body.superwoman_authorized!==true)
     return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
@@ -13783,6 +13792,10 @@ function welcomeInstitutionSendOut({ amountMinor, recipientName,
 
 async function handleWelcomeSendOut(req, res) {
   if (!authorize(req, res)) return;
+  return sendJson(res, 503, { error: 'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',
+    provider: 'GMM', authorization_and_execution: 'Superwoman',
+    delivery_interface: 'Welcome to Any and Everything Banking',
+    message: 'Nothing reserved, debited, submitted, or moved.' });
   let body;
   try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
