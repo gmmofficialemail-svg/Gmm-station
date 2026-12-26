@@ -421,6 +421,12 @@ function selectAdapterId(env = {}) {
     return 'generic_bank_api';
   if (String(env.GMM_WELCOME_ACH_FILE_URL || '').trim())
     return 'ach_nacha_https';
+  if (String(env.GMM_WELCOME_RTP_URL || '').trim()) return 'rtp_https';
+  if (String(env.GMM_WELCOME_FEDNOW_URL || '').trim())
+    return 'fednow_https';
+  if (String(env.GMM_WELCOME_WIRE_URL || '').trim()) return 'wire_https';
+  if (String(env.GMM_WELCOME_SFTP_HOST || '').trim())
+    return 'ach_nacha_sftp';
   return 'manual_nacha_download';
 }
 
