@@ -55,7 +55,7 @@ const { issueNumbers, issuanceView } =
 const { circulationView, armsView } =
   require('./welcome-circulation.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-body-circulation-v45'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-everything-inside-v46'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -6765,7 +6765,32 @@ async function handlePinUnlock(req, res) {
       message: 'PIN not accepted.' });
   }
   pinFailures.delete(ip);
-  return sendJson(res, 200, { unlocked: true, ...issuePinSession() });
+  // Everything inside before handover (v46): the owner's PIN is
+  // Superwoman authorizing her own app, so unlocking issues the
+  // GMM + Welcome numbers inside the app automatically when they
+  // are not there yet. Idempotent: numbers already issued/bound
+  // are returned masked and never replaced. No form, no email
+  // ask, no numbers for Lilith to know or type. Issued inside
+  // the app is not outside network acceptance; rail + evidence
+  // still gate money landing outside.
+  let issuance = null;
+  try {
+    const g = issueNumbersInsideApp('gmm', {});
+    const w = issueNumbersInsideApp('welcome', {});
+    issuance = {
+      issued_inside_app_on_unlock: true,
+      gmm_numbers: v34NumbersView('gmm'),
+      welcome_numbers: v34NumbersView('welcome'),
+      gmm_already_issued_or_bound:
+        !!(g.payload && g.payload.already_issued_or_bound),
+      welcome_already_issued_or_bound:
+        !!(w.payload && w.payload.already_issued_or_bound),
+      outside_network_registered: false,
+      outside_acceptance_claimed: false,
+    };
+  } catch { issuance = { issued_inside_app_on_unlock: false }; }
+  return sendJson(res, 200, { unlocked: true, ...issuePinSession(),
+    build: BUILD, number_issuance: issuance });
 }
 const authFailures = new Map();
 // Steel Immunity wired into the request path (not declarative):

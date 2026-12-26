@@ -67,3 +67,25 @@ test('workload identity still works for phone/machine', async () => {
     headers: { Authorization: 'Bearer test-identity-value' } });
   assert.equal(r.status, 200);
 });
+
+test('PIN unlock issues GMM + Welcome numbers inside app, masked', async () => {
+  const [status, body] = await unlock('2468');
+  assert.equal(status, 200);
+  assert.equal(body.build, 'gmm-everything-inside-v46');
+  const ni = body.number_issuance;
+  assert.ok(ni && ni.issued_inside_app_on_unlock);
+  assert.equal(ni.gmm_numbers.numbers_entered, true);
+  assert.equal(ni.welcome_numbers.numbers_entered, true);
+  assert.ok(ni.gmm_numbers.account_last4);
+  assert.ok(ni.welcome_numbers.account_last4);
+  assert.equal(ni.outside_acceptance_claimed, false);
+  assert.ok(!/\d{9,}/.test(JSON.stringify(ni)),
+    'full numbers must never appear, masked last4 only');
+  // Idempotent: second unlock returns same last4, never replaces.
+  const [, again] = await unlock('2468');
+  assert.equal(again.number_issuance.gmm_numbers.account_last4,
+    ni.gmm_numbers.account_last4);
+  assert.equal(again.number_issuance.welcome_numbers.account_last4,
+    ni.welcome_numbers.account_last4);
+  assert.equal(again.number_issuance.gmm_already_issued_or_bound, true);
+});
