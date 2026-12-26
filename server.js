@@ -59,8 +59,9 @@ const { createInsideEvidenceValues, fillArchitectureSlots,
   WELCOME_RAIL_EVENTS_URL } =
   require('./welcome-evidence-values.js');
 const welcomeRail = require('./welcome-rail.js');
+const { fiveScreenAppHtml } = require('./five-screen-app.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-welcome-rail-v54'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-builder-enforcement-v56'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -4442,6 +4443,10 @@ function v35DashboardView() {
           'POST /v1/superwoman/capabilities-v27/initiate',
           'POST /v1/superwoman/capabilities-v27/evidence'] } },
     activity,
+    investing: { arms: armsView().arms,
+      names: armsView().catalog_names_preserved.slice(0, 14),
+      collecting_now: armsView().collecting_now,
+      resting_now: armsView().resting_now },
     wallet: { banks: [status.gmm_numbers, status.welcome_numbers],
       cards: status.cards,
       wallet_items: wallet.wallet_items,
@@ -4587,80 +4592,17 @@ const GMM_PIN_UNLOCK_JS =
   'if(!r.ok||!j.session_token)throw new Error(j.message||"PIN not accepted");' +
   'pinSession=j.session_token;return pinSession;}';
 function handleSuperwomanDashboardPage(req, res) {
-  const services = [
-    ['Send money', 'To a person or bank account', '/superwoman/send'],
-    ['Request money', 'Ask someone to pay you', '/superwoman/request'],
-    ['Wallet', 'Banks and cards', '/superwoman/wallet'],
-    ['Cards', 'Your Superwoman cards', '/superwoman/cards'],
-    ['Account numbers', 'Routing and account', '/superwoman/routing-account'],
-    ['Activity', 'Payments and transfers', '/superwoman/activity'],
-    ['Direct deposit', 'Get paid into your account', '/superwoman/routing-account#direct-deposit-forms'],
-    ['ACH transfer', 'Bank to bank', '/superwoman/routing-account#ach-originate'],
-    ['Statements', 'Monthly statements', '/superwoman/routing-account#statements'],
-    ['Invoices', 'Bill for work', '/superwoman/blueprint#invoices'],
-    ['Payment links', 'Get paid by link', '/superwoman/blueprint#payment-links'],
-    ['Pay bills', 'Bills and utilities', '/superwoman/blueprint#pay-bill'],
-    ['Checkout', 'Online checkout', '/superwoman/blueprint#checkout'],
-    ['Savings goals', 'Save toward a goal', '/superwoman/blueprint#savings-goals'],
-    ['Contacts', 'People you pay', '/superwoman/blueprint#contacts'],
-    ['More services', 'Everything else', '/superwoman/blueprint'],
-  ];
-  const svcHtml = services.map(([t, d, href]) =>
-    '<a href="' + href + '">' + t + '<span>' + d + '</span></a>').join('');
-  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<title>Superwoman GMM Dashboard</title><style>' + GMM_PAGE_CSS +
-  '</style></head><body>' +
-  GMM_PAGE_NAV + '<main>' +
-  '<h1>Hi, Superwoman</h1>' +
-  '<section class="hero"><div class="label">Welcome to Any and Everything Banking · External account · Balance</div>' +
-  '<div class="balance" id="welcomebalance">Load to show</div>' +
-  '<p id="welcomenumbers">Welcome account</p>' +
-  '<div class="pinbar"><div class="grow"><label for="token" style="color:#c7c9d1">PIN</label>' +
-  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div>' +
-  '<button id="load" type="button" class="secondary">Show balance</button></div></section>' +
-  '<div class="quick">' +
-  '<a href="/superwoman/send"><i>↗</i>Send</a>' +
-  '<a href="/superwoman/request"><i>↙</i>Request</a>' +
-  '<a href="/superwoman/routing-account"><i>+</i>Add money</a>' +
-  '<a href="/superwoman/send"><i>⇄</i>Transfer</a>' +
-  '<a href="/superwoman/cards"><i>▭</i>Cards</a>' +
-  '<a href="/superwoman/wallet"><i>◉</i>Wallet</a></div>' +
-  '<section class="card"><h2>Saved people</h2><div class="people" id="peoplelist"><p>People you pay, saved for easy sending.</p></div><p><a href="/superwoman/send"><b>Send to a saved person</b></a></p></section>' +
-  '<section class="card"><div class="row"><div><h2 style="margin:0">GMM Checking</h2>' +
-  '<p id="gmmnumbers" style="margin:2px 0 0">GMM account</p></div>' +
-  '<div class="balance" id="gmmbalance" style="font-size:26px">Load to show</div></div></section>' +
-  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist"><p>Enter your PIN to see activity.</p></div>' +
-  '<p><a href="/superwoman/activity"><b>See all activity</b></a></p></section>' +
-  '<section class="card" id="wallet"><h2>Wallet</h2><div id="walletlist"><p>Banks and cards</p></div></section>' +
-  '<h2 style="margin-top:28px">All services</h2><div class="services">' + svcHtml + '</div>' +
-  '<pre id="out" hidden></pre></main>' + GMM_TABBAR + '<script>' +
-  'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
-  'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
-  'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
-  'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Account numbers inside your app";}' +
-  'document.getElementById("load").onclick=async function(){try{' +
-  'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+await unlockPin()}});' +
-  'var j=await r.json();' +
-  'if(!j.balances)return;' +
-  'document.getElementById("gmmbalance").textContent=money(j.balances.gmm_checking.balance_minor);' +
-  'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
-  'document.getElementById("welcomebalance").textContent=money(j.balances.welcome.balance_minor);' +
-  'document.getElementById("welcomenumbers").innerHTML=masked(j.balances.welcome.numbers);' +
-  'var act=(j.activity.recent||[]).map(function(a){return "<div class=\\"row\\"><div><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b><br><span class=\\"pill\\">"+esc(a.status)+"</span>"+(a.destination_last4?" ****"+esc(a.destination_last4):"")+"</div><b>"+money(a.amount_minor)+"</b></div>";}).join("");' +
-  'document.getElementById("activitylist").innerHTML=act||"<p>No activity yet.</p>";' +
-  'var banks=(j.wallet.banks||[]).map(function(b){return "<div class=\\"row\\"><b>"+esc(b.institution_name)+"</b><span>"+masked(b)+"</span></div>";}).join("");' +
-  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<div class=\\"row\\"><span>Superwoman card "+s.slot+"</span><span>"+(s.card_last4?"****"+esc(s.card_last4):esc(s.status))+"</span></div>";}).join("");' +
-  'document.getElementById("walletlist").innerHTML=banks+cards;' +
-  'try{var pr=await fetch("/v1/superwoman/blueprint/contacts",{headers:{"Authorization":"Bearer "+await unlockPin()}});var pj=await pr.json();var people=pj.records||pj.contacts||pj.items||[];document.getElementById("peoplelist").innerHTML=people.length?people.map(function(c){var n=c.name||c.recipient_name||"Saved person";return "<a class=\\"person\\" href=\\"/superwoman/send\\" style=\\"text-decoration:none\\"><i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n)+"</a>";}).join(""):"<p>No saved people yet. Save someone on the Send page.</p>";}catch(e){}' +  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
-  '</script></body></html>';
+  // Her exact 5-screen app inside the station (v55): Banking,
+  // Cash Card, $ keypad, Investing, Activity, PIN sheet on launch,
+  // wired to pin-unlock / dashboard-v35 / contacts / requests /
+  // welcome-send-out (Welcome rail). No balance data is
+  // server-rendered; everything loads after her PIN.
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
     'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
-  return res.end(html);
+  return res.end(fiveScreenAppHtml());
 }
-
 
 // v36 whole-blueprint batch: the complete function set (dashboard, send,
 // request, receive, activity, wallet, balance, transfer in/out, pay bill,
@@ -16877,7 +16819,8 @@ const server = http.createServer(async (req, res) => {
           rail_transport_missing_env_names:
             v34DispatchConfig().missing } });
     }
-    if (req.method === 'GET' && pathname === '/superwoman/dashboard') {
+    if (req.method === 'GET' && (pathname === '/superwoman/dashboard' ||
+        pathname === '/superwoman/app')) {
       return handleSuperwomanDashboardPage(req, res);
     }
     if (req.method === 'GET' && pathname === '/superwoman/send') {

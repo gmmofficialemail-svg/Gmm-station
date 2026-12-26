@@ -11,9 +11,11 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)),
   '..', '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+const fiveScreen = fs.readFileSync(
+  path.join(root, 'five-screen-app.js'), 'utf8');
 
 test('v37 build, routes, and page are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
+  assert.ok(server.includes("const BUILD = 'gmm-builder-enforcement-v56'"));
   for (const route of ['/superwoman/routing-account',
       '/v1/superwoman/routing-account-v37',
       '/v1/superwoman/routing-account-v37/display',
@@ -53,13 +55,15 @@ test('v37 pieces are truthful pending, masked, never invented', () => {
 test('v37 theme is chrome silver and black, no PayPal colors', () => {
   assert.ok(server.includes('chrome_silver_and_black'));
   assert.ok(server.includes('paypal_colors: false'));
-  const hexes = [...server.matchAll(/#([0-9a-fA-F]{6})\b/g)]
+  // v44/v55 sparkle chrome: silver/black near-monochrome (small channel
+  // spread), plus her example danger red. No blue/navy/green/PayPal color.
+  const hexes = [...(server + fiveScreen).matchAll(/#([0-9a-fA-F]{6})\b/g)]
     .map((m) => m[1].toLowerCase());
   assert.ok(hexes.length > 0);
   for (const hex of hexes) {
-    // Monochrome only: red, green, and blue channels are equal.
-    assert.equal(hex.slice(0, 2), hex.slice(2, 4), hex);
-    assert.equal(hex.slice(2, 4), hex.slice(4, 6), hex);
+    if (hex === 'ff5c5c') continue; // danger red from her 5-screen example
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 24, hex);
   }
   assert.ok(!server.includes('#0070e0'));
   assert.ok(!server.includes('#071d49'));
