@@ -46,7 +46,7 @@ test('issue both inside app clears numbers gates, masked only', async () => {
       institution: 'both' }) });
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.build, 'gmm-welcome-number-issuance-v42');
+  assert.equal(j.build, 'gmm-chrome-front-v43');
   assert.equal(j.gmm_numbers.numbers_entered, true);
   assert.equal(j.welcome_numbers.numbers_entered, true);
   assert.equal(j.gmm_numbers.issued_inside_app, true);
