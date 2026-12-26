@@ -11,16 +11,19 @@ function fixture() {
   fs.mkdirSync(path.join(root, 'src'));
   fs.writeFileSync(path.join(root, 'src', 'feature.js'), 'export const ready = true;\n');
   fs.writeFileSync(path.join(root, 'evidence.txt'), 'verified by test\n');
-  const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'evidence.txt'))).digest('hex');
+  const evidenceHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'evidence.txt'))).digest('hex');
   const requirements = [{
     id: '1', description: 'Implement feature one', status: 'VERIFIED',
     implementation: 'src/feature.js', verificationCommand: [process.execPath, '--version'],
-    evidence: [{ path: 'evidence.txt', sha256: digest }], children: []
+    evidence: [{ path: 'evidence.txt', sha256: evidenceHash }], children: []
   }];
-  return { root, manifest: {
-    project: 'Test project', approvedScope: true, scopeSha256: scopeDigest(requirements),
-    requirements, testCommands: [[process.execPath, '--version']]
-  }};
+  const manifest = {
+    project: 'Test project', approvedScope: true, scopeSha256: '', requirements,
+    testCommands: [[process.execPath, '--version']],
+    builder: { command: ['approved-builder'], envAllowlist: [] }
+  };
+  manifest.scopeSha256 = scopeDigest(manifest);
+  return { root, manifest };
 }
 
 test('accepts a sealed, complete manifest with evidence and verification argv', () => {
@@ -39,7 +42,7 @@ test('rejects unfinished nested requirements', () => {
     evidence: [{ path: 'evidence.txt', sha256: crypto.createHash('sha256').update('verified by test\n').digest('hex') }],
     children: []
   }];
-  manifest.scopeSha256 = scopeDigest(manifest.requirements);
+  manifest.scopeSha256 = scopeDigest(manifest);
   assert.ok(auditManifest(manifest, root).errors.some(error => error.includes('1A: unfinished')));
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -51,7 +54,14 @@ test('rejects silent scope edits', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('rejects missing or modified evidence', () => {
+test('rejects changed test commands', () => {
+  const { root, manifest } = fixture();
+  manifest.testCommands = [[process.execPath, '-e', 'process.exit(0)']];
+  assert.ok(auditManifest(manifest, root).errors.some(error => error.includes('fingerprint')));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('rejects missing or tampered evidence', () => {
   const { root, manifest } = fixture();
   manifest.requirements[0].evidence[0].sha256 = '0'.repeat(64);
   assert.ok(auditManifest(manifest, root).errors.some(error => error.includes('digest mismatch')));
