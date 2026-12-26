@@ -15,7 +15,7 @@ const renderYaml = fs.readFileSync(path.join(root, 'render.yaml'), 'utf8');
 test('v34 build and model are in code', () => {
   assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
   assert.ok(server.includes(
-    'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
+    'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination'));
   assert.ok(server.includes('paypal_authority: false'));
 });
 
