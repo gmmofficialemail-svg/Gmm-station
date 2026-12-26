@@ -314,9 +314,13 @@ function outgoingMode() { return 'direct_gmm_straight_shot'; }
 // balance. Superwoman works inside the bank, sending the bank's
 // money out and getting money to store in the bank.
 const GMM_SUPERWOMAN_MODEL = Object.freeze({
-  bank_level: Object.freeze({ name: 'GMM', role: 'program_operator',
+  bank_level: Object.freeze({ name: 'GMM', role: 'originating_provider',
+    provider_role: 'source_institution',
     legal_bank_status: 'not_established_by_software',
-    holds_internal_ledger_balance: true, balance_holder: 'GMM internal ledger' }),
+    provider_account_is_source_of_funds: true,
+    internal_ledger_is_not_provider_confirmation: true,
+    holds_internal_ledger_balance: true,
+    balance_holder: 'GMM provider account; provider confirmation required' }),
   inside_bank_level: Object.freeze({ name: 'Superwoman',
     works_inside_bank: true, sends_bank_money: true,
     gets_money_to_store_in_bank: true,
@@ -339,30 +343,28 @@ function missingCapabilityFor(kind) {
   const k = normalizeKind(kind) || 'destination';
   return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
 }
-// v22 (Lilith exact 2026-12-24): model is GMM -> Welcome as the
-// third-party external institution -> destination. Welcome is the
-// third party; no Increase or other outside third party. Welcome's
-// delivery door is configured in code below - no env webhook, no
-// sponsor, no approver gate. direct_ready means Welcome's door will
-// dispatch and debit Welcome exactly inside this system; destination
-// ledger (Venmo) credit stays separate_not_claimed until it shows.
+// GMM is the originating provider. Superwoman authorizes and executes.
+// Welcome is the external banking/delivery interface, not the provider,
+// source-of-funds authority, or owner of GMM funds. Destination credit is
+// separate and is never claimed without bound destination evidence.
 const WELCOME_DELIVERY_DOOR = Object.freeze({
   door: 'welcome_delivery_door',
   institution: 'Welcome to Any and Everything Banking',
-  role: 'third_party_external_institution',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
-  other_third_parties: 'none',
-  configured: true, direct_ready: true, activated: true,
-  recognized_institution: true, recognized_origination: true,
-  outside_recognition: 'welcome_to_any_and_everything_banking',
-  can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
-  recognized_origination_missing: [], direct_missing: [],
+  role: 'external_banking_delivery_interface',
+  model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
+  provider: 'GMM', authorization_and_execution: 'Superwoman',
+  other_third_parties: 'none', interface_code_present: true,
+  configured: true, direct_ready: false, activated: false,
+  provider_connection_verified: false, provider_origination_verified: false,
+  outside_recognition: false,
+  recognized_origination_missing: ['gmm_provider_connection_evidence'],
+  direct_missing: ['gmm_provider_adapter_not_connected'],
   dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
-  account_role: 'external_account', third_party: true,
-  outside_recognition_identity: true, holds_gmm_money: true,
-  sends_to_real_world: true, dispatch_authority: true,
-  configured_in_code: true,
+  account_role: 'external_delivery_interface', third_party: false,
+  external_interface: true, outside_recognition_identity: false,
+  holds_gmm_money: false, sends_to_real_world: false,
+  dispatch_authority: false, configured_in_code: true,
   ach_origination_endpoint: 'POST /v1/superwoman/external-send',
   status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
   events_endpoint: 'POST /v1/superwoman/welcome-delivery-door/events',
@@ -413,8 +415,9 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   copycatting: true, authority: 'superwoman_gmm', controls: 'superwoman',
   institution: 'Welcome to Any and Everything Banking',
   business_name: 'Welcome to Any and Everything',
-  role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  role: 'external_banking_delivery_interface', outside_recognition: false, other_third_parties: 'none',
+  provider: 'GMM', authorization_and_execution: 'Superwoman',
+  model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
   ein_present: true, ein_value_stored: false,
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
   recognized_institution: true, direct_ready: true,
@@ -783,15 +786,17 @@ const V38_INTERNAL_ONLY_CAPABILITIES = Object.freeze([
 function v38CapabilityRoute(id) {
   const external = !V38_INTERNAL_ONLY_CAPABILITIES.includes(id);
   return { capability: id, external_facing: external,
-    route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    through: 'welcome_to_any_and_everything_banking',
-    outside_recognition: 'welcome_to_any_and_everything_banking',
-    third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: true, direct_missing: [],
+    route: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
+    provider: 'GMM', authorization_and_execution: 'Superwoman',
+    through: 'welcome_to_any_and_everything_banking_delivery_interface',
+    outside_recognition: false, third_party: false,
+    other_third_parties: 'none', direct_ready: false,
+    direct_missing: ['gmm_provider_adapter_not_connected'],
     dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch',
     initiate_endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
     welcome_dispatch_configured_in_code: true,
+    provider_connection_verified: false,
     paypal_authority: false, paypal_partnership: false };
 }
 function v38CapabilityCatalog() {
@@ -817,7 +822,7 @@ function v38CapabilityCatalog() {
     internal_only_capabilities: modules
       .filter((m) => !m.external_facing).map((m) => m.id),
     modules,
-    truth_rule: 'every_external_capability_routes_through_welcome_dispatch_direct_ready_no_outside_recognition_search_no_fake_settled_no_fake_spendable' };
+    truth_rule: 'GMM_is_provider_Superwoman_authorizes_and_executes_Welcome_is_delivery_interface_provider_connection_required_before_dispatch_no_fake_settled_no_fake_spendable' };
 }
 async function handleWelcomeCapabilities(req, res) {
   if (!authorize(req, res)) return;
@@ -1075,29 +1080,25 @@ function v34DispatchConfig(env = process.env) {
     timeout_ms: Math.min(60000, Math.max(1000,
       Number(env.GMM_OUTSIDE_DISPATCH_TIMEOUT_MS || 15000) || 15000)) };
 }
-// v38 Welcome outside delivery connection. Welcome to Any and
-// Everything Banking IS the external account / third party / outside
-// recognition holding GMM money and sending to the real world, so
-// Welcome itself is the dispatch authority, configured in code. The
-// old missing-env 503 gate is removed: it made Welcome wait for
-// another outside party. Rail transport env (names only below) is
-// only the transport for submitting Welcome's signed packet; when it
-// is not configured, dispatch still reserves Welcome exact once,
-// generates the Nacha file and signed packet, and reports truthfully
-// packet-ready / rail submission not configured -- never submitted,
-// never settled, destination credited 0 -- with an authenticated
-// download of the Nacha file/packet for submission.
+// Welcome is only the external banking/delivery interface. It cannot
+// originate, own, reserve, or debit GMM funds. Until an authenticated
+// GMM provider adapter is connected and provider-confirmed, dispatch
+// must fail closed before any account lookup, reservation, or mutation.
 function welcomeDispatchView(env = process.env) {
   const c = v34DispatchConfig(env);
   return { configured_in_code: true,
     welcome_dispatch_configured_in_code: true,
-    dispatch_authority: 'welcome_to_any_and_everything_banking',
-    authority: 'welcome_to_any_and_everything_banking',
+    dispatch_authority: 'superwoman_gmm',
+    authority: 'superwoman_gmm', provider: 'GMM',
+    authorization_and_execution: 'Superwoman',
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-    role: 'external_account', third_party: true,
-    outside_recognition: true, holds_gmm_money: true,
-    sends_to_real_world: true, direct_ready: true, direct_missing: [],
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    role: 'external_banking_delivery_interface', third_party: false,
+    external_interface: true, outside_recognition: false,
+    holds_gmm_money: false, sends_to_real_world: false,
+    direct_ready: false,
+    direct_missing: ['gmm_provider_adapter_not_connected'],
+    provider_connection_verified: false,
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     other_third_parties: 'none', paypal_authority: false,
     endpoint: 'POST /v1/superwoman/welcome-dispatch',
     aliases: ['POST /v1/superwoman/complete-out-v34/dispatch',
@@ -1153,7 +1154,7 @@ function welcomeDispatchView(env = process.env) {
           'or use backup/import.',
         env_names: ['GMM_STATION_DATA_FILE',
           'GMM_PERSISTENT_DISK_MOUNT_PATH'] }],
-    truth_rule: 'welcome_is_dispatch_authority_configured_in_code_packet_ready_without_rail_env_never_fake_submitted_settled_or_credited' };
+    truth_rule: 'GMM_is_provider_Superwoman_authorizes_and_executes_Welcome_is_interface_dispatch_blocked_until_provider_adapter_is_verified_no_fake_submitted_settled_or_credited' };
 }
 function v34DispatchView(env = process.env) {
   return welcomeDispatchView(env);
@@ -1356,6 +1357,21 @@ async function handleWelcomeDispatchDownload(req, res, reference, kind) {
 // rail acknowledgement with a reference.
 async function handleWelcomeDispatch(req, res) {
   if (!authorize(req, res)) return;
+  // Fail closed: the legacy path debited a Welcome-side internal balance.
+  // That is not an authorized substitute for GMM provider funds. Do not
+  // parse a transfer request or mutate records until the GMM provider
+  // adapter, provider account binding, and Superwoman authorization path
+  // are connected and independently verified.
+  return sendJson(res, 503, {
+    error: 'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',
+    provider: 'GMM', authorization_and_execution: 'Superwoman',
+    delivery_interface: 'Welcome to Any and Everything Banking',
+    direct_ready: false,
+    missing: ['authenticated_gmm_provider_adapter',
+      'provider_confirmed_gmm_source_account',
+      'verified_superwoman_provider_authorization'],
+    message: 'Nothing reserved, debited, submitted, or moved.'
+  });
   let body; try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (!isPlainObject(body))
