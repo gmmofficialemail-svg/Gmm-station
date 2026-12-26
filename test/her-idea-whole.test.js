@@ -48,7 +48,7 @@ test('PIN unlock: numbers inside + Welcome holds her money', async () => {
     body: JSON.stringify({ pin: '2468' }) });
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.equal(body.build, 'gmm-welcome-evidence-approver-url-v48');
+  assert.equal(body.build, 'gmm-rail-acknowledgement-v52');
   assert.equal(body.number_issuance.gmm_numbers.numbers_entered, true);
   assert.equal(body.number_issuance.welcome_numbers.numbers_entered, true);
   // Exact state from her app: Welcome $6,724,840.11, $500 stays in

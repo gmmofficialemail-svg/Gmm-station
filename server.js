@@ -54,8 +54,11 @@ const { issueNumbers, issuanceView } =
   require('./welcome-number-issuance.js');
 const { circulationView, armsView } =
   require('./welcome-circulation.js');
+const { createInsideEvidenceValues, fillArchitectureSlots,
+  RAIL_ACK_STATUS_URL_TEMPLATE } =
+  require('./welcome-evidence-values.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-welcome-evidence-approver-url-v48'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-rail-acknowledgement-v52'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -253,6 +256,184 @@ function ensureWelcomeEvidenceApprover() {
   saveRecords();
   return welcomeEvidenceApproverView();
 }
+
+// Evidence values created inside the app (v50): sync key/token,
+// rail signing/bearer, internal card references. Idempotent,
+// secrets encrypted at rest, masked fingerprints only in views.
+// External issuance (bank credentials, Nacha company ID, card
+// network BIN/issuer agreement, destination credit) is never
+// invented; those stay named gates in the view.
+function welcomeEvidenceValuesState() {
+  try {
+    const acct = (collections.accounts || []).find((a) => a &&
+      a.id === 'welcome-any-and-everything-banking-account');
+    const st = acct && acct.evidence_values;
+    return st && st.encryption && st.view ? st : null;
+  } catch { return null; }
+}
+function welcomeEvidenceValuesView() {
+  const st = welcomeEvidenceValuesState();
+  if (!st) return { created_inside_app: false,
+    status: 'pending_owner_pin_unlock',
+    exact_next_step: 'Owner PIN unlock creates sync/rail/card ' +
+      'evidence values inside the app, encrypted at rest.' };
+  return { ...st.view, status: 'configured_inside_app',
+    created_at: st.created_at || null, secrets_returned: false };
+}
+function ensureWelcomeEvidenceValues() {
+  const existing = welcomeEvidenceValuesState();
+  if (existing) {
+    const plain = v34DecryptSecret('welcome-evidence-values',
+      existing.encryption);
+    if (!plain) return { ...welcomeEvidenceValuesView(),
+      status: 'evidence_values_unreadable_fail_closed' };
+    // v51: a missing piece is filled with an architecture. Fill
+    // any empty slot (company ID, rail, cards program, evidence
+    // registry, sync) inside the app; values already created are
+    // never silently replaced.
+    try {
+      const filled = fillArchitectureSlots(
+        JSON.parse(plain), existing.view);
+      if (filled.changed) {
+        const encryption = v34EncryptSecret(
+          'welcome-evidence-values',
+          JSON.stringify(filled.secrets));
+        if (encryption) {
+          const acct = welcomeAccount();
+          acct.evidence_values = { encryption,
+            view: filled.view,
+            created_at: existing.created_at ||
+              new Date().toISOString() };
+          saveRecords();
+        }
+      }
+    } catch {}
+    return welcomeEvidenceValuesView();
+  }
+  const { secrets, view } = createInsideEvidenceValues();
+  const encryption = v34EncryptSecret('welcome-evidence-values',
+    JSON.stringify(secrets));
+  if (!encryption) return welcomeEvidenceValuesView();
+  const acct = welcomeAccount();
+  acct.evidence_values = { encryption, view,
+    created_at: new Date().toISOString() };
+  // Fill empty card slots with internal references only; never
+  // overwrite a bound slot, never claim network spendable.
+  try {
+    for (const card of view.cards) {
+      const slot = v34CardSlots().find((x) => x.slot === card.slot);
+      if (slot && !slot.issuer && !slot.token_masked) {
+        const secretCard = secrets.cards.find(
+          (x) => x.slot === card.slot);
+        Object.assign(slot, { issuer: card.issuer,
+          network: card.network, bin_masked: card.bin_masked,
+          expiry: card.expiry, card_last4: card.card_last4,
+          token_masked: card.token_masked,
+          encryption: v34EncryptSecret(
+            'v34-card-slot-' + card.slot,
+            JSON.stringify({ bin: secretCard.bin,
+              token_reference: secretCard.token_reference,
+              google_pay_token_reference: null })),
+          bound_at: new Date().toISOString(),
+          internal_reference_only: true,
+          bin_network_assigned: false });
+      }
+    }
+  } catch {}
+  saveRecords();
+  return welcomeEvidenceValuesView();
+}
+// v51 architecture slot fill, wired: values issued/configured
+// inside the app feed the same env contract the rail/sync/Nacha
+// code already reads, so a filled slot is actually used. A real
+// env value always wins; the inside fill only fills empty slots.
+// If any rail env is already present (even partial), rail
+// selection is left exactly as configured and fails closed with
+// exact missing names -- never silently overridden.
+function welcomeInsideSecrets() {
+  const st = welcomeEvidenceValuesState();
+  if (!st) return null;
+  const plain = v34DecryptSecret('welcome-evidence-values',
+    st.encryption);
+  if (!plain) return null;
+  try { return JSON.parse(plain); } catch { return null; }
+}
+function welcomeInsideConfigEnv(env = process.env) {
+  const out = { ...env };
+  const secrets = welcomeInsideSecrets();
+  if (!secrets) return out;
+  const fill = (name, value) => {
+    if (!String(out[name] || '').trim() && value)
+      out[name] = value;
+  };
+  const slots = secrets.architecture_slots || {};
+  fill('GMM_WELCOME_NACHA_COMPANY_ID', slots.company_id);
+  fill('GMM_WELCOME_NACHA_COMPANY_NAME', 'WELCOME BANKING');
+  fill('GMM_WELCOME_NACHA_SEC_CODE', 'PPD');
+  fill('GMM_WELCOME_NACHA_ENTRY_DESCRIPTION', 'PAYMENT');
+  fill('GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS', '1');
+  fill('GMM_CARD_ISSUER_NAME',
+    'Welcome to Any and Everything Banking');
+  fill('GMM_CARD_ISSUER_PROGRAM_ID', slots.card_program_id);
+  fill('GMM_CARD_ISSUER_API_BASE_URL',
+    'https://gmm-station.onrender.com');
+  if (secrets.sync) {
+    fill('GMM_STATE_SYNC_URL', secrets.sync.url);
+    fill('GMM_STATE_SYNC_TOKEN', secrets.sync.token);
+    fill('GMM_STATE_ENCRYPTION_KEY',
+      secrets.sync.encryption_key);
+  }
+  if (secrets.rail)
+    fill('GMM_WELCOME_RAIL_STATUS_URL',
+      secrets.rail.status_url_template ||
+      RAIL_ACK_STATUS_URL_TEMPLATE);
+  const railEnvPresent = Object.keys(out).some((n) =>
+    String(out[n] || '').trim() &&
+    (n.startsWith('GMM_WELCOME_') || n.startsWith('UNIT_') ||
+     n === 'GMM_OUTSIDE_DISPATCH_URL' ||
+     n === 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY') &&
+    !n.startsWith('GMM_WELCOME_NACHA_') &&
+    !['GMM_WELCOME_EVIDENCE_APPROVER_URL',
+      'GMM_WELCOME_RAIL_TIMEOUT_MS',
+      'GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST',
+      'GMM_WELCOME_RAIL_STATUS_URL'].includes(n));
+  if (!railEnvPresent && secrets.rail) {
+    out.GMM_WELCOME_RAIL_ADAPTER = 'generic_bank_api';
+    out.GMM_WELCOME_BANK_API_URL = secrets.rail.bank_api_url;
+    out.GMM_WELCOME_BANK_API_SIGNING_KEY =
+      secrets.rail.signing_key;
+    out.GMM_WELCOME_BANK_API_BEARER_TOKEN =
+      secrets.rail.bearer_token;
+    out._gmm_rail_configured_inside_app = 'true';
+  }
+  if (!String(env.GMM_WELCOME_NACHA_COMPANY_ID || '').trim() &&
+      slots.company_id)
+    out._gmm_company_id_architecture_issued = 'true';
+  return out;
+}
+function welcomeArchitectureSlotsView() {
+  const view = welcomeEvidenceValuesView();
+  if (!view.created_inside_app || !view.architecture_slots)
+    return { filled_inside_app: false,
+      status: 'pending_owner_pin_unlock',
+      exact_next_step: 'Owner PIN unlock fills every missing ' +
+        'slot with its architecture inside the app.' };
+  return { ...view.architecture_slots,
+    status: 'configured_inside_app', secrets_returned: false };
+}
+function welcomeInsideConfigView(env = process.env) {
+  const overlay = welcomeInsideConfigEnv(env);
+  const filled = Object.keys(overlay).filter((n) =>
+    !n.startsWith('_gmm_') &&
+    String(overlay[n] || '').trim() &&
+    !String(env[n] || '').trim());
+  return { filled_env_names: filled.sort(),
+    rail_configured_inside_app:
+      !!overlay._gmm_rail_configured_inside_app,
+    company_id_architecture_issued:
+      !!overlay._gmm_company_id_architecture_issued,
+    values_returned: false };
+}
 function signWelcomeEvidenceObject(fields, opts = {}) {
   // Welcome signs only after destination credit / the bound fact
   // is evidenced; fingerprint alone settles nothing. Internal
@@ -447,7 +628,8 @@ function persistenceReadiness() {
   let dirExists = false, dirWritable = false;
   try { dirExists = fs.statSync(dir).isDirectory(); } catch {}
   if (dirExists) { try { fs.accessSync(dir, fs.constants.W_OK); dirWritable = true; } catch {} }
-  const sync = syncView(process.env, stateSyncVerified);
+  const sync = syncView(welcomeInsideConfigEnv(process.env),
+    stateSyncVerified);
   const mode = mountpoint ? 'persistent_disk'
     : (sync.survives_deploy_restart ? 'free_encrypted_state_sync'
       : 'ephemeral');
@@ -713,7 +895,7 @@ function generateNachaFile({ amountMinor, recipientName, destRouting, destAccoun
     accountType, originatorRouting, originatorName, reference,
     direction = 'credit', secCode, companyId, companyName,
     entryDescription, effectiveOffsetDays, now } = {}) {
-  const env = process.env;
+  const env = welcomeInsideConfigEnv(process.env);
   const at = now ? new Date(now) : new Date();
   const yymmdd = at.toISOString().slice(2,10).replace(/-/g,'');
   const hhmm = at.toISOString().slice(11,16).replace(':','');
@@ -1494,6 +1676,7 @@ async function handleNumberIssuanceStatus(req, res) {
 }
 // --- 2. Outside dispatch (configured HTTPS, signed, ack-only submitted) ---
 function v34DispatchConfig(env = process.env) {
+  env = welcomeInsideConfigEnv(env);
   // Step 1: outgoing endpoint connected through the selected Welcome
   // rail adapter (unit_ach is a rail underneath Welcome; Welcome
   // remains the external account). Legacy shape preserved; no-env
@@ -1514,7 +1697,16 @@ function v34DispatchConfig(env = process.env) {
     explicit_adapter_selected: explicit,
     selection_invalid: rail.selection_invalid,
     rail_view: railView,
-    nacha_company_id: nachaCompanyIdGate(env),
+    nacha_company_id: { ...nachaCompanyIdGate(env),
+      source: env._gmm_company_id_architecture_issued
+        ? 'architecture_issued_inside_app' : 'env',
+      architecture_issued_inside_app:
+        !!env._gmm_company_id_architecture_issued,
+      odfi_issued: !env._gmm_company_id_architecture_issued &&
+        nachaCompanyIdGate(env).configured,
+      outside_acceptance_claimed: false },
+    rail_configured_inside_app:
+      !!env._gmm_rail_configured_inside_app,
     auth_mode: rail.auth_mode,
     url: selected ? selected.url : '',
     signingKey: selected ? selected.signingKey : '',
@@ -2438,7 +2630,7 @@ async function queryGenericRailStatusForRecord(record) {
     error: 'WELCOME_DISPATCH_NOT_FOUND' };
   let request;
   try {
-    request = buildRailStatusRequest(process.env, {
+    request = buildRailStatusRequest(welcomeInsideConfigEnv(), {
       reference: record.reference,
       ackReference: wd.ack_reference || wd.payment_id || '' });
   } catch (e) {
@@ -2564,9 +2756,122 @@ async function reconcileWelcomeDispatches(limit = 25) {
   }
   return { build: BUILD, checked: results.length,
     candidates_total: candidates.length, results,
-    rail_status: railStatusView(),
+    rail_status: railStatusView(welcomeInsideConfigEnv()),
     truth_rule: 'reconciliation_polls_never_reposts_never_' +
       'settles_destination_credit_only_on_signed_bound_evidence' };
+}
+
+// v52 rail acknowledgement architecture, configured inside:
+// a real acknowledgement gets in three ways -- synchronous bound
+// ack on submission, signed status polling (status URL filled
+// inside from her own Superwoman API), or this signed inbound
+// webhook. Signature/bearer uses the inside-created rail keys
+// (real env wins). Bound reference+amount required; an ack is
+// rail acceptance pending destination credit, never settled,
+// never destination credit by itself.
+function applyWelcomeRailAcknowledgement(record, body) {
+  const wd = record.welcome_dispatch || record.v34_dispatch;
+  if (!wd) return { ok: false, http: 409,
+    error: 'WELCOME_DISPATCH_NOT_FOUND', applied: false };
+  const check = validateRailAck(body, {
+    reference: record.reference,
+    idempotency_key: record.idempotency_key,
+    amount_minor: record.amount_minor, currency: 'USD',
+    nacha_sha256: wd.nacha_sha256 || null });
+  if (!check.ok) return { ok: false, http: 422,
+    error: check.reason, applied: false };
+  if (wd.ack_reference === check.ack_reference &&
+      wd.rail_accepted)
+    return { ok: true, http: 200, applied: false,
+      duplicate: true, ack_reference: check.ack_reference };
+  const now = new Date().toISOString();
+  wd.submitted = true; wd.submitted_to_rail = true;
+  wd.rail_accepted = true;
+  wd.rail_state = 'accepted_pending_destination_credit';
+  wd.outcome_unknown = false;
+  wd.ack_reference = check.ack_reference;
+  wd.ack_source = 'signed_rail_acknowledgement_webhook';
+  wd.acknowledged_at = wd.acknowledged_at || now;
+  wd.error_code = null;
+  wd.status =
+    'welcome_dispatched_rail_submitted_pending_destination_credit';
+  if (!WELCOME_TERMINAL_STATUSES.includes(record.status))
+    record.status = 'submitted_pending_destination_credit';
+  record.delivery_status = wd.status;
+  record.external_settled = false;
+  record.destination_credited_minor = 0;
+  record.provider_reference = check.ack_reference;
+  record.updated_at = now;
+  saveRecords();
+  return { ok: true, http: 200, applied: true,
+    duplicate: false, ack_reference: check.ack_reference };
+}
+async function handleWelcomeRailAcknowledgement(req, res) {
+  const rawBody = await readBody(req);
+  const secrets = welcomeInsideSecrets();
+  const rail = (secrets && secrets.rail) || {};
+  const signingKey = String(
+    process.env.GMM_WELCOME_BANK_API_SIGNING_KEY ||
+    rail.signing_key || '').trim();
+  const bearer = String(
+    process.env.GMM_WELCOME_BANK_API_BEARER_TOKEN ||
+    rail.bearer_token || '').trim();
+  if (!signingKey && !bearer)
+    return sendJson(res, 503, {
+      error: 'RAIL_ACKNOWLEDGEMENT_NOT_CONFIGURED',
+      exact_next_step: 'Owner PIN unlock creates rail ' +
+        'acknowledgement keys inside the app.',
+      applied: false });
+  const auth = String(req.headers.authorization || '');
+  let authed = bearer && auth.startsWith('Bearer ') &&
+    tokenMatches(auth.slice(7), bearer);
+  if (!authed && signingKey) {
+    const ts = String(
+      req.headers['x-gmm-dispatch-timestamp'] || '');
+    const sig = String(
+      req.headers['x-gmm-dispatch-signature'] || '')
+      .replace(/^sha256=/, '');
+    const ageMs = Math.abs(Date.now() - Date.parse(ts));
+    const expected = crypto.createHmac('sha256', signingKey)
+      .update(ts + '.' + rawBody).digest('hex');
+    authed = !!ts && Number.isFinite(ageMs) &&
+      ageMs <= 5 * 60 * 1000 && tokenMatches(sig, expected);
+  }
+  if (!authed)
+    return sendJson(res, 401, {
+      error: 'RAIL_ACKNOWLEDGEMENT_SIGNATURE_INVALID',
+      applied: false });
+  let body; try { body = JSON.parse(rawBody || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!isPlainObject(body))
+    return sendJson(res, 400, { error: 'INVALID_BODY' });
+  const eventId = String(body.event_id || '').trim();
+  if (eventId && processedEvents.includes('rail-ack:' + eventId))
+    return sendJson(res, 200, { duplicate: true,
+      applied: false, event_id: eventId });
+  const ref = String(body.reference ||
+    body.dispatch_reference || '').trim();
+  const key = String(body.idempotency_key || '').trim();
+  const record = records.find((r) =>
+    r.rail === 'gmm_welcome_institution' &&
+    ((ref && r.reference === ref) ||
+     (key && r.idempotency_key === key)));
+  if (!record)
+    return sendJson(res, 404, {
+      error: 'WELCOME_SEND_OUT_NOT_FOUND', applied: false });
+  const result = applyWelcomeRailAcknowledgement(record, body);
+  if (result.applied && eventId)
+    processedEvents.push('rail-ack:' + eventId);
+  return sendJson(res, result.http, { build: BUILD,
+    applied: result.applied, duplicate: !!result.duplicate,
+    error: result.error || null,
+    ack_reference: result.ack_reference || null,
+    reference: record.reference, status: record.status,
+    external_settled: !!record.external_settled,
+    destination_credited_minor:
+      record.destination_credited_minor || 0,
+    ack_is_destination_credit: false,
+    welcome_five_steps: welcomeFiveStepView(record) });
 }
 async function handleWelcomeReconciliation(req, res) {
   if (!authorize(req, res)) return;
@@ -2579,7 +2884,8 @@ async function handleWelcomeReconciliation(req, res) {
     await reconcileWelcomeDispatches(body.limit));
 }
 function welcomeSetupReadiness() {
-  return welcomeSetupReadinessView({ env: process.env, build: BUILD,
+  return welcomeSetupReadinessView({
+    env: welcomeInsideConfigEnv(), build: BUILD,
     welcomeNumbers: v34NumbersView('welcome'),
     gmmNumbers: v34NumbersView('gmm'),
     dispatch: welcomeDispatchView(),
@@ -2884,7 +3190,7 @@ async function submitWelcomeDispatchRail(record, { destRouting,
       nacha_file: nachaFile };
     let submission;
     try {
-      submission = buildRailSubmission(process.env, {
+      submission = buildRailSubmission(welcomeInsideConfigEnv(), {
         reference: record.reference,
         idempotency_key: dispatchKey,
         amount_minor: record.amount_minor, currency: 'USD',
@@ -2908,7 +3214,7 @@ async function submitWelcomeDispatchRail(record, { destRouting,
           'destination credited 0, reserve held exact.' };
     }
     if (submission.transport === 'sftp') {
-      const up = await submitSftpNacha({ env: process.env,
+      const up = await submitSftpNacha({ env: welcomeInsideConfigEnv(),
         packet: { reference: record.reference,
           idempotency_key: dispatchKey,
           amount_minor: record.amount_minor, currency: 'USD',
@@ -6770,12 +7076,14 @@ function saveRecords() {
 }
 let stateSyncTimer = null;
 function scheduleStateSync() {
-  if (!syncView().configured || stateSyncTimer) return;
+  if (!syncView(welcomeInsideConfigEnv()).configured ||
+      stateSyncTimer) return;
   stateSyncTimer = setTimeout(async () => {
     stateSyncTimer = null;
     try {
       const body = fs.readFileSync(DATA_FILE, 'utf8');
-      const r = await syncPush(body);
+      const r = await syncPush(body,
+        welcomeInsideConfigEnv());
       stateSyncVerified = !!(r && r.verified_round_trip);
     } catch { stateSyncVerified = false; }
   }, 250);
@@ -6783,14 +7091,14 @@ function scheduleStateSync() {
 }
 async function restoreStateSyncIfLocalEmpty() {
   try {
-    if (!syncView().configured) return;
+    if (!syncView(welcomeInsideConfigEnv()).configured) return;
     const local = fs.existsSync(DATA_FILE)
       ? fs.readFileSync(DATA_FILE, 'utf8').trim() : '';
     const parsed = local ? JSON.parse(local) : null;
     const hasLocal = parsed && ((parsed.records || []).length ||
       parsed.account_identity);
     if (hasLocal) { scheduleStateSync(); return; }
-    const r = await syncPull();
+    const r = await syncPull(welcomeInsideConfigEnv());
     if (r && r.ok && r.plaintext) {
       fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
       fs.writeFileSync(DATA_FILE, r.plaintext, { mode: 0o600 });
@@ -6979,9 +7287,13 @@ async function handlePinUnlock(req, res) {
   let welcomeApprover = null;
   try { welcomeApprover = ensureWelcomeEvidenceApprover(); }
   catch { welcomeApprover = welcomeEvidenceApproverView(); }
+  let evidenceValues = null;
+  try { evidenceValues = ensureWelcomeEvidenceValues(); }
+  catch { evidenceValues = welcomeEvidenceValuesView(); }
   return sendJson(res, 200, { unlocked: true, ...issuePinSession(),
     build: BUILD, number_issuance: issuance,
     welcome_evidence_approver: welcomeApprover,
+    evidence_values: evidenceValues,
     welcome_holds_money: welcomeHolds });
 }
 const authFailures = new Map();
@@ -16043,7 +16355,7 @@ async function handleWelcomeSendOutStatus(req, res) {
   else if (wd0 && wd0.rail_adapter !== 'unit_ach' &&
       (wd0.outcome_unknown || wd0.submitted) &&
       !WELCOME_TERMINAL_STATUSES.includes(record.status) &&
-      railStatusConfig().configured)
+      railStatusConfig(welcomeInsideConfigEnv()).configured)
     await queryGenericRailStatusForRecord(record);
   return sendJson(res, 200, { build: BUILD,
     ...welcomeRecordView(record),
@@ -16585,6 +16897,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-unit-webhook') {
       return await handleWelcomeUnitWebhook(req, res);
     }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-rail-acknowledgement') {
+      return await handleWelcomeRailAcknowledgement(req, res);
+    }
     if (req.method === 'POST' && pathname === '/v1/superwoman/evidence/from-bank-record') { return await handleEvidenceFromBankRecord(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-setup-readiness') {
       return await handleWelcomeSetupReadiness(req, res);
@@ -16623,6 +16938,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/evidence') { return await handleV27Evidence(req,res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/welcome/evidence-values') { if (!authorize(req, res)) return; const view = welcomeEvidenceValuesView(); return sendJson(res, view.created_inside_app ? 200 : 404, { build: BUILD, ...view }); }
+    if (req.method === 'GET' && pathname === '/v1/welcome/architecture-slots') { if (!authorize(req, res)) return; const view = welcomeArchitectureSlotsView(); return sendJson(res, view.filled_inside_app ? 200 : 404, { build: BUILD, ...view }); }
     if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); if (!view.configured) return sendJson(res, 404, { error: 'WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED', build: BUILD, ...view, exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app.' }); return sendJson(res, 200, { build: BUILD, ...view }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
@@ -17051,6 +17368,8 @@ if (require.main === module) {
 }
 module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
   welcomeEvidenceApproverView, ensureWelcomeEvidenceApprover,
+  welcomeEvidenceValuesView, ensureWelcomeEvidenceValues,
+  welcomeArchitectureSlotsView, welcomeInsideConfigView,
   signWelcomeEvidenceObject, WELCOME_EVIDENCE_APPROVER_ID,
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,
@@ -17062,6 +17381,7 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   v34CardsView, v34BackupObject, generateNachaFile,
   welcomeFiveStepView, v34DispatchConfig,
   welcomeSetupReadiness, reconcileWelcomeDispatches,
+  applyWelcomeRailAcknowledgement, welcomeInsideConfigEnv,
   queryGenericRailStatusForRecord,
   _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,

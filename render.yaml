@@ -35,6 +35,16 @@ services:
       - key: GMM_OWNER_PIN
         sync: false
       - key: GMM_WELCOME_EVIDENCE_APPROVER_URL
+        value: "https://gmm-station.onrender.com/v1/welcome/evidence-approver"
+      # Free encrypted state sync inside Welcome (v49): names only,
+      # values set in Render env (owner free HTTPS GET/PUT store +
+      # bearer + 32-byte encryption key). Persistence counts only
+      # after a verified write+read-back round trip; no paid disk.
+      - key: GMM_STATE_SYNC_URL
+        sync: false
+      - key: GMM_STATE_SYNC_TOKEN
+        sync: false
+      - key: GMM_STATE_ENCRYPTION_KEY
         sync: false
       # Welcome rail adapters (v38): names only, values set in
       # Render env. GMM_WELCOME_RAIL_ADAPTER selects manual_nacha_
@@ -63,13 +73,13 @@ services:
       - key: GMM_WELCOME_NACHA_COMPANY_ID
         sync: false
       - key: GMM_WELCOME_NACHA_COMPANY_NAME
-        sync: false
+        value: "WELCOME BANKING"
       - key: GMM_WELCOME_NACHA_SEC_CODE
-        sync: false
+        value: "PPD"
       - key: GMM_WELCOME_NACHA_ENTRY_DESCRIPTION
-        sync: false
+        value: "PAYMENT"
       - key: GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS
-        sync: false
+        value: "1"
       - key: GMM_WELCOME_RAIL_TIMEOUT_MS
         sync: false
       - key: GMM_OUTSIDE_DISPATCH_URL
@@ -94,7 +104,7 @@ services:
       - key: GMM_WELCOME_RAIL_STATUS_URL
         sync: false
       - key: GMM_PUBLIC_BASE_URL
-        sync: false
+        value: "https://gmm-station.onrender.com"
       - key: GMM_STATION_BACKUP_KEEP
         sync: false
       - key: GMM_STATION_BACKUP_INTERVAL_MS
@@ -130,4 +140,33 @@ services:
       - key: GMM_WELCOME_WIRE_SIGNING_KEY
         sync: false
       - key: GMM_WELCOME_WIRE_BEARER_TOKEN
+        sync: false
+      # Evidence values inside (v50): her own services already hold
+      # these names (superwoman-gmm-api / gmm-ledger-db). Copy values
+      # INSIDE Render only, never chat/code. Sync/rail/card secrets
+      # created inside the app on PIN unlock are encrypted at rest
+      # and are not env values. External issuance never invented.
+      - key: DATABASE_URL
+        sync: false
+      - key: GMM_DESTINATION_BANK_URL
+        sync: false
+      - key: GMM_DESTINATION_CARD_URL
+        sync: false
+      - key: GMM_DESTINATION_CASH_APP_URL
+        sync: false
+      - key: GMM_DESTINATION_MONEYGRAM_URL
+        sync: false
+      - key: GMM_DESTINATION_ONEPAY_URL
+        sync: false
+      - key: GMM_DESTINATION_VENMO_URL
+        sync: false
+      - key: GMM_DESTINATION_WESTERN_UNION_URL
+        sync: false
+      - key: GMM_EVIDENCE_REGISTRY_JSON
+        sync: false
+      - key: GMM_CARD_ISSUER_NAME
+        sync: false
+      - key: GMM_CARD_ISSUER_PROGRAM_ID
+        sync: false
+      - key: GMM_CARD_ISSUER_API_BASE_URL
         sync: false

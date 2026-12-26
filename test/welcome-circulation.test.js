@@ -72,7 +72,7 @@ test.after(() => server.close());
 
 test('v45 live wiring: root circulation summary, auth-gated endpoint, normal app', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
+  assert.equal(root.build, 'gmm-rail-acknowledgement-v52');
   assert.equal(root.circulation.architectures_placed, 31);
   assert.equal(root.circulation.arms_workers_remaining, 14);
   assert.ok(root.circulation.arms_collecting_now >= 5);

@@ -415,17 +415,30 @@ function selectAdapterId(env = {}) {
   // silently falling back to manual.
   if (UNIT_ENV_NAMES.some((n) => String(env[n] || '').trim()))
     return 'unit_ach';
+  // Any rail-specific env present selects that rail so a partial
+  // config fails closed with exact missing names instead of
+  // silently falling back to manual (which submits nothing).
   // Back-compat: legacy v34/v38 dispatch env = generic bank API.
-  if (String(env.GMM_OUTSIDE_DISPATCH_URL || '').trim() ||
-      String(env.GMM_WELCOME_BANK_API_URL || '').trim())
+  const anyOf = (names) => names.some(
+    (n) => String(env[n] || '').trim());
+  if (anyOf(['GMM_OUTSIDE_DISPATCH_URL',
+    'GMM_OUTSIDE_DISPATCH_SIGNING_KEY', 'GMM_WELCOME_BANK_API_URL',
+    'GMM_WELCOME_BANK_API_SIGNING_KEY',
+    'GMM_WELCOME_BANK_API_BEARER_TOKEN']))
     return 'generic_bank_api';
-  if (String(env.GMM_WELCOME_ACH_FILE_URL || '').trim())
+  if (anyOf(['GMM_WELCOME_ACH_FILE_URL',
+    'GMM_WELCOME_ACH_SIGNING_KEY', 'GMM_WELCOME_ACH_BEARER_TOKEN']))
     return 'ach_nacha_https';
-  if (String(env.GMM_WELCOME_RTP_URL || '').trim()) return 'rtp_https';
-  if (String(env.GMM_WELCOME_FEDNOW_URL || '').trim())
-    return 'fednow_https';
-  if (String(env.GMM_WELCOME_WIRE_URL || '').trim()) return 'wire_https';
-  if (String(env.GMM_WELCOME_SFTP_HOST || '').trim())
+  if (anyOf(['GMM_WELCOME_RTP_URL', 'GMM_WELCOME_RTP_SIGNING_KEY',
+    'GMM_WELCOME_RTP_BEARER_TOKEN'])) return 'rtp_https';
+  if (anyOf(['GMM_WELCOME_FEDNOW_URL',
+    'GMM_WELCOME_FEDNOW_SIGNING_KEY',
+    'GMM_WELCOME_FEDNOW_BEARER_TOKEN'])) return 'fednow_https';
+  if (anyOf(['GMM_WELCOME_WIRE_URL', 'GMM_WELCOME_WIRE_SIGNING_KEY',
+    'GMM_WELCOME_WIRE_BEARER_TOKEN'])) return 'wire_https';
+  if (Object.keys(env).some((n) =>
+    n.startsWith('GMM_WELCOME_ACH_SFTP_') &&
+    String(env[n] || '').trim()))
     return 'ach_nacha_sftp';
   return 'manual_nacha_download';
 }
