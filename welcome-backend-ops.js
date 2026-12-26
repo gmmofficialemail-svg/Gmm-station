@@ -258,18 +258,18 @@ function welcomeSetupReadinessView({ env = {}, build = null,
       'bound numbers/destinations at rest.',
       { env_names: ['GMM_WORKLOAD_IDENTITY'] }),
     item('welcome_numbers_entered', welcomeNumbers.numbers_entered,
-      'Bind real Welcome routing + full account same-request ' +
-      '(password field, masked last4 only, encrypted at rest, ' +
-      'never invented). Code cannot issue Welcome numbers.',
-      { endpoint:
-        'POST /v1/superwoman/welcome-routing-account/bind-real-numbers',
+      'Issue Welcome numbers inside the app, or bind real ' +
+      'Welcome routing + full account same-request (masked ' +
+      'last4 only, encrypted at rest). Issued inside the app ' +
+      'is not outside network registration.',
+      { endpoint: 'POST /v1/superwoman/number-issuance/issue',
         numbers: welcomeNumbers }),
     item('gmm_numbers_entered', gmmNumbers.numbers_entered,
-      'Bind real GMM routing + full account same-request ' +
-      '(masked last4 only). Not required for a Welcome send-out; ' +
-      'required for GMM direct-deposit identity.',
-      { endpoint:
-        'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
+      'Issue GMM numbers inside the app, or bind real GMM ' +
+      'routing + full account same-request (masked last4 ' +
+      'only). Not required for a Welcome send-out; required ' +
+      'for GMM direct-deposit identity.',
+      { endpoint: 'POST /v1/superwoman/number-issuance/issue',
         required_for_welcome_send_out: false,
         numbers: gmmNumbers }),
     item('rail_transport_configured', dispatch.configured,

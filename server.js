@@ -50,8 +50,10 @@ const { railStatusConfig, railStatusView, buildRailStatusRequest,
   require('./welcome-backend-ops.js');
 const { syncPush, syncPull, syncView } =
   require('./welcome-state-sync.js');
+const { issueNumbers, issuanceView } =
+  require('./welcome-number-issuance.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-welcome-free-ready-v41'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-number-issuance-v42'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -463,6 +465,7 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   endpoints: {
     read: 'GET /v1/superwoman/welcome-routing-account',
     bind_real_numbers: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers',
+    issue_numbers_inside_app: 'POST /v1/superwoman/number-issuance/issue',
     direct_deposit_enroll: 'POST /v1/superwoman/welcome-routing-account/direct-deposit-enroll',
     ach_originate: 'POST /v1/superwoman/welcome-routing-account/ach-originate',
     settlement_evidence: 'POST /v1/superwoman/welcome-routing-account/settlement-evidence',
@@ -1118,6 +1121,10 @@ function v34NumbersView(which) {
     account_type: st.account_type || 'checking',
     encryption: st.encryption ? 'aes-256-gcm_at_rest' : null,
     full_numbers_stored: false, full_numbers_logged: false,
+    source: st.source || (entered ? 'bound_same_request' : null),
+    issued_inside_app: st.source === 'issued_inside_app',
+    outside_network_registered: false,
+    outside_acceptance_claimed: false,
     bound_at: st.bound_at || null,
     numbers_audit_count: (() => { const a =
       v34InstitutionAccount(which);
@@ -1126,7 +1133,8 @@ function v34NumbersView(which) {
     rebind_requires_old_last4_confirmation: true,
     bind_endpoint: which === 'welcome'
       ? 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers'
-      : 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers' };
+      : 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
+    issue_endpoint: 'POST /v1/superwoman/number-issuance/issue' };
 }
 // In-memory only, for Nacha originator / dispatch payload. Never returned.
 function v34DecryptedNumbers(which) {
@@ -1181,20 +1189,33 @@ function v34BindNumbers(which, body) {
     institution_name: String(body.institution_name || '').trim().slice(0, 120) ||
       (which === 'welcome' ? 'Welcome to Any and Everything Banking'
         : 'Growth Mastery Minds'),
+    source: body._numbers_source === 'issued_inside_app'
+      ? 'issued_inside_app' : 'bound_same_request',
     encryption, bound_at: now };
   if (which === 'welcome') {
     const st = welcomeCapabilityState();
-    st.aba_routing_issuance = { status: 'welcome_numbers_bound_masked',
+    st.aba_routing_issuance = { status:
+        acct.bound_numbers.source === 'issued_inside_app'
+          ? 'welcome_numbers_issued_inside_app_masked'
+          : 'welcome_numbers_bound_masked',
       routing_number: null, routing_last4: routing.slice(-4),
       aba_format_valid: true,
+      source: acct.bound_numbers.source,
+      outside_network_registered: false,
       outside_recognition: 'welcome_to_any_and_everything_banking',
       institution_name: acct.bound_numbers.institution_name, bound_at: now };
-    st.account_issuance = { status: 'welcome_numbers_bound_masked',
+    st.account_issuance = { status:
+        acct.bound_numbers.source === 'issued_inside_app'
+          ? 'welcome_numbers_issued_inside_app_masked'
+          : 'welcome_numbers_bound_masked',
+      source: acct.bound_numbers.source,
+      outside_network_registered: false,
       account_number: 'masked_last4_only', account_last4: account.slice(-4),
       account_type: acct.bound_numbers.account_type, encryption, bound_at: now };
   }
   if (!Array.isArray(acct.numbers_audit)) acct.numbers_audit = [];
   acct.numbers_audit.push({ at: now, which,
+    source: acct.bound_numbers.source,
     action: changed ? 'rebind_confirmed' : priorEntered
       ? 'rebind_same_last4' : 'initial_bind',
     old_routing_last4: priorEntered ? prior.routing_last4 : null,
@@ -1216,6 +1237,7 @@ async function handleV34BindNumbers(req, res, which) {
   if (body.superwoman_authorized !== true)
     return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
   if (!steelHighRiskGate(req, res, 'bind_real_numbers', body)) return;
+  delete body._numbers_source;
   const w = which || String(body.institution || '').trim().toLowerCase();
   if (!['gmm', 'welcome'].includes(w))
     return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
@@ -1227,6 +1249,82 @@ async function handleV34BindNumbers(req, res, which) {
       gmm_numbers: result.payload.gmm_numbers,
       welcome_numbers: result.payload.welcome_numbers });
   return sendJson(res, result.http, result.payload);
+}
+// --- 1b. Number issuance inside the app (v42, Lilith 2026-12-26) ---
+// Welcome/GMM issue their own routing/account numbers inside the
+// app. Idempotent: numbers already bound (issued or real) are
+// returned masked and never silently replaced; reissue requires
+// confirming the old account last4, same guard as rebind. Issued
+// numbers clear the numbers-entered gates; they do NOT claim
+// outside network registration or acceptance -- rail transport +
+// bound evidence still gate money-out readiness.
+function issueNumbersInsideApp(which, body = {}) {
+  const existing = v34NumbersView(which);
+  const confirm = String(body.confirm_replace_old_account_last4 || '');
+  if (existing.numbers_entered && confirm !== existing.account_last4) {
+    return { http: 200, payload: { build: BUILD,
+      already_issued_or_bound: true, reissued: false,
+      issuance: issuanceView(which, existing),
+      numbers: existing,
+      gmm_numbers: v34NumbersView('gmm'),
+      welcome_numbers: v34NumbersView('welcome') } };
+  }
+  const issued = issueNumbers(which);
+  const result = v34BindNumbers(which, {
+    routing_number: issued.routing_number,
+    account_number: issued.account_number,
+    account_type: issued.account_type,
+    institution_name: issued.institution_name,
+    confirm_replace_old_account_last4: confirm,
+    _numbers_source: 'issued_inside_app' });
+  issued.routing_number = ''; issued.account_number = '';
+  if (result.http !== 200) return result;
+  const view = v34NumbersView(which);
+  return { http: 200, payload: { build: BUILD,
+    already_issued_or_bound: false,
+    reissued: existing.numbers_entered,
+    issuance: issuanceView(which, view),
+    numbers: view,
+    gmm_numbers: v34NumbersView('gmm'),
+    welcome_numbers: v34NumbersView('welcome') } };
+}
+async function handleNumberIssuance(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true)
+    return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  if (!steelHighRiskGate(req, res, 'issue_numbers_inside_app', body)) return;
+  const which = String(body.institution || 'both').trim().toLowerCase();
+  if (!['gmm', 'welcome', 'both'].includes(which))
+    return sendJson(res, 422, { error: 'INSTITUTION_REQUIRED',
+      allowed: ['gmm', 'welcome', 'both'] });
+  if (which !== 'both') {
+    const result = issueNumbersInsideApp(which, body);
+    return sendJson(res, result.http, result.payload);
+  }
+  const gmm = issueNumbersInsideApp('gmm', body);
+  if (gmm.http !== 200) return sendJson(res, gmm.http, gmm.payload);
+  const welcome = issueNumbersInsideApp('welcome', body);
+  if (welcome.http !== 200)
+    return sendJson(res, welcome.http, welcome.payload);
+  return sendJson(res, 200, { build: BUILD,
+    gmm_issuance: gmm.payload.issuance,
+    welcome_issuance: welcome.payload.issuance,
+    gmm_numbers: v34NumbersView('gmm'),
+    welcome_numbers: v34NumbersView('welcome'),
+    outside_network_registered: false,
+    outside_acceptance_claimed: false,
+    truth_rule: 'issued_inside_app_is_not_outside_network_' +
+      'acceptance_money_out_still_needs_real_rail_and_bound_evidence' });
+}
+async function handleNumberIssuanceStatus(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, { build: BUILD,
+    gmm_issuance: issuanceView('gmm', v34NumbersView('gmm')),
+    welcome_issuance: issuanceView('welcome', v34NumbersView('welcome')),
+    gmm_numbers: v34NumbersView('gmm'),
+    welcome_numbers: v34NumbersView('welcome') });
 }
 // --- 2. Outside dispatch (configured HTTPS, signed, ack-only submitted) ---
 function v34DispatchConfig(env = process.env) {
@@ -3458,6 +3556,8 @@ function v34StatusView() {
       bind_gmm_numbers: 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers',
       bind_welcome_numbers: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers',
       bind_numbers: 'POST /v1/superwoman/complete-out-v34/bind-numbers',
+      issue_numbers_inside_app: 'POST /v1/superwoman/number-issuance/issue',
+      number_issuance_status: 'GET /v1/superwoman/number-issuance',
       welcome_dispatch: 'POST /v1/superwoman/welcome-dispatch',
       dispatch: 'POST /v1/superwoman/complete-out-v34/dispatch',
       welcome_capabilities: 'GET /v1/superwoman/welcome-capabilities',
@@ -3533,12 +3633,12 @@ function v35PendingGates(status) {
   const gates = [];
   if (!status.gmm_numbers.numbers_entered) gates.push({
     gate: 'gmm_numbers_not_entered', status: 'pending',
-    exact_next_step: 'Bind real GMM routing + full account in the same request (masked last4, encrypted at rest, never invented).',
-    endpoint: 'POST /v1/superwoman/gmm-routing-account/bind-real-numbers' });
+    exact_next_step: 'Issue GMM numbers inside the app (POST /v1/superwoman/number-issuance/issue, institution gmm or both), or bind real GMM routing + full account in the same request. Masked last4, encrypted at rest.',
+    endpoint: 'POST /v1/superwoman/number-issuance/issue' });
   if (!status.welcome_numbers.numbers_entered) gates.push({
     gate: 'welcome_numbers_not_entered', status: 'pending',
-    exact_next_step: 'Bind real Welcome to Any and Everything Banking routing + full account in the same request (masked last4, encrypted at rest, never invented).',
-    endpoint: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers' });
+    exact_next_step: 'Issue Welcome numbers inside the app (POST /v1/superwoman/number-issuance/issue, institution welcome or both), or bind real Welcome to Any and Everything Banking routing + full account in the same request. Masked last4, encrypted at rest.',
+    endpoint: 'POST /v1/superwoman/number-issuance/issue' });
   if (!status.dispatch.rail_transport_configured) gates.push({
     gate: 'rail_transport_not_configured', status: 'pending',
     exact_next_step: 'Welcome dispatch is configured in code; the signed packet and Nacha file are ready to download. Rail submission needs ' + status.dispatch.missing_env_names.join(' + ') + ' (names only here); submitted is claimed only on a rail acknowledgement with a reference.',
@@ -16272,6 +16372,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/v1/superwoman/blueprint' || pathname.startsWith('/v1/superwoman/blueprint/')) { return await handleV36Blueprint(req, res, pathname.slice('/v1/superwoman/blueprint'.length).replace(/^\//, '')); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/complete-out-v34/bind-numbers') { return await handleV34BindNumbers(req, res, null); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/gmm-routing-account/bind-real-numbers') { return await handleV34BindNumbers(req, res, 'gmm'); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/number-issuance/issue') { return await handleNumberIssuance(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/number-issuance') { return await handleNumberIssuanceStatus(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/gmm-routing-account') { if (!authorize(req, res)) return; return sendJson(res, 200, { build: BUILD, gmm_numbers: v34NumbersView('gmm'), welcome_numbers: v34NumbersView('welcome') }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/complete-out-v34/dispatch') { return await handleV34Dispatch(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/complete-out-v34/evidence') { return await handleV34Evidence(req, res); }
@@ -16689,6 +16791,7 @@ if (require.main === module) {
 module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,
+  issueNumbersInsideApp,
   v35DashboardView, v35ActivityView, v35PendingGates,
   v36BlueprintView, v36Functions, v36Counts, V36_KINDS,
   V36_PHONE_SECTIONS, V36_PHONE_ACTIONS, V36_PHONE_GET_SLUGS,
