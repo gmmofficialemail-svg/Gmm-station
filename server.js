@@ -48,7 +48,10 @@ const { railStatusConfig, railStatusView, buildRailStatusRequest,
   rotateDataBackups, scanForFullNumbers,
   bankRecordToEvidenceDraft } =
   require('./welcome-backend-ops.js');
-const BUILD = 'gmm-welcome-finish-v40'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const { syncPush, syncPull, syncView } =
+  require('./welcome-state-sync.js');
+let stateSyncVerified = false;
+const BUILD = 'gmm-welcome-free-ready-v41'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -276,16 +279,20 @@ function persistenceReadiness() {
   let dirExists = false, dirWritable = false;
   try { dirExists = fs.statSync(dir).isDirectory(); } catch {}
   if (dirExists) { try { fs.accessSync(dir, fs.constants.W_OK); dirWritable = true; } catch {} }
-  const mode = mountpoint ? 'persistent_disk' : 'ephemeral';
-  return { persistence_mode: mode, mode,
+  const sync = syncView(process.env, stateSyncVerified);
+  const mode = mountpoint ? 'persistent_disk'
+    : (sync.survives_deploy_restart ? 'free_encrypted_state_sync'
+      : 'ephemeral');
+  return { persistence_mode: mode, mode, state_sync: sync,
     data_file_env_name: 'GMM_STATION_DATA_FILE',
     data_file_configured_via_env: !!process.env.GMM_STATION_DATA_FILE,
     data_file_under_var_data: dir === '/var/data' || dir.startsWith('/var/data/'),
     mountpoint_detected: mountpoint, disk_mounted_claimed: !!mountpoint,
     data_directory_exists: dirExists, data_directory_writable: dirWritable,
-    survives_deploy_restart: mode === 'persistent_disk',
-    required_render_disk: mode === 'persistent_disk' ? null :
-      'paid Render persistent disk mounted at /var/data + GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json (see DEPLOY.md); not claimed mounted' };
+    survives_deploy_restart: mode !== 'ephemeral',
+    required_render_disk: null,
+    free_persistence_exact_next_step: mode === 'ephemeral'
+      ? sync.exact_next_step : null };
 }
 
 const SERVICE_NAME = 'Superwoman GMM Delivery Station';
@@ -3537,11 +3544,14 @@ function v35PendingGates(status) {
     exact_next_step: 'Welcome dispatch is configured in code; the signed packet and Nacha file are ready to download. Rail submission needs ' + status.dispatch.missing_env_names.join(' + ') + ' (names only here); submitted is claimed only on a rail acknowledgement with a reference.',
     missing_env_names: status.dispatch.missing_env_names,
     endpoint: 'POST /v1/superwoman/welcome-dispatch' });
-  if (!status.persistence.disk_mounted_claimed) gates.push({
+  if (!status.persistence.survives_deploy_restart) gates.push({
     gate: 'persistence_disk_not_mounted', status: 'pending',
-    exact_next_step: status.persistence_gate.paid_gate +
-      ' Mount the disk at /var/data and set GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json, or use backup/import.',
-    env_names: ['GMM_STATION_DATA_FILE', 'GMM_PERSISTENT_DISK_MOUNT_PATH'],
+    exact_next_step: 'Free persistence: ' +
+      ((status.persistence.state_sync || {}).exact_next_step ||
+       'configure encrypted state sync') +
+      ' No paid disk required; deploy stays free.',
+    env_names: ['GMM_STATE_SYNC_URL', 'GMM_STATE_SYNC_TOKEN',
+      'GMM_STATE_ENCRYPTION_KEY'],
     backup_endpoint: status.persistence_gate.backup_endpoint,
     import_endpoint: status.persistence_gate.import_endpoint });
   const evidence = evidenceObjectGateView();
@@ -6461,6 +6471,37 @@ function saveRecords() {
   } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, DATA_FILE);
   try { const dfd = fs.openSync(path.dirname(DATA_FILE), 'r'); fs.fsyncSync(dfd); fs.closeSync(dfd); } catch {}
+  scheduleStateSync();
+}
+let stateSyncTimer = null;
+function scheduleStateSync() {
+  if (!syncView().configured || stateSyncTimer) return;
+  stateSyncTimer = setTimeout(async () => {
+    stateSyncTimer = null;
+    try {
+      const body = fs.readFileSync(DATA_FILE, 'utf8');
+      const r = await syncPush(body);
+      stateSyncVerified = !!(r && r.verified_round_trip);
+    } catch { stateSyncVerified = false; }
+  }, 250);
+  if (stateSyncTimer.unref) stateSyncTimer.unref();
+}
+async function restoreStateSyncIfLocalEmpty() {
+  try {
+    if (!syncView().configured) return;
+    const local = fs.existsSync(DATA_FILE)
+      ? fs.readFileSync(DATA_FILE, 'utf8').trim() : '';
+    const parsed = local ? JSON.parse(local) : null;
+    const hasLocal = parsed && ((parsed.records || []).length ||
+      parsed.account_identity);
+    if (hasLocal) { scheduleStateSync(); return; }
+    const r = await syncPull();
+    if (r && r.ok && r.plaintext) {
+      fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+      fs.writeFileSync(DATA_FILE, r.plaintext, { mode: 0o600 });
+      stateSyncVerified = true;
+    }
+  } catch { stateSyncVerified = false; }
 }
 
 // ---------- helpers ----------
@@ -16636,11 +16677,13 @@ server.headersTimeout = 15000;
 server.keepAliveTimeout = 5000;
 server.timeout = 30000;
 if (require.main === module) {
+  restoreStateSyncIfLocalEmpty().finally(() => {
   server.listen(PORT, () => {
     console.log(`${SERVICE_NAME} listening on ${PORT}`);
     if (!process.env.GMM_WORKLOAD_IDENTITY) {
       console.log('WARNING: GMM_WORKLOAD_IDENTITY is not set; settlement routes fail closed (503).');
     }
+  });
   });
 }
 module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
