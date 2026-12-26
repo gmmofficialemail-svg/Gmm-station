@@ -1,10 +1,12 @@
 {
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "name": "gmm-station",
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/endpoint.test.js test/superwoman-api-adapter.test.js test/project-completion.test.mjs",
+    "test": "node --test test/endpoint.test.js test/superwoman-api-adapter.test.js test/welcome-rail-adapters.test.js test/welcome-five.test.js test/project-completion.test.mjs",
     "completion:check": "node tools/project-completion.mjs --check",
     "completion:work": "node tools/project-completion.mjs --work",
     "completion:seal": "node tools/project-completion.mjs --seal-scope",
