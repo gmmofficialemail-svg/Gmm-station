@@ -58,7 +58,7 @@ const { createInsideEvidenceValues, fillArchitectureSlots,
   RAIL_ACK_STATUS_URL_TEMPLATE } =
   require('./welcome-evidence-values.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-rail-acknowledgement-v52'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-dashboard-pin-fix-v53'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -4553,12 +4553,12 @@ function handleSuperwomanDashboardPage(req, res) {
   'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
   'document.getElementById("welcomebalance").textContent=money(j.balances.welcome.balance_minor);' +
   'document.getElementById("welcomenumbers").innerHTML=masked(j.balances.welcome.numbers);' +
-  'var act=(j.activity.recent||[]).map(function(a){return "<div class=\"row\"><div><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b><br><span class=\"pill\">"+esc(a.status)+"</span>"+(a.destination_last4?" ****"+esc(a.destination_last4):"")+"</div><b>"+money(a.amount_minor)+"</b></div>";}).join("");' +
+  'var act=(j.activity.recent||[]).map(function(a){return "<div class=\\"row\\"><div><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b><br><span class=\\"pill\\">"+esc(a.status)+"</span>"+(a.destination_last4?" ****"+esc(a.destination_last4):"")+"</div><b>"+money(a.amount_minor)+"</b></div>";}).join("");' +
   'document.getElementById("activitylist").innerHTML=act||"<p>No activity yet.</p>";' +
-  'var banks=(j.wallet.banks||[]).map(function(b){return "<div class=\"row\"><b>"+esc(b.institution_name)+"</b><span>"+masked(b)+"</span></div>";}).join("");' +
-  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<div class=\"row\"><span>Superwoman card "+s.slot+"</span><span>"+(s.card_last4?"****"+esc(s.card_last4):esc(s.status))+"</span></div>";}).join("");' +
+  'var banks=(j.wallet.banks||[]).map(function(b){return "<div class=\\"row\\"><b>"+esc(b.institution_name)+"</b><span>"+masked(b)+"</span></div>";}).join("");' +
+  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<div class=\\"row\\"><span>Superwoman card "+s.slot+"</span><span>"+(s.card_last4?"****"+esc(s.card_last4):esc(s.status))+"</span></div>";}).join("");' +
   'document.getElementById("walletlist").innerHTML=banks+cards;' +
-  'try{var pr=await fetch("/v1/superwoman/blueprint/contacts",{headers:{"Authorization":"Bearer "+await unlockPin()}});var pj=await pr.json();var people=pj.records||pj.contacts||pj.items||[];document.getElementById("peoplelist").innerHTML=people.length?people.map(function(c){var n=c.name||c.recipient_name||"Saved person";return "<a class=\"person\" href=\"/superwoman/send\" style=\"text-decoration:none\"><i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n)+"</a>";}).join(""):"<p>No saved people yet. Save someone on the Send page.</p>";}catch(e){}' +  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
+  'try{var pr=await fetch("/v1/superwoman/blueprint/contacts",{headers:{"Authorization":"Bearer "+await unlockPin()}});var pj=await pr.json();var people=pj.records||pj.contacts||pj.items||[];document.getElementById("peoplelist").innerHTML=people.length?people.map(function(c){var n=c.name||c.recipient_name||"Saved person";return "<a class=\\"person\\" href=\\"/superwoman/send\\" style=\\"text-decoration:none\\"><i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n)+"</a>";}).join(""):"<p>No saved people yet. Save someone on the Send page.</p>";}catch(e){}' +  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
   '</script></body></html>';
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
@@ -16499,7 +16499,7 @@ function handleSuperwomanCardsPage(req, res) {
   '"Authorization":"Bearer "+await unlockPin()};}' +
   'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:await headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
   'function money(m){return m===null||m===undefined?"not in ledger":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
-  'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div class=\"bankcard\"><div class=\"who\">Superwoman · GMM</div><div class=\"num\">•••• •••• •••• "+(c.last4||"••••")+"</div><div>"+c.label+"</div><div class=\"who\">"+c.status+(c.online_checkout_ready?" · Online checkout ready":"")+"</div></div>";});document.getElementById("cards").innerHTML=h||"<p>No cards yet.</p>";}' +
+  'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div class=\\"bankcard\\"><div class=\\"who\\">Superwoman · GMM</div><div class=\\"num\\">•••• •••• •••• "+(c.last4||"••••")+"</div><div>"+c.label+"</div><div class=\\"who\\">"+c.status+(c.online_checkout_ready?" · Online checkout ready":"")+"</div></div>";});document.getElementById("cards").innerHTML=h||"<p>No cards yet.</p>";}' +
   'document.getElementById("load").onclick=async function(){var j=await call("/v1/superwoman/cards",null,"GET");renderCards(j.cards);};' +
   'document.getElementById("auth").onclick=async function(){var j=await call("/v1/superwoman/card-authorize",{superwoman_authorized:true,card_id:document.getElementById("card").value,merchant_name:document.getElementById("merchant").value,channel:document.getElementById("channel").value,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),idempotency_key:"card-"+Date.now()});authId=j.id||authId;};' +
   'document.getElementById("capture").onclick=function(){call("/v1/superwoman/card-capture",{superwoman_authorized:true,authorization_id:authId});};' +
