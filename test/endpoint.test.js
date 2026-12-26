@@ -5242,11 +5242,12 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
     assert.ok(j.external_capabilities.includes(id), id);
   for (const m of j.modules.filter((x) => x.external_facing)) {
     assert.equal(m.route,
-      'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+      'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
       m.id);
-    assert.equal(m.through, 'welcome_to_any_and_everything_banking',
+    assert.equal(m.through, 'welcome_to_any_and_everything_banking_delivery_interface',
       m.id);
-    assert.equal(m.direct_ready, true, m.id);
+    assert.equal(m.direct_ready, false, m.id);
+    assert.ok(m.direct_missing.includes('gmm_provider_adapter_not_connected'), m.id);
     assert.equal(m.paypal_authority, false, m.id);
     assert.equal(m.dispatch_endpoint,
       'POST /v1/superwoman/welcome-dispatch', m.id);
@@ -5257,9 +5258,9 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
     { headers: auth });
   const bp = await res.json();
   for (const f of bp.functions) {
-    assert.equal(f.through, 'welcome_to_any_and_everything_banking',
+    assert.equal(f.through, 'welcome_to_any_and_everything_banking_delivery_interface',
       f.id);
-    assert.equal(f.welcome_identity.role, 'external_account', f.id);
+    assert.equal(f.welcome_identity.role, 'external_banking_delivery_interface', f.id);
     assert.equal(f.paypal_authority, false, f.id);
   }
   // Clean UI shows Welcome as External account, chrome/black.
