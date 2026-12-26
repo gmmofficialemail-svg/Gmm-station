@@ -10,7 +10,7 @@ test('v50 values created inside, masked view, no secrets in view', () => {
   const { secrets, view } = createInsideEvidenceValues();
   assert.equal(view.created_inside_app, true);
   assert.match(view.sync.url, /^https:\/\/superwoman-gmm-api\.onrender\.com\//);
-  assert.match(view.rail.bank_api_url, /payouts\/deliver$/);
+  assert.match(view.rail.bank_api_url, /\/v1\/welcome\/rail\/submit$/);
   assert.equal(view.evidence.allowlist_used, false);
   const viewJson = JSON.stringify(view);
   for (const secret of [secrets.sync.token, secrets.sync.encryption_key,

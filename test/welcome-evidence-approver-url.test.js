@@ -54,7 +54,7 @@ test('approver URL pending before PIN unlock, no allowlist gate', async () => {
 test('PIN unlock generates Welcome approver inside, URL serves fingerprint, idempotent', async () => {
   const [status, body] = await unlock();
   assert.equal(status, 200);
-  assert.equal(body.build, 'gmm-dashboard-pin-fix-v53');
+  assert.equal(body.build, 'gmm-welcome-rail-v54');
   const approver = body.welcome_evidence_approver;
   assert.equal(approver.configured, true);
   assert.equal(approver.approver_id,

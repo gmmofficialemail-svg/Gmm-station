@@ -16,8 +16,14 @@ const crypto = require('node:crypto');
 
 const OWN_API = 'https://superwoman-gmm-api.onrender.com';
 const OWN_STATION = 'https://gmm-station.onrender.com';
-const RAIL_ACK_STATUS_URL_TEMPLATE = OWN_API +
-  '/api/source/v1/superwoman/payouts/status/{reference}';
+// v54: Welcome's rail was created inside her own system and
+// given to Welcome; dispatch submits to it and status polling
+// asks it, instead of an endpoint that never promised the
+// bound-ack contract. Real env values still win over these.
+const WELCOME_RAIL_SUBMIT_URL = OWN_STATION + '/v1/welcome/rail/submit';
+const RAIL_ACK_STATUS_URL_TEMPLATE = OWN_STATION +
+  '/v1/welcome/rail/status/{reference}';
+const WELCOME_RAIL_EVENTS_URL = OWN_STATION + '/v1/welcome/rail/events';
 const RAIL_ACK_WEBHOOK_PATH =
   '/v1/superwoman/welcome-rail-acknowledgement';
 
@@ -88,9 +94,13 @@ function architectureSlotsView({ companyId, cardProgramId }) {
       transport_under_welcome: true,
       external_bank_identity:
         'welcome_to_any_and_everything_banking',
-      bank_api_url: OWN_API +
-        '/api/source/v1/superwoman/payouts/deliver',
-      url_source: 'her_own_superwoman_gmm_api_payout_endpoint',
+      bank_api_url: WELCOME_RAIL_SUBMIT_URL,
+      url_source: 'welcome_rail_created_inside_her_own_station',
+      rail_created_inside_app: true,
+      rail_submit_url: WELCOME_RAIL_SUBMIT_URL,
+      rail_status_url_template: RAIL_ACK_STATUS_URL_TEMPLATE,
+      rail_events_url: WELCOME_RAIL_EVENTS_URL,
+      rail_readiness_url: OWN_STATION + '/v1/welcome/rail',
       auth_created_inside_app: true,
       ack_required: true,
       submitted_claimed: false,
@@ -108,7 +118,7 @@ function architectureSlotsView({ companyId, cardProgramId }) {
         'signed_status_polling',
         'signed_inbound_acknowledgement_webhook'],
       status_url_template: RAIL_ACK_STATUS_URL_TEMPLATE,
-      status_url_source: 'her_own_superwoman_gmm_api_service',
+      status_url_source: 'welcome_rail_created_inside_her_own_station',
       webhook_endpoint: 'POST ' + RAIL_ACK_WEBHOOK_PATH,
       webhook_url: OWN_STATION + RAIL_ACK_WEBHOOK_PATH,
       signature: 'hmac_sha256_over_timestamp_dot_body_' +
@@ -218,6 +228,34 @@ function fillArchitectureSlots(secrets, view) {
           : x) };
     changed = true;
   }
+  // v54 migration: point an existing inside rail config at the
+  // Welcome rail created in her own station. Keys already
+  // created are kept exactly; only the URLs move, and only when
+  // they still hold the old superwoman-gmm-api endpoints.
+  const oldRail = (secrets && secrets.rail) || null;
+  if (oldRail && (String(oldRail.bank_api_url || '')
+        .includes('superwoman-gmm-api') ||
+      String(oldRail.status_url_template || '')
+        .includes('superwoman-gmm-api'))) {
+    nextSecrets.rail = { ...oldRail,
+      bank_api_url: WELCOME_RAIL_SUBMIT_URL,
+      status_url_template: RAIL_ACK_STATUS_URL_TEMPLATE,
+      events_url: WELCOME_RAIL_EVENTS_URL };
+    if (nextView.rail) nextView.rail = { ...nextView.rail,
+      bank_api_url: WELCOME_RAIL_SUBMIT_URL,
+      url_source: 'welcome_rail_created_inside_her_own_station',
+      rail_created_inside_app: true,
+      rail_events_url: WELCOME_RAIL_EVENTS_URL,
+      status_url_template: RAIL_ACK_STATUS_URL_TEMPLATE };
+    changed = true;
+  }
+  if (nextView.architecture_slots &&
+      !(nextView.architecture_slots.rail || {})
+        .rail_created_inside_app) {
+    nextView.architecture_slots = architectureSlotsView(
+      { companyId, cardProgramId });
+    changed = true;
+  }
   return { secrets: nextSecrets, view: nextView, changed };
 }
 
@@ -247,8 +285,7 @@ function createInsideEvidenceValues(now = new Date()) {
   const secrets = {
     sync: { url: OWN_API + '/v1/welcome/state-sync',
       token: syncToken, encryption_key: syncKey },
-    rail: { bank_api_url: OWN_API +
-        '/api/source/v1/superwoman/payouts/deliver',
+    rail: { bank_api_url: WELCOME_RAIL_SUBMIT_URL,
       signing_key: railSigningKey, bearer_token: railBearer,
       status_url_template: RAIL_ACK_STATUS_URL_TEMPLATE,
       ack_webhook_path: RAIL_ACK_WEBHOOK_PATH },
@@ -269,7 +306,9 @@ function createInsideEvidenceValues(now = new Date()) {
       missing_external: ['DATABASE_URL_copy_inside_render_from_her_own_superwoman_gmm_api_or_gmm_ledger_db',
         'verified_write_read_back_round_trip'] },
     rail: { bank_api_url: secrets.rail.bank_api_url,
-      url_source: 'her_own_superwoman_gmm_api_payout_endpoint',
+      url_source: 'welcome_rail_created_inside_her_own_station',
+      rail_created_inside_app: true,
+      rail_events_url: WELCOME_RAIL_EVENTS_URL,
       signing_key_fingerprint: fingerprint(railSigningKey),
       bearer_token_fingerprint: fingerprint(railBearer),
       nacha_company_name: 'WELCOME BANKING', nacha_sec_code: 'PPD',
@@ -303,4 +342,5 @@ module.exports = { createInsideEvidenceValues, fingerprint,
   ARCHITECTURE_SLOT_MAP, issueCompanyId, issueCardProgramId,
   architectureSlotsView, fillArchitectureSlots,
   OWN_API, OWN_STATION, RAIL_ACK_STATUS_URL_TEMPLATE,
-  RAIL_ACK_WEBHOOK_PATH };
+  RAIL_ACK_WEBHOOK_PATH, WELCOME_RAIL_SUBMIT_URL,
+  WELCOME_RAIL_EVENTS_URL };
