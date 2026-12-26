@@ -1,0 +1,16 @@
+{
+  "project": "GMM Superwoman Banking - Welcome external bank pathway out",
+  "approvedScope": false,
+  "scopeSha256": "",
+  "owner_seal_required": "Lilith seals scope (completion:seal) - builder cannot self-approve or self-seal",
+  "testTimeoutMs": 600000,
+  "testCommands": [["npm", "test"]],
+  "builder": { "command": ["REPLACE_WITH_INSTALLED_BUILDER_CLI", "REPLACE_WITH_STDIN_MODE"], "envAllowlist": [], "timeoutMs": 3600000, "maxRounds": 10 },
+  "requirements": [
+    {"id":"1","description":"Outgoing endpoint connected","status":"NOT_STARTED","implementation":"","verificationCommand":["npm","test"],"evidence":[],"children":[]},
+    {"id":"2","description":"Superwoman successfully authorizes and executes","status":"NOT_STARTED","implementation":"","verificationCommand":["npm","test"],"evidence":[],"children":[]},
+    {"id":"3","description":"Welcome can communicate with the external banking destination","status":"NOT_STARTED","implementation":"","verificationCommand":["npm","test"],"evidence":[],"children":[]},
+    {"id":"4","description":"The receiving institution accepts the transfer","status":"NOT_STARTED","implementation":"","verificationCommand":["npm","test"],"evidence":[],"children":[]},
+    {"id":"5","description":"External evidence confirms delivery","status":"NOT_STARTED","implementation":"","verificationCommand":["npm","test"],"evidence":[],"children":[]}
+  ]
+}

@@ -18,7 +18,7 @@ test('default: manual download, nothing configured to submit, no secrets in view
   assert.equal(v.configured, false);
   assert.equal(v.adapters.paypal_capability_only.paypal_authority, false);
   assert.equal(v.adapters.paypal_capability_only.submits, false);
-  assert.equal(v.adapters.ach_nacha_sftp.transport_implemented, false);
+  assert.equal(v.adapters.ach_nacha_sftp.transport_implemented, true);
   assert.throws(() => buildRailSubmission({}, packet),
     /WELCOME_RAIL_ADAPTER_NOT_CONFIGURED/);
   assert.throws(() => buildRailSubmission(
