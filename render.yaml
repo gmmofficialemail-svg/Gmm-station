@@ -34,7 +34,7 @@ services:
         sync: false
       - key: GMM_OWNER_PIN
         sync: false
-      - key: GMM_EVIDENCE_TRUSTED_FINGERPRINTS
+      - key: GMM_WELCOME_EVIDENCE_APPROVER_URL
         sync: false
       # Welcome rail adapters (v38): names only, values set in
       # Render env. GMM_WELCOME_RAIL_ADAPTER selects manual_nacha_

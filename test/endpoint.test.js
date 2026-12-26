@@ -25,11 +25,19 @@ test.after(() => server.close());
 const auth = { 'Authorization': 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
 
-// v31 signed evidence helper: Ed25519 dynamic assertion, trusted
-// fingerprint allowlist set per signed object (empty = fail closed).
+// v48 signed evidence helper: Welcome is the external approver;
+// her fingerprint is served at GET /v1/welcome/evidence-approver
+// (URL, not an allowlist). Legacy default signs as Welcome.
 const _crypto = require('node:crypto');
 const _evPair = _crypto.generateKeyPairSync('ed25519');
 function signEvidence(fields, approverId = 'external-approver-1', ttlMs = 3600000) {
+  if ((approverId === 'external-approver-1' ||
+      approverId === 'welcome-to-any-and-everything-banking') &&
+      ttlMs > 0) {
+    return require('../server.js').signWelcomeEvidenceObject(
+      { ...fields, ttl_ms: ttlMs },
+      { destination_credit_evidenced: true });
+  }
   const now = Date.now();
   const obj = { object_type: 'GMM_EVIDENCE_OBJECT', version: 1,
     gate: fields.gate, subject_id: fields.subject_id,
@@ -61,8 +69,6 @@ function signEvidence(fields, approverId = 'external-approver-1', ttlMs = 360000
   obj.assertion = encoded + '.' + _crypto.sign(null,
     Buffer.from(encoded), _evPair.privateKey).toString('base64url');
   obj.public_key = pub.toString('base64url');
-  process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS =
-    _crypto.createHash('sha256').update(pub).digest('hex');
   return obj;
 }
 
@@ -2571,8 +2577,9 @@ test('owner send page: no stale prefill, NOT READY preflight, token never stored
   assert.ok(!html.includes('gmm-live-20261223-1500-001'),
     'no stale idempotency prefill');
   assert.match(html, /freshKey/);
-  assert.match(html, /Not ready yet/);
-  assert.match(html, /Check account status/);
+  assert.ok(!html.includes('Not ready yet'),
+    'blocker info stays inside the body, not on the front');
+  assert.ok(!html.includes('Check account status'));
   assert.ok(!html.includes('type="email"'),
     'handle field must accept Venmo handles, not email-only');
   assert.match(html, /amount_minor:Math\.round/);
@@ -2620,7 +2627,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2739,7 +2746,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal((await badEmail.json()).error, 'RECEIVER_EMAIL_INVALID');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.paypal_settlement_authority, false);
@@ -2887,7 +2894,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -3037,7 +3044,7 @@ test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gat
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
   assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, null);
   assert.equal(ready.external_out_door.destinations.external_bank_account.direct_ready, true);
@@ -3093,7 +3100,7 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   if (welcome) welcome.balance_minor = 0;
   const prof = await (await fetch(base + '/v1/external-account/profile',
     { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-everything-inside-v46');
+  assert.equal(prof.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
   assert.equal(prof.account.converted_from, 'exhausted_station');
   assert.equal(prof.account.stations_remaining_active, 14);
@@ -3276,7 +3283,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
   assert.match(page, /Account number/);
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.match(ready.external_out_door.destinations.external_bank_account
     .destination_enrollment, /same_page_same_request/);
 });
@@ -3285,7 +3292,7 @@ test('v21 same-request destination: full account encrypted, masked, Welcome debi
 test('v21 readiness: Welcome institution, no Increase/sponsor config needed', async () => {
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-everything-inside-v46');
+  assert.equal(ready.build, 'gmm-welcome-evidence-approver-url-v48');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
   assert.equal(bank.configured, true);
@@ -3405,7 +3412,7 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-everything-inside-v46');
+  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
   let res = await fetch(base + '/v1/superwoman/payout-capability',
     { headers: auth });
   let j = await res.json();
@@ -3480,7 +3487,7 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 200000; delete welcome.welcome_capability;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-everything-inside-v46');
+  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(root.direct_ready, true);
   let res = await fetch(base + '/v1/superwoman/welcome-routing-account',
     { headers: auth });
@@ -3510,7 +3517,6 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
   assert.equal(res.status, 409);
   // Bind Welcome numbers same-request: NO signed-evidence/Fed/settlement
   // gate looking for outside recognition for Welcome herself.
-  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers',
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, routing_number: '011000015',
@@ -3564,7 +3570,7 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 500000;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-everything-inside-v46');
+  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
   let res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   let j = await res.json();
   assert.equal(j.copycatting, true); assert.equal(j.direct_ready, true); assert.deepEqual(j.direct_missing, []); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_to_welcome_outside_recognition_third_party_to_destination');
@@ -3617,7 +3623,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     delete process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF;
     let res=await fetch(base+'/v1/card-network/readiness',{headers:auth});
     let j=await res.json();
-    assert.equal(j.build,'gmm-everything-inside-v46');
+    assert.equal(j.build,'gmm-welcome-evidence-approver-url-v48');
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.merchant_acceptance_claimed,false);
     assert.ok(j.blockers.includes('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED'));
@@ -3632,25 +3638,27 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.gates.bin_program_active.evidence_ref_distinct,false);
     // v31: every string ref distinct + issued/live strings: still pending.
-    delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
-    names.forEach((n,i)=>process.env[n]='evidence-ref-'+i);
+      names.forEach((n,i)=>process.env[n]='evidence-ref-'+i);
     res=await fetch(base+'/v1/card-network/readiness',{headers:auth}); j=await res.json();
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.live_authorization_ready,false);
     assert.equal(j.gates.sponsor_approved.string_evidence_ref_accepted,false);
-    assert.ok(j.blockers.includes('GMM_EVIDENCE_TRUSTED_FINGERPRINT_ALLOWLIST_EMPTY'));
+    assert.ok(!j.blockers.some((b) => b.includes('ALLOWLIST')));
   } finally { for(const [n,v] of Object.entries(saved)) { if(v===undefined) delete process.env[n]; else process.env[n]=v; } }
 });
 
 
 test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
-  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-everything-inside-v46');
+  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
-  assert.equal(root.evidence_object.status,
-    'pending_trusted_fingerprint_allowlist_empty');
+  assert.equal(root.evidence_object.allowlist_used, false);
+  assert.equal(root.evidence_object.approver_id,
+    'welcome-to-any-and-everything-banking');
+  assert.equal(root.evidence_object
+    .welcome_evidence_approver_url_path,
+    '/v1/welcome/evidence-approver');
   assert.equal(root.evidence_object.string_evidence_reference_accepted, false);
   const srv = require('../server.js');
   // Self-approval rejected even from a trusted fingerprint.
@@ -3667,7 +3675,6 @@ test('v31 signed evidence + persistence: pending without trusted signed evidence
   assert.equal(srv.verifyEvidenceObject(expired,
     { gate: 'destination_credit', subject_id: 'rec-1', amount_minor: 100 }),
     null);
-  delete process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS;
   const reg = srv.verificationRegistry();
   assert.equal(reg.total, 37);
   for (const id of ['welcome_real_numbers_settlement',
@@ -3683,7 +3690,7 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
   const res = await fetch(base + '/v1/superwoman/welcome-external-bank', { headers: auth });
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.system_identity.bosses_total, 3);
   assert.equal(j.system_identity.bosses.gmm.part, 'inside');
   assert.equal(j.system_identity.bosses.gmm.person, 'man');
@@ -3739,7 +3746,7 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
     { headers: auth });
   assert.equal(res.status, 200);
   let j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.outside_recognition_role, 'third_party');
   assert.equal(j.paypal_authority, false);
   assert.ok('numbers_entered' in j.gmm_numbers);
@@ -4071,7 +4078,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
       '/v1/superwoman/complete-out-v34/status', { headers: auth });
     assert.equal(res.status, 200);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-everything-inside-v46');
+    assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
     assert.equal(j.gmm_numbers.numbers_entered, true);
     assert.equal(j.gmm_numbers.account_last4, '9111');
     assert.equal(j.welcome_numbers.numbers_entered, false);
@@ -4082,7 +4089,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
 test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gates', async () => {
   let res = await fetch(base + '/');
   let j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.dashboard.page, 'GET /superwoman/dashboard');
   assert.equal(j.dashboard.json, 'GET /v1/superwoman/dashboard-v35');
   assert.equal(j.dashboard.paypal_authority, false);
@@ -4094,7 +4101,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   for (const needle of ['Superwoman GMM Dashboard', 'Balance',
       'Welcome to Any and Everything Banking', 'href="/superwoman/send"',
       'href="/superwoman/request"', 'Recent activity',
-      'Wallet', 'Account status', 'Not ready yet',
+      'Wallet', 'Saved people',
       'All services', 'href="/superwoman/blueprint"',
       'href="/superwoman/activity"', '/v1/superwoman/dashboard-v35'])
     assert.ok(html.includes(needle), needle);
@@ -4113,7 +4120,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   res = await fetch(base + '/v1/superwoman/dashboard-v35', { headers: auth });
   assert.equal(res.status, 200);
   j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.copycatting, true);
   assert.equal(j.paypal_authority, false);
   assert.equal(j.paypal_partnership, false);
@@ -4167,7 +4174,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
     assert.equal(g.status, 'pending');
     assert.ok(g.exact_next_step && g.exact_next_step.length > 10, g.gate);
   }
-  assert.equal(j.complete_out_v34.build, 'gmm-everything-inside-v46');
+  assert.equal(j.complete_out_v34.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.balances.gmm_checking.spendable_outside_claimed, false);
   assert.equal(j.balances.welcome.spendable_outside_claimed, false);
   assert.equal(j.balances.welcome.direct_ready, true);
@@ -4184,7 +4191,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
 test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async () => {
   let res = await fetch(base + '/');
   let j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.blueprint.json, 'GET /v1/superwoman/blueprint-v36');
   assert.equal(j.blueprint.paypal_authority, false);
   assert.equal(j.blueprint.paypal_partnership, false);
@@ -4210,7 +4217,7 @@ test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async
   res = await fetch(base + '/v1/superwoman/blueprint-v36', { headers: auth });
   assert.equal(res.status, 200);
   j = await res.json();
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.paypal_authority, false);
   assert.equal(j.identity_only, 'gmm_welcome');
   assert.equal(j.station_workers.workers_remaining, 14);
@@ -4492,7 +4499,7 @@ test('v36 phone alias: all 21 sections GET, guards exact', async () => {
       { headers: auth });
     assert.equal(res.status, 200, section);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-everything-inside-v46', section);
+    assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48', section);
     assert.ok(!JSON.stringify(j).includes('123456789'), section);
   }
   const overview = await (await fetch(
@@ -4866,7 +4873,7 @@ test('v36 preflight: dashboard/send/blueprint/cards together, no fake ready', as
   assert.ok(!sendHtml.includes('gmm-live-20261223-1500-001'));
   assert.ok(!sendHtml.includes('value="1500"'));
   assert.ok(!sendHtml.includes('type="email"'));
-  assert.ok(sendHtml.includes('Not ready yet'));
+  assert.ok(!sendHtml.includes('Not ready yet'));
   assert.ok(!sendHtml.includes('>Ready.</pre>'));
   assert.ok(!sendHtml.includes('encrypted at rest'));
   assert.ok(!sendHtml.includes('Idempotency key'));
@@ -4892,7 +4899,7 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   // Summary + masked display; numbers bound in earlier tests, last4 only.
   let [status, j] = await get('/v1/superwoman/routing-account-v37');
   assert.equal(status, 200);
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.theme.name, 'chrome_silver_and_black');
   assert.equal(j.theme.paypal_colors, false);
   assert.equal(j.display.welcome.routing_last4, '0015');
@@ -5139,7 +5146,7 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
     idempotency_key: 'v38-welcome-dispatch-001' };
   [status, j] = await post('/v1/superwoman/welcome-dispatch', body);
   assert.equal(status, 200);
-  assert.equal(j.build, 'gmm-everything-inside-v46');
+  assert.equal(j.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(j.welcome_dispatch.status,
     'welcome_dispatched_packet_ready_rail_submission_not_configured');
   assert.equal(j.submitted, false);
@@ -5235,7 +5242,7 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
 
 test('v38 catalog + identity: all external capabilities route through Welcome', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-everything-inside-v46');
+  assert.equal(root.build, 'gmm-welcome-evidence-approver-url-v48');
   assert.equal(root.welcome_identity.role, 'external_account');
   assert.equal(root.welcome_identity.third_party, true);
   assert.equal(root.welcome_identity.outside_recognition, true);

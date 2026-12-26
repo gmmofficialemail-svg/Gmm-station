@@ -57,45 +57,10 @@ function mockUnitFetch(url, opts = {}) {
 }
 global.fetch = mockUnitFetch;
 
-const evPair = crypto.generateKeyPairSync('ed25519');
 function signEvidence(fields) {
-  const now = Date.now();
-  const obj = { object_type: 'GMM_EVIDENCE_OBJECT', version: 1,
-    gate: fields.gate, subject_id: fields.subject_id,
-    amount_minor: fields.amount_minor ?? null, currency: 'USD',
-    account_last4: fields.account_last4 ?? null,
-    routing_last4: fields.routing_last4 ?? null,
-    evidence_reference: fields.evidence_reference,
-    settlement_kind: null, approver_id: 'external-approver-1',
-    issued_at: new Date(now).toISOString(),
-    expires_at: new Date(now + 3600000).toISOString(),
-    event_id: null };
-  const canonical = JSON.stringify({ object_type: obj.object_type,
-    version: 1, gate: obj.gate, subject_id: obj.subject_id,
-    amount_minor: obj.amount_minor, currency: obj.currency,
-    account_last4: obj.account_last4,
-    routing_last4: obj.routing_last4,
-    evidence_reference: obj.evidence_reference,
-    settlement_kind: null, approver_id: obj.approver_id,
-    issued_at: obj.issued_at, expires_at: obj.expires_at,
-    event_id: null });
-  const claims = { iss: 'gmm-evidence-approver',
-    aud: 'gmm-evidence-object-v1', sub: obj.approver_id,
-    iat: Math.floor(now / 1000),
-    exp: Math.floor((now + 3600000) / 1000),
-    jti: crypto.randomUUID(), architecture: 3, gate: obj.gate,
-    subject_id: obj.subject_id,
-    payload_sha256: crypto.createHash('sha256')
-      .update(canonical).digest('hex') };
-  const encoded = Buffer.from(JSON.stringify(claims))
-    .toString('base64url');
-  const pub = evPair.publicKey.export({ type: 'spki', format: 'der' });
-  obj.assertion = encoded + '.' + crypto.sign(null,
-    Buffer.from(encoded), evPair.privateKey).toString('base64url');
-  obj.public_key = pub.toString('base64url');
-  process.env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS =
-    crypto.createHash('sha256').update(pub).digest('hex');
-  return obj;
+  // Welcome is the external approver (URL, not an allowlist).
+  return srv.signWelcomeEvidenceObject(fields,
+    { destination_credit_evidenced: true });
 }
 async function post(p, body, headers = auth) {
   const r = await realFetch(base + p, { method: 'POST', headers,

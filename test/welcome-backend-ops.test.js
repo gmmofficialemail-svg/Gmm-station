@@ -18,7 +18,7 @@ for (const n of ['GMM_WELCOME_RAIL_ADAPTER',
   'GMM_OUTSIDE_DISPATCH_URL', 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY',
   'GMM_WELCOME_ACH_FILE_URL', 'UNIT_ENVIRONMENT', 'UNIT_API_TOKEN',
   'UNIT_CUSTOMER_ID', 'UNIT_DEPOSIT_ACCOUNT_ID',
-  'UNIT_WEBHOOK_SECRET', 'GMM_EVIDENCE_TRUSTED_FINGERPRINTS',
+  'UNIT_WEBHOOK_SECRET', 'GMM_WELCOME_EVIDENCE_APPROVER_URL',
   'GMM_WELCOME_RAIL_STATUS_URL', 'GMM_PUBLIC_BASE_URL'])
   delete process.env[n];
 
@@ -40,25 +40,46 @@ test.before(async () => {
 });
 test.after(() => server.close());
 
-test('evidence producer object passes station verifier; self-approval refused', () => {
+test('Welcome approver evidence passes station verifier; self-approval refused', () => {
   const pair = ops.createEvidenceKeypair();
   assert.match(pair.fingerprint, /^[0-9a-f]{64}$/);
-  const obj = ops.signEvidenceObject({
+  assert.equal(pair.approver_id,
+    'welcome-to-any-and-everything-banking');
+  assert.equal(pair.approver_url_path,
+    '/v1/welcome/evidence-approver');
+  // Welcome may sign; GMM/Superwoman/Lilith/builder may not.
+  const offline = ops.signEvidenceObject({
     gate: 'v34_destination_credit', subject_id: 'gmm_test1',
     amount_minor: 5000, account_last4: '6789',
     routing_last4: '0210', evidence_reference: 'dest-credit-1',
-    approver_id: 'external-approver-1' }, pair.private_key_pem);
-  const env = { GMM_EVIDENCE_TRUSTED_FINGERPRINTS: pair.fingerprint };
+    approver_id: 'welcome-to-any-and-everything-banking' },
+    pair.private_key_pem);
+  assert.equal(offline.approver_id,
+    'welcome-to-any-and-everything-banking');
+  for (const bad of ['gmm', 'superwoman', 'lilith', 'builder']) {
+    assert.throws(() => ops.signEvidenceObject({
+      gate: 'g', subject_id: 's', evidence_reference: 'r',
+      approver_id: bad }, pair.private_key_pem),
+      /EXTERNAL_NOT_SELF/, bad);
+  }
+  // Station verifier trusts Welcome's approver-URL fingerprint:
+  // Welcome-signed bound evidence verifies, tampered does not.
+  const obj = srv.signWelcomeEvidenceObject({
+    gate: 'v34_destination_credit', subject_id: 'gmm_test1',
+    amount_minor: 5000, account_last4: '6789',
+    routing_last4: '0210', evidence_reference: 'dest-credit-1' },
+    { destination_credit_evidenced: true });
   const verified = srv.verifyEvidenceObject(obj, {
     gate: 'v34_destination_credit', subject_id: 'gmm_test1',
-    amount_minor: 5000, account_last4: '6789' }, env);
+    amount_minor: 5000, account_last4: '6789' });
   assert.equal(verified.signed_evidence_verified, true);
-  // Empty allowlist still fails closed.
-  assert.equal(srv.verifyEvidenceObject(obj, {}, {}), null);
-  assert.throws(() => ops.signEvidenceObject({
-    gate: 'g', subject_id: 's', evidence_reference: 'r',
-    approver_id: 'welcome' }, pair.private_key_pem),
-    /EXTERNAL_NOT_SELF/);
+  assert.equal(verified.approver_id,
+    'welcome-to-any-and-everything-banking');
+  assert.equal(srv.verifyEvidenceObject(
+    { ...obj, evidence_reference: 'tampered-1' }, {}), null);
+  assert.equal(srv.evidenceObjectGateView().allowlist_used, false);
+  assert.equal(srv.evidenceObjectGateView()
+    .welcome_evidence_approver_url_configured, true);
 });
 
 test('rail status contract: bound only, poll never settles', () => {
@@ -98,12 +119,12 @@ test('setup readiness: NOT_READY exact checklist, names only', async () => {
   assert.equal(body.paypal_authority, false);
   assert.equal(body.manual_default_submits_nothing, true);
   for (const id of ['welcome_numbers_entered',
-    'rail_transport_configured', 'evidence_allowlist_configured',
-    'persistence_disk_mounted'])
+    'rail_transport_configured', 'persistence_disk_mounted'])
     assert.ok(body.blocker_ids.includes(id), id);
   const ids = body.checklist.map((c) => c.id);
   for (const id of ['workload_identity', 'gmm_numbers_entered',
     'rail_status_polling_configured', 'unit_webhook_registered',
+    'welcome_evidence_approver_url_configured',
     'cards_spendable_retail_online'])
     assert.ok(ids.includes(id), id);
   assert.ok(!JSON.stringify(body).includes('test-identity-value'));

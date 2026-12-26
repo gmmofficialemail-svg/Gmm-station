@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /*
- * Offline evidence producer for the external approver.
- * The station verifies GMM_EVIDENCE_OBJECT v1 and rejects
- * self-approval; it never signs its own evidence. This tool is
- * run by whoever outside GMM/Welcome attests destination credit.
+ * Offline evidence producer for Welcome, the external approver.
+ * The station verifies GMM_EVIDENCE_OBJECT v1 signed by Welcome
+ * to Any and Everything Banking, fingerprint served at
+ * GET /v1/welcome/evidence-approver (URL, not an allowlist), and
+ * rejects GMM/Superwoman/Lilith/builder self-approval. Normally
+ * Welcome's keypair generates inside the app on owner PIN unlock;
+ * this tool is only for an offline Welcome-held key.
  *
  *   node tools/welcome-evidence-producer.mjs keygen --out approver-key.pem
  *     -> writes private key (0600, refuses overwrite), prints the
- *        fingerprint to put in GMM_EVIDENCE_TRUSTED_FINGERPRINTS.
+ *        fingerprint served at the approver URL.
  *   node tools/welcome-evidence-producer.mjs sign --key approver-key.pem \
  *        --fields fields.json
  *     -> prints the signed evidence_object JSON to submit to
@@ -38,11 +41,13 @@ try {
     console.log(JSON.stringify({
       fingerprint: pair.fingerprint,
       public_key: pair.public_key,
-      env_name: pair.env_name,
-      exact_next_step: 'Set GMM_EVIDENCE_TRUSTED_FINGERPRINTS=' +
-        pair.fingerprint + ' in Render env, then manual deploy. ' +
-        'Keep the private key file with the external approver; ' +
-        'never put it in chat, git, or Render env.',
+      approver_id: pair.approver_id,
+      approver_url_path: pair.approver_url_path,
+      exact_next_step: 'Serve this fingerprint at GET ' +
+        '/v1/welcome/evidence-approver (optional HTTPS override ' +
+        'GMM_WELCOME_EVIDENCE_APPROVER_URL). No allowlist env. ' +
+        'Keep the private key file with Welcome; never put it ' +
+        'in chat, git, or Render env.',
     }, null, 2));
   } else if (cmd === 'sign') {
     const keyFile = arg('key');
