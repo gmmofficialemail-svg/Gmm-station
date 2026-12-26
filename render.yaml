@@ -27,13 +27,55 @@ services:
         sync: false
       - key: GMM_EVIDENCE_TRUSTED_FINGERPRINTS
         sync: false
-      # Outside dispatch (v34): names only, values set in Render env.
-      # URL must be public HTTPS; signing key signs the dispatch body
-      # (HMAC-SHA256). Unset = exact OUTSIDE_DISPATCH_NOT_CONFIGURED
-      # blocker, nothing submitted.
+      # Welcome rail adapters (v38): names only, values set in
+      # Render env. GMM_WELCOME_RAIL_ADAPTER selects manual_nacha_
+      # download (default, server submits nothing), ach_nacha_https,
+      # generic_bank_api, venmo_ach_direct_deposit, unit_ach (Unit
+      # rail underneath Welcome; Welcome remains external account),
+      # or paypal_capability_only (never submits). URLs must be public HTTPS;
+      # HMAC signs timestamp.body. Unset = packet-ready Nacha
+      # download, never submitted/settled. Legacy GMM_OUTSIDE_
+      # DISPATCH_* map to generic_bank_api. Loopback test opt-in is
+      # deliberately NOT declared here (never set it on Render).
+      - key: GMM_WELCOME_RAIL_ADAPTER
+        sync: false
+      - key: GMM_WELCOME_ACH_FILE_URL
+        sync: false
+      - key: GMM_WELCOME_ACH_SIGNING_KEY
+        sync: false
+      - key: GMM_WELCOME_ACH_BEARER_TOKEN
+        sync: false
+      - key: GMM_WELCOME_BANK_API_URL
+        sync: false
+      - key: GMM_WELCOME_BANK_API_SIGNING_KEY
+        sync: false
+      - key: GMM_WELCOME_BANK_API_BEARER_TOKEN
+        sync: false
+      - key: GMM_WELCOME_NACHA_COMPANY_ID
+        sync: false
+      - key: GMM_WELCOME_NACHA_COMPANY_NAME
+        sync: false
+      - key: GMM_WELCOME_NACHA_SEC_CODE
+        sync: false
+      - key: GMM_WELCOME_NACHA_ENTRY_DESCRIPTION
+        sync: false
+      - key: GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS
+        sync: false
+      - key: GMM_WELCOME_RAIL_TIMEOUT_MS
+        sync: false
       - key: GMM_OUTSIDE_DISPATCH_URL
         sync: false
       - key: GMM_OUTSIDE_DISPATCH_SIGNING_KEY
         sync: false
       - key: GMM_OUTSIDE_DISPATCH_TIMEOUT_MS
+        sync: false
+      - key: UNIT_ENVIRONMENT
+        sync: false
+      - key: UNIT_API_TOKEN
+        sync: false
+      - key: UNIT_CUSTOMER_ID
+        sync: false
+      - key: UNIT_DEPOSIT_ACCOUNT_ID
+        sync: false
+      - key: UNIT_WEBHOOK_SECRET
         sync: false
