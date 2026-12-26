@@ -14,7 +14,7 @@ This repository includes a fail-closed completion gate and a bounded AI-builder 
 4. Configure all verification and project test commands as argv arrays, never shell strings.
 5. Set `builder.command` to an installed, owner-approved CLI that accepts the prompt on standard input. No AI vendor or provider is bundled or added.
 6. Add only necessary environment variable names to `builder.envAllowlist`. Secrets are not inherited unless explicitly allowlisted.
-7. Run `npm run completion:seal`. Review the entire hierarchy, copy the digest to `scopeSha256`, and set `approvedScope` to `true`. Changes to IDs, descriptions, or hierarchy invalidate the fingerprint and require owner review.
+7. Run `npm run completion:seal`. Review the entire hierarchy, copy the digest to `scopeSha256`, and set `approvedScope` to `true`. The fingerprint binds the project name, complete task hierarchy, task verification commands, project test commands, builder executable and builder environment allowlist. Changing any of those requires owner review and resealing.
 
 ## Commands
 - `npm run completion:check`: validate scope, implementation paths, evidence files and SHA-256 hashes, task verification commands, and project tests.
@@ -31,3 +31,4 @@ The gate writes `project-completion-report.json` and exits non-zero unless every
 - The configured builder executable is trusted code. Run it in an isolated development workspace with least privilege; do not allowlist production secrets.
 - A passing gate verifies declared files and commands; independent review must still confirm the original scope is complete and evidence actually proves the requirements.
 - The tool itself does not deploy. Deployment is a separate owner-authorized action.
+- No builder/provider/vendor is bundled or added by this implementation.
