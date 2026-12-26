@@ -25,6 +25,13 @@ services:
         value: /var/data
       - key: GMM_WORKLOAD_IDENTITY
         sync: false
+      # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.
+      # GMM_OWNER_PIN_HASH preferred (scrypt$saltB64$hashB64);
+      # GMM_OWNER_PIN is the plain Render-secret alternative.
+      - key: GMM_OWNER_PIN_HASH
+        sync: false
+      - key: GMM_OWNER_PIN
+        sync: false
       - key: GMM_EVIDENCE_TRUSTED_FINGERPRINTS
         sync: false
       # Welcome rail adapters (v38): names only, values set in

@@ -1,0 +1,69 @@
+'use strict';
+/* PIN, not sign-in: mocked/local only, no money. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
+process.env.GMM_STATION_DATA_FILE = path.join(
+  fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-pin-')), 'data.json');
+const salt = crypto.randomBytes(16);
+process.env.GMM_OWNER_PIN_HASH = 'scrypt$' + salt.toString('base64') +
+  '$' + crypto.scryptSync('2468', salt, 32).toString('base64');
+delete process.env.GMM_OWNER_PIN;
+
+const { server } = require('../server.js');
+let base;
+test.before(async () => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = 'http://127.0.0.1:' + server.address().port;
+});
+test.after(() => server.close());
+
+async function unlock(pin) {
+  const r = await fetch(base + '/v1/superwoman/pin-unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }) });
+  return [r.status, await r.json()];
+}
+
+test('pages ask PIN, never Sign-in', async () => {
+  for (const p of ['/superwoman/dashboard', '/superwoman/send',
+    '/superwoman/cards', '/superwoman/request',
+    '/superwoman/activity', '/superwoman/wallet',
+    '/superwoman/blueprint', '/superwoman/routing-account']) {
+    const html = await (await fetch(base + p)).text();
+    assert.ok(!html.includes('Sign-in'), p + ' still says Sign-in');
+    assert.ok(html.includes('>PIN<') || html.includes('<b>PIN</b>'),
+      p + ' missing PIN label');
+    assert.ok(html.includes('pin-unlock'), p + ' missing PIN unlock');
+  }
+});
+
+test('correct PIN unlocks a session that authorizes reads', async () => {
+  const [status, body] = await unlock('2468');
+  assert.equal(status, 200);
+  assert.equal(body.unlocked, true);
+  assert.ok(body.session_token);
+  const r = await fetch(base + '/v1/superwoman/dashboard-v35', {
+    headers: { Authorization: 'Bearer ' + body.session_token } });
+  assert.equal(r.status, 200);
+});
+
+test('wrong PIN and forged session are refused', async () => {
+  const [status, body] = await unlock('9999');
+  assert.equal(status, 401);
+  assert.equal(body.error, 'PIN_NOT_ACCEPTED');
+  const r = await fetch(base + '/v1/superwoman/dashboard-v35', {
+    headers: { Authorization: 'Bearer pin1.9999999999.x.forged' } });
+  assert.equal(r.status, 401);
+});
+
+test('workload identity still works for phone/machine', async () => {
+  const r = await fetch(base + '/v1/superwoman/dashboard-v35', {
+    headers: { Authorization: 'Bearer test-identity-value' } });
+  assert.equal(r.status, 200);
+});

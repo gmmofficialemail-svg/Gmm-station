@@ -3775,6 +3775,17 @@ const GMM_PAGE_NAV =
   '<a href="/superwoman/cards">Cards</a>' +
   '<a href="/superwoman/routing-account">Account</a>' +
   '<a href="/superwoman/blueprint">More</a></nav>';
+const GMM_PIN_UNLOCK_JS =
+  'var pinSession="";' +
+  'async function unlockPin(){if(pinSession)return pinSession;' +
+  'var pinEl=document.getElementById("token");var pin=pinEl.value;' +
+  'var r=await fetch("/v1/superwoman/pin-unlock",{method:"POST",' +
+  'headers:{"Content-Type":"application/json"},' +
+  'body:JSON.stringify({pin:pin})});' +
+  'var j=await r.json().catch(function(){return {};});' +
+  'pinEl.value="";' +
+  'if(!r.ok||!j.session_token)throw new Error(j.message||"PIN not accepted");' +
+  'pinSession=j.session_token;return pinSession;}';
 function handleSuperwomanDashboardPage(req, res) {
   const byCategory = {};
   for (const [id, m] of Object.entries(V27_MODULES)) {
@@ -3791,8 +3802,8 @@ function handleSuperwomanDashboardPage(req, res) {
   GMM_PAGE_NAV + '<main>' +
   '<h1>Home</h1>' +
   '<p>Balance, Send, Request, Wallet, Activity, and Cards.</p>' +
-  '<div class="card"><label for="token"><b>Sign-in</b></label>' +
-  '<input id="token" type="password" autocomplete="off">' +
+  '<div class="card"><label for="token"><b>PIN</b></label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
   '<button id="load" type="button">Show balance</button></div>' +
   '<div class="grid">' +
   '<section class="card"><h2>Balance</h2><div class="balance" id="gmmbalance">Load to show</div>' +
@@ -3811,12 +3822,12 @@ function handleSuperwomanDashboardPage(req, res) {
   '<h2 id="capabilities">Capabilities (' + Object.keys(V27_MODULES).length + ')</h2>' +
   '<div class="grid">' + capHtml + '</div>' +
   '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
-  'var out=document.getElementById("out");' +
+  'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"not in ledger (not invented)":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
   'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Numbers not entered yet (not invented)";}' +
   'document.getElementById("load").onclick=async function(){try{' +
-  'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+document.getElementById("token").value}});' +
+  'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+await unlockPin()}});' +
   'var j=await r.json();out.textContent=((j.preflight||{}).display||{}).status_label||"Not ready yet";' +
   'if(!j.balances)return;' +
   'document.getElementById("gmmbalance").textContent=money(j.balances.gmm_checking.balance_minor);' +
@@ -6037,15 +6048,15 @@ function v36PageShell(title, bodyHtml, script) {
   '</style></head><body>' +
   GMM_PAGE_NAV + '<main>' +
   '<h1>' + title + '</h1>' +
-  '<div class="card"><label for="token">Sign-in</label>' +
-  '<input id="token" type="password" autocomplete="off"></div>' +
+  '<div class="card"><label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN"></div>' +
   bodyHtml + '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
-  'var out=document.getElementById("out");' +
+  'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
-  'function authHeaders(){return {"Authorization":"Bearer "+document.getElementById("token").value,"Content-Type":"application/json"};}' +
+  'async function authHeaders(){return {"Authorization":"Bearer "+await unlockPin(),"Content-Type":"application/json"};}' +
   'function idem(){return "bp-"+Date.now()+"-"+Math.random().toString(16).slice(2,12);}' +
-  'async function call(method,path,body){var r=await fetch(path,{method:method,headers:authHeaders(),body:body?JSON.stringify(body):undefined});var j=await r.json().catch(function(){return {};});out.textContent=JSON.stringify({http_status:r.status,result:j},null,2);return {status:r.status,body:j};}' +
+  'async function call(method,path,body){var r=await fetch(path,{method:method,headers:await authHeaders(),body:body?JSON.stringify(body):undefined});var j=await r.json().catch(function(){return {};});out.textContent=JSON.stringify({http_status:r.status,result:j},null,2);return {status:r.status,body:j};}' +
   script + '</script></body></html>';
   return html;
 }
@@ -6397,6 +6408,86 @@ function redactSensitive(value) {
     .replace(/\b\d{9,17}\b/g, '[redacted-number]')
     .slice(0, 300);
 }
+
+// Owner PIN unlock: the app/station asks for a PIN, not a sign-in.
+// PIN is verified server-side against GMM_OWNER_PIN_HASH (preferred,
+// scrypt$saltB64$hashB64) or GMM_OWNER_PIN (Render secret env only,
+// never in code/chat/logs). A correct PIN gets a short-lived session
+// token HMAC-signed with the workload identity; pages use that token
+// internally. The workload identity itself is never typed by Lilith.
+const pinFailures = new Map();
+function pinSessionSecret() {
+  return process.env.GMM_WORKLOAD_IDENTITY || '';
+}
+function issuePinSession() {
+  const exp = Math.floor(Date.now() / 1000) + 15 * 60;
+  const nonce = crypto.randomBytes(12).toString('base64url');
+  const payload = 'pin1.' + exp + '.' + nonce;
+  const sig = crypto.createHmac('sha256', pinSessionSecret())
+    .update(payload).digest('base64url');
+  return { session_token: payload + '.' + sig, expires_in_seconds: 900 };
+}
+function pinSessionValid(token) {
+  const secret = pinSessionSecret();
+  if (!secret || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 4 || parts[0] !== 'pin1') return false;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp * 1000 < Date.now()) return false;
+  const payload = parts.slice(0, 3).join('.');
+  const sig = crypto.createHmac('sha256', secret)
+    .update(payload).digest('base64url');
+  return tokenMatches(parts[3], sig);
+}
+function ownerPinMatches(pin) {
+  const hashEnv = process.env.GMM_OWNER_PIN_HASH || '';
+  if (hashEnv) {
+    const parts = hashEnv.split('$');
+    if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+    try {
+      const salt = Buffer.from(parts[1], 'base64');
+      const expected = Buffer.from(parts[2], 'base64');
+      if (!salt.length || !expected.length) return false;
+      const actual = crypto.scryptSync(String(pin), salt, expected.length);
+      return crypto.timingSafeEqual(actual, expected);
+    } catch { return false; }
+  }
+  const pinEnv = process.env.GMM_OWNER_PIN || '';
+  return !!pinEnv && tokenMatches(String(pin), pinEnv);
+}
+function pinConfigured() {
+  return !!(process.env.GMM_OWNER_PIN_HASH || process.env.GMM_OWNER_PIN);
+}
+async function handlePinUnlock(req, res) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const recent = (pinFailures.get(ip) || [])
+    .filter((t) => now - t < 5 * 60_000);
+  if (recent.length >= 10) {
+    return sendJson(res, 429, { error: 'RATE_LIMITED',
+      message: 'Too many PIN tries. Wait a few minutes.' },
+      { 'Retry-After': '300' });
+  }
+  if (!pinSessionSecret()) {
+    return sendJson(res, 503, { error: 'STATION_NOT_CONFIGURED',
+      message: 'Station is not configured yet.' });
+  }
+  if (!pinConfigured()) {
+    return sendJson(res, 503, { error: 'PIN_NOT_SET',
+      message: 'PIN is not set on the station yet.' });
+  }
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const pin = String(body.pin || '');
+  if (!/^\d{4,12}$/.test(pin) || !ownerPinMatches(pin)) {
+    recent.push(now); pinFailures.set(ip, recent);
+    return sendJson(res, 401, { error: 'PIN_NOT_ACCEPTED',
+      message: 'PIN not accepted.' });
+  }
+  pinFailures.delete(ip);
+  return sendJson(res, 200, { unlocked: true, ...issuePinSession() });
+}
 const authFailures = new Map();
 function authorize(req, res) {
   const ip = clientIp(req);
@@ -6413,7 +6504,9 @@ function authorize(req, res) {
     return false;
   }
   const match = /^Bearer\s+(.+)$/.exec(req.headers.authorization || '');
-  if (!match || !tokenMatches(match[1].trim(), expected)) {
+  const presented = match ? match[1].trim() : '';
+  if (!match || !(tokenMatches(presented, expected) ||
+      pinSessionValid(presented))) {
     recent.push(now); authFailures.set(ip, recent);
     sendJson(res, 401, { error: 'UNAUTHORIZED' });
     return false;
@@ -15540,8 +15633,8 @@ function handleSuperwomanCardsPage(req, res) {
   '<title>Superwoman Cards</title><style>' + GMM_PAGE_CSS +
   '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Cards</h1>' +
   '<p>Your cards</p>' +
-  '<label for="token">Sign-in</label>' +
-  '<input id="token" type="password" autocomplete="off">' +
+  '<label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
   '<button id="load" type="button">Show cards</button><div id="cards"></div>' +
   '<label for="card">Card</label><select id="card">' +
   '<option value="virtual-debit">Virtual debit card</option>' +
@@ -15554,11 +15647,11 @@ function handleSuperwomanCardsPage(req, res) {
   '<button id="capture" type="button">Capture</button>' +
   '<button id="release" type="button">Release hold</button>' +
   '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
-  'var authId="";var out=document.getElementById("out");' +
+  'var authId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
-  'function headers(){return {"Content-Type":"application/json",' +
-  '"Authorization":"Bearer "+document.getElementById("token").value};}' +
-  'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
+  'async function headers(){return {"Content-Type":"application/json",' +
+  '"Authorization":"Bearer "+await unlockPin()};}' +
+  'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:await headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
   'function money(m){return m===null||m===undefined?"not in ledger":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
   'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div style=\\"border:3px solid #333;border-radius:16px;padding:20px;margin:18px 0;font-size:22px;line-height:1.5\\"><b style=\\"font-size:30px\\">"+c.label+"</b><br>Status: "+c.status+"<br>Token: "+c.token+"<br>Last 4: "+(c.last4||"not issued yet")+"<br>Card number / expiry / CVV: not issued yet — nothing fake to type at checkout<br>Spendable inside GMM: "+money(c.spendable_inside_gmm_minor)+(c.limit_minor?" (program limit "+money(c.limit_minor)+")":"")+"<br>Online checkout ready: "+(c.online_checkout_ready?"YES":"NO")+"<br>Missing for online checkout: "+(c.missing_for_online_checkout||[]).join(", ")+"</div>";});document.getElementById("cards").innerHTML=h;}' +
   'document.getElementById("load").onclick=async function(){var j=await call("/v1/superwoman/cards",null,"GET");renderCards(j.cards);};' +
@@ -15583,8 +15676,8 @@ function handleSuperwomanSendPage(req, res) {
   '<title>Superwoman Send</title><style>' + GMM_PAGE_CSS +
   '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Send</h1>' +
   '<p>Send from your GMM balance to a GMM account, email, Venmo handle, or external bank account through Welcome to Any and Everything Banking.</p>' +
-  '<label for="token">Sign-in</label>' +
-  '<input id="token" type="password" autocomplete="off">' +
+  '<label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
   '<div id="preflight" style="border:2px solid #050505;padding:12px;margin:16px 0">' +
   '<b>Not ready yet.</b> Checking your account…</div>' +
   '<button id="checkpreflight" type="button">Check account status</button>' +
@@ -15645,19 +15738,19 @@ function handleSuperwomanSendPage(req, res) {
   '<label for="cardgptoken">Google Pay card reference (optional)</label><input id="cardgptoken" type="password" autocomplete="off">' +
   '<button id="bindcard" type="button">Add card</button>' +
   '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
-  'var recordId="";var out=document.getElementById("out");' +
+  'var recordId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function freshKey(){return "gmm-send-"+Date.now()+"-"+Math.random().toString(36).slice(2,10);}' +
   'document.getElementById("idem").value=freshKey();' +
   'document.getElementById("newkey").onclick=function(){document.getElementById("idem").value=freshKey();};' +
-  'async function preflight(){var el=document.getElementById("preflight");try{var r=await fetch("/v1/superwoman/blueprint-v36/send",{headers:headers()});var j=await r.json();var pf=j.preflight||{};el.innerHTML="<b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+((pf.display||{}).items||[]).map(function(x){return "<br>- "+esc(x);}).join("");return pf;}catch(e){el.innerHTML="<b>Not ready yet.</b> Account status could not load.";return null;}}' +
+  'async function preflight(){var el=document.getElementById("preflight");try{var r=await fetch("/v1/superwoman/blueprint-v36/send",{headers:await headers()});var j=await r.json();var pf=j.preflight||{};el.innerHTML="<b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+((pf.display||{}).items||[]).map(function(x){return "<br>- "+esc(x);}).join("");return pf;}catch(e){el.innerHTML="<b>Not ready yet.</b> Account status could not load.";return null;}}' +
   'document.getElementById("checkpreflight").onclick=preflight;' +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
-  'function headers(){return {"Content-Type":"application/json",' +
-  '"Authorization":"Bearer "+document.getElementById("token").value};}' +
+  'async function headers(){return {"Content-Type":"application/json",' +
+  '"Authorization":"Bearer "+await unlockPin()};}' +
   'document.getElementById("send").onclick=async function(){' +
   'show("Sending...");try{' +
-  'var h=headers();h["Idempotency-Key"]=document.getElementById("idem").value;' +
+  'var h=await headers();h["Idempotency-Key"]=document.getElementById("idem").value;' +
   'var route=document.getElementById("route").value;' +
   'var external=(route==="paypal_email"||route==="venmo_handle"||route==="external_bank_account");' +
   'var r=await fetch(external?"/v1/superwoman/external-send":"/v1/superwoman/internal-send",{method:"POST",headers:h,' +
@@ -15680,22 +15773,22 @@ function handleSuperwomanSendPage(req, res) {
   'var route=document.getElementById("route").value;' +
   'var external=(route==="paypal_email"||route==="venmo_handle"||route==="external_bank_account");' +
   'var r=await fetch(external?"/v1/superwoman/external-status":"/v1/superwoman/internal-status",{method:"POST",' +
-  'headers:headers(),body:JSON.stringify({record_id:recordId})});' +
+  'headers:await headers(),body:JSON.stringify({record_id:recordId})});' +
   'show({http_status:r.status,response:await r.json()});' +
   '}catch(e){show("Status failed: "+e.message);}};' +
   'document.getElementById("release").onclick=async function(){' +
   'show("Releasing reserve inside GMM...");try{' +
-  'var r=await fetch("/v1/superwoman/release-reserve-to-gmm",{method:"POST",headers:headers(),' +
+  'var r=await fetch("/v1/superwoman/release-reserve-to-gmm",{method:"POST",headers:await headers(),' +
   'body:JSON.stringify({superwoman_authorized:true,original_idempotency_key:document.getElementById("idem").value,' +
   'recipient_name:document.getElementById("name").value,receiver_email:document.getElementById("email").value})});' +
   'var j=await r.json();recordId=j.id||recordId;show({http_status:r.status,response:j});' +
   '}catch(e){show("Release failed: "+e.message);}};' +
   'document.getElementById("welcomeprofile").onclick=async function(){' +
-  'var r=await fetch("/v1/external-account/profile",{headers:headers()});' +
+  'var r=await fetch("/v1/external-account/profile",{headers:await headers()});' +
   'show({http_status:r.status,response:await r.json()});};' +
   'document.getElementById("welcomein").onclick=async function(){' +
   'show("Moving inside GMM to Welcome account...");try{' +
-  'var r=await fetch("/v1/superwoman/welcome-transfer-in",{method:"POST",headers:headers(),' +
+  'var r=await fetch("/v1/superwoman/welcome-transfer-in",{method:"POST",headers:await headers(),' +
   'body:JSON.stringify({superwoman_authorized:true,source:document.getElementById("welcomesource").value,' +
   'amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'original_idempotency_key:document.getElementById("idem").value,' +
@@ -15704,7 +15797,7 @@ function handleSuperwomanSendPage(req, res) {
   '}catch(e){show("Welcome move failed: "+e.message);}};' +
   'document.getElementById("welcomeout").onclick=async function(){' +
   'show("Sending out from Welcome institution inside GMM...");try{' +
-  'var r=await fetch("/v1/superwoman/welcome-send-out",{method:"POST",headers:headers(),' +
+  'var r=await fetch("/v1/superwoman/welcome-send-out",{method:"POST",headers:await headers(),' +
   'body:JSON.stringify({superwoman_authorized:true,' +
   'amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),' +
   'recipient_name:document.getElementById("name").value,' +
@@ -15718,10 +15811,10 @@ function handleSuperwomanSendPage(req, res) {
   'if(j.enrolled_destination&&j.enrolled_destination.destination_token){document.getElementById("acctoken").value=j.enrolled_destination.destination_token;}' +
   'show({http_status:r.status,response:j});' +
   '}catch(e){document.getElementById("acctnum").value="";show("Welcome send-out failed: "+e.message);}};' +
-  'async function v34post(path,body,clear){show("Working...");try{var r=await fetch(path,{method:"POST",headers:headers(),body:JSON.stringify(body)});var j=await r.json();recordId=j.id||recordId;(clear||[]).forEach(function(id){document.getElementById(id).value="";});show({http_status:r.status,response:j});}catch(e){(clear||[]).forEach(function(id){document.getElementById(id).value="";});show("Failed: "+e.message);}}' +
+  'async function v34post(path,body,clear){show("Working...");try{var r=await fetch(path,{method:"POST",headers:await headers(),body:JSON.stringify(body)});var j=await r.json();recordId=j.id||recordId;(clear||[]).forEach(function(id){document.getElementById(id).value="";});show({http_status:r.status,response:j});}catch(e){(clear||[]).forEach(function(id){document.getElementById(id).value="";});show("Failed: "+e.message);}}' +
   'document.getElementById("bindgmm").onclick=function(){v34post("/v1/superwoman/gmm-routing-account/bind-real-numbers",{superwoman_authorized:true,routing_number:document.getElementById("gmmrouting").value,account_number:document.getElementById("gmmacct").value},["gmmacct"]);};' +
   'document.getElementById("bindwelcome").onclick=function(){v34post("/v1/superwoman/welcome-routing-account/bind-real-numbers",{superwoman_authorized:true,routing_number:document.getElementById("welrouting").value,account_number:document.getElementById("welacct").value},["welacct"]);};' +
-  'document.getElementById("v34status").onclick=async function(){var r=await fetch("/v1/superwoman/complete-out-v34/status",{headers:headers()});show({http_status:r.status,response:await r.json()});};' +
+  'document.getElementById("v34status").onclick=async function(){var r=await fetch("/v1/superwoman/complete-out-v34/status",{headers:await headers()});show({http_status:r.status,response:await r.json()});};' +
   'document.getElementById("v34dispatch").onclick=function(){v34post("/v1/superwoman/welcome-dispatch",{superwoman_authorized:true,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),recipient_name:document.getElementById("name").value,routing_number:document.getElementById("routing").value,account_number:document.getElementById("acctnum").value,idempotency_key:document.getElementById("idem").value+"-v34-dispatch"},["acctnum"]);};' +
   'document.getElementById("bindcard").onclick=function(){v34post("/v1/superwoman/complete-out-v34/cards/bind",{superwoman_authorized:true,slot:Number(document.getElementById("cardslot").value),issuer:document.getElementById("cardissuer").value,network:document.getElementById("cardnetwork").value,bin:document.getElementById("cardbin").value,expiry:document.getElementById("cardexpiry").value,token_reference:document.getElementById("cardtoken").value,google_pay_token_reference:document.getElementById("cardgptoken").value},["cardtoken","cardgptoken"]);};' +
   '</script></body></html>';
@@ -15980,6 +16073,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/evidence') { return await handleV27Evidence(req,res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 200, v36BlueprintView()); }
     if (pathname.startsWith('/v1/superwoman/blueprint-v36/')) { return await handleV36BlueprintAlias(req, res, pathname.slice('/v1/superwoman/blueprint-v36/'.length)); }
