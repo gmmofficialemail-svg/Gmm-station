@@ -1,0 +1,34 @@
+{
+  "project": "REPLACE WITH PROJECT NAME",
+  "approvedScope": false,
+  "scopeSha256": "",
+  "testTimeoutMs": 600000,
+  "testCommands": [["npm", "test"]],
+  "builder": {
+    "command": ["REPLACE_WITH_INSTALLED_BUILDER_CLI", "REPLACE_WITH_STDIN_MODE"],
+    "envAllowlist": [],
+    "timeoutMs": 3600000,
+    "maxRounds": 10
+  },
+  "requirements": [
+    {
+      "id": "1",
+      "description": "Paste the exact owner-approved requirement here.",
+      "status": "NOT_STARTED",
+      "implementation": "",
+      "verificationCommand": ["node", "--version"],
+      "evidence": [],
+      "children": [
+        {
+          "id": "1A",
+          "description": "Paste the exact nested subtask here, or remove this example child if none exists.",
+          "status": "NOT_STARTED",
+          "implementation": "",
+          "verificationCommand": ["node", "--version"],
+          "evidence": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}
