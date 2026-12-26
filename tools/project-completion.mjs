@@ -11,17 +11,27 @@ const VALID = new Set(['NOT_STARTED', 'IN_PROGRESS', 'BLOCKED', 'IMPLEMENTED', '
 const DEFAULT_TIMEOUT = 600000;
 const MAX_ROUNDS = 25;
 
-function canonicalScope(items) {
-  const normalize = list => Array.isArray(list) ? list.map(item => ({
-    id: item?.id ?? null,
-    description: item?.description ?? null,
-    children: item?.children === undefined ? [] : normalize(item.children)
-  })) : null;
-  return JSON.stringify(normalize(items));
+function canonicalScope(manifest) {
+  function normalize(items) {
+    if (!Array.isArray(items)) return null;
+    return items.map(item => ({
+      id: item?.id ?? null,
+      description: item?.description ?? null,
+      verificationCommand: item?.verificationCommand ?? null,
+      children: item?.children === undefined ? [] : normalize(item.children)
+    }));
+  }
+  return JSON.stringify({
+    project: manifest?.project ?? null,
+    requirements: normalize(manifest?.requirements),
+    testCommands: manifest?.testCommands ?? null,
+    builderCommand: manifest?.builder?.command ?? null,
+    builderEnvAllowlist: manifest?.builder?.envAllowlist ?? []
+  });
 }
 
-export function scopeDigest(requirements) {
-  return crypto.createHash('sha256').update(canonicalScope(requirements)).digest('hex');
+export function scopeDigest(manifest) {
+  return crypto.createHash('sha256').update(canonicalScope(manifest)).digest('hex');
 }
 
 function safePath(root, relative, label, mustBeFile = false) {
@@ -30,14 +40,10 @@ function safePath(root, relative, label, mustBeFile = false) {
   }
   const base = fs.realpathSync(root);
   const resolved = path.resolve(root, relative);
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
-    throw new Error(label + ': path escapes the repository');
-  }
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) throw new Error(label + ': path escapes the repository');
   if (!fs.existsSync(resolved)) throw new Error(label + ': path does not exist: ' + relative);
   const real = fs.realpathSync(resolved);
-  if (real !== base && !real.startsWith(base + path.sep)) {
-    throw new Error(label + ': symlink resolves outside the repository');
-  }
+  if (real !== base && !real.startsWith(base + path.sep)) throw new Error(label + ': symlink resolves outside the repository');
   if (mustBeFile && !fs.statSync(real).isFile()) throw new Error(label + ': evidence must be a file');
   return real;
 }
@@ -69,14 +75,12 @@ export function auditManifest(manifest, root = ROOT) {
       if (task?.status === 'BLOCKED' && (typeof task.blockedReason !== 'string' || !task.blockedReason.trim())) {
         errors.push(label + ': BLOCKED requires a precise blockedReason');
       }
-
       if (typeof task?.implementation !== 'string' || !task.implementation.trim()) {
         errors.push(label + ': missing implementation path');
       } else {
         try { safePath(root, task.implementation, label + ' implementation'); }
         catch (error) { errors.push(error.message); }
       }
-
       if (!Array.isArray(task?.evidence) || task.evidence.length === 0) {
         errors.push(label + ': missing evidence files');
       } else {
@@ -92,10 +96,8 @@ export function auditManifest(manifest, root = ROOT) {
           } catch (error) { errors.push(error.message); }
         }
       }
-
       try { validateArgv(task?.verificationCommand, label + ' verificationCommand'); }
       catch (error) { errors.push(error.message); }
-
       if (!Array.isArray(task?.children)) errors.push(label + ': children must be present, use [] when none');
       tasks.push({ label, item: task });
       if (Array.isArray(task?.children)) visit(task.children, label);
@@ -108,11 +110,10 @@ export function auditManifest(manifest, root = ROOT) {
   if (!Array.isArray(manifest?.requirements) || manifest.requirements.length === 0) errors.push('No approved requirements');
   else visit(manifest.requirements, 'ROOT');
 
-  const digest = Array.isArray(manifest?.requirements) ? scopeDigest(manifest.requirements) : null;
+  const digest = Array.isArray(manifest?.requirements) ? scopeDigest(manifest) : null;
   if (!/^[a-f0-9]{64}$/i.test(manifest?.scopeSha256 || '') || manifest.scopeSha256.toLowerCase() !== digest) {
     errors.push('Scope fingerprint missing or changed; owner review and resealing required');
   }
-
   if (!Array.isArray(manifest?.testCommands) || manifest.testCommands.length === 0) {
     errors.push('At least one project test command is required');
   } else {
@@ -175,12 +176,12 @@ function workPrompt(manifest, audit, round) {
     'Implement every unfinished requirement and every nested subtask. Do not skip hard work, substitute placeholders, or claim success from mocks or labels.',
     'Do not add providers, vendors, services, or integrations unless the approved scope explicitly authorizes them.',
     'Do not deploy, publish, spend money, delete resources, or modify production infrastructure.',
-    'Do not change task IDs, descriptions, hierarchy, approvedScope, or scopeSha256.',
-    'For each completed task, provide a real implementation path, argv verification command, evidence file and its SHA-256 digest. Mark VERIFIED only after the verification command and evidence are genuine.',
+    'Do not change project name, task IDs, descriptions, hierarchy, verificationCommand values, project testCommands, builder command, environment allowlist, approvedScope, or scopeSha256.',
+    'For each completed task, provide a real implementation path and evidence file with its SHA-256 digest. Use the owner-approved verificationCommand unchanged. Mark VERIFIED only after actual verification.',
     'If an external dependency is genuinely unavailable, mark that task BLOCKED and provide blockedReason; continue all independent work.',
     'Unfinished tasks:', JSON.stringify(unfinished, null, 2),
     'Full frozen scope:', JSON.stringify(manifest.requirements, null, 2),
-    'Run relevant tests and update project-completion.json task implementation, verification, evidence and status fields only.'
+    'Run relevant tests and update project-completion.json implementation, evidence and status fields only.'
   ].join('\n\n');
 }
 
@@ -210,7 +211,7 @@ function runBuilder(builder, prompt) {
 function sealScope() {
   const manifest = loadManifest();
   if (!Array.isArray(manifest.requirements) || manifest.requirements.length === 0) throw new Error('Cannot seal an empty scope');
-  console.log(scopeDigest(manifest.requirements));
+  console.log(scopeDigest(manifest));
   console.log('Review the full scope, copy this digest to scopeSha256, and set approvedScope to true.');
 }
 
