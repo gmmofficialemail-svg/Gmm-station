@@ -31,7 +31,7 @@ services:
       # Render env. GMM_WELCOME_RAIL_ADAPTER selects manual_nacha_
       # download (default, server submits nothing), ach_nacha_https,
       # generic_bank_api, venmo_ach_direct_deposit, unit_ach (Unit
-      # rail underneath Welcome; Welcome remains external account),
+      # rail underneath Welcome; Welcome remains external bank in pathway out),
       # or paypal_capability_only (never submits). URLs must be public HTTPS;
       # HMAC signs timestamp.body. Unset = packet-ready Nacha
       # download, never submitted/settled. Legacy GMM_OUTSIDE_
@@ -78,4 +78,15 @@ services:
       - key: UNIT_DEPOSIT_ACCOUNT_ID
         sync: false
       - key: UNIT_WEBHOOK_SECRET
+        sync: false
+      # Backend-ops: generic/ACH rail status polling template
+      # ({reference}/{ack_reference}), public origin for Unit
+      # webhook registration, rotating local backup tuning.
+      - key: GMM_WELCOME_RAIL_STATUS_URL
+        sync: false
+      - key: GMM_PUBLIC_BASE_URL
+        sync: false
+      - key: GMM_STATION_BACKUP_KEEP
+        sync: false
+      - key: GMM_STATION_BACKUP_INTERVAL_MS
         sync: false

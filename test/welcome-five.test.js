@@ -155,6 +155,31 @@ test('step1-2 manual default: packet-ready not submitted, authorization bound, e
     'not_submitted_not_accepted');
   assert.equal(five.step_5_external_evidence_confirms.state,
     'pending_bound_destination_evidence');
+  // Welcome role reconciliation: external bank in pathway out,
+  // never a designated bank and never interface-only.
+  for (const identity of [j.welcome_identity,
+      srv.WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
+      srv.WELCOME_OUTSIDE_RECOGNITION,
+      srv.SYSTEM_IDENTITY.bosses.welcome]) {
+    assert.equal(identity.bank_kind, 'external_bank');
+    assert.equal(identity.is_external_bank, true);
+    assert.equal(identity.designated_bank, false);
+    assert.equal(identity.interface_only, false);
+    assert.equal(identity.pathway, 'pathway_out');
+    assert.equal(identity.pathway_out, true);
+    assert.equal(identity.in_pathway_out, true);
+    assert.equal(identity.holds_gmm_money, true);
+    assert.equal(identity.sends_to_real_world, true);
+    assert.equal(identity.dispatch_authority, true);
+  }
+  assert.equal(srv.SYSTEM_IDENTITY.welcome_designated_bank, false);
+  assert.equal(srv.SYSTEM_IDENTITY.welcome_interface_only, false);
+  assert.equal(srv.SYSTEM_IDENTITY.welcome_in_pathway_out, true);
+  const dispatch = srv.welcomeDispatchView({});
+  assert.equal(dispatch.bank_kind, 'external_bank');
+  assert.equal(dispatch.designated_bank, false);
+  assert.equal(dispatch.interface_only, false);
+  assert.equal(dispatch.in_pathway_out, true);
   const [est, ej] = await post(
     '/v1/superwoman/complete-out-v34/evidence', {
       superwoman_authorized: true, type: 'destination_credit',

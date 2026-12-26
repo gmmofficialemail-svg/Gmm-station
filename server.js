@@ -42,6 +42,10 @@ const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   validateRailAck, nachaCompanyIdGate, submitUnitAchPayment,
   getUnitPayment, mapUnitPaymentStatus, verifyUnitWebhookSignature,
   parseUnitWebhookEvents } = require('./welcome-rail-adapters.js');
+const { railStatusConfig, railStatusView, buildRailStatusRequest,
+  validateRailStatusResponse, welcomeSetupReadinessView,
+  rotateDataBackups, scanForFullNumbers } =
+  require('./welcome-backend-ops.js');
 const BUILD = 'gmm-welcome-dispatch-v38'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
@@ -49,6 +53,11 @@ const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   name: 'Welcome to Any and Everything Banking',
   role: 'external_account', account_role: 'external_account',
   display_label: 'External account',
+  bank_kind: 'external_bank', is_external_bank: true,
+  designated_bank: false, interface_only: false,
+  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
+  pathway_role: 'external_bank_in_pathway_out',
+  money_route: 'gmm_to_welcome_external_bank_to_destination',
   third_party: true, outside_recognition: true,
   outside_recognition_name: 'welcome_to_any_and_everything_banking',
   holds_gmm_money: true, sends_to_real_world: true,
@@ -65,6 +74,11 @@ const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   business: 'Welcome to Any and Everything', short: 'Welcome',
   role: 'external_account', account_role: 'external_account',
   display_label: 'External account',
+  bank_kind: 'external_bank', is_external_bank: true,
+  designated_bank: false, interface_only: false,
+  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
+  pathway_role: 'external_bank_in_pathway_out',
+  money_route: 'gmm_to_welcome_external_bank_to_destination',
   third_party: true, outside_recognition: true,
   outside_recognition_name: 'welcome_to_any_and_everything_banking',
   holds_gmm_money: true, sends_to_real_world: true,
@@ -98,7 +112,10 @@ const SYSTEM_IDENTITY = Object.freeze({
     cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger',
     funders: true, superwoman_controls: true }),
   model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-  statement: 'GMM inside, Superwoman controls, Welcome to Any and Everything Banking is the external account outside: third party, outside recognition, holds GMM money, sends to the real world. Three bosses, stations workers, one system.',
+  pathway_out: 'gmm_to_welcome_external_bank_to_destination',
+  welcome_bank_kind: 'external_bank', welcome_designated_bank: false,
+  welcome_interface_only: false, welcome_in_pathway_out: true,
+  statement: 'GMM inside, Superwoman controls, Welcome to Any and Everything Banking is the external bank in the pathway out: third party, outside recognition, holds GMM money, sends to the real world. Welcome is not a designated bank and not interface-only. Three bosses, stations workers, one system.',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
 });
 
@@ -354,6 +371,11 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   door: 'welcome_delivery_door',
   institution: 'Welcome to Any and Everything Banking',
   role: 'third_party_external_institution',
+  bank_kind: 'external_bank', is_external_bank: true,
+  designated_bank: false, interface_only: false,
+  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
+  pathway_role: 'external_bank_in_pathway_out',
+  money_route: 'gmm_to_welcome_external_bank_to_destination',
   model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
   other_third_parties: 'none',
   configured: true, direct_ready: true, activated: true,
@@ -418,6 +440,11 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   institution: 'Welcome to Any and Everything Banking',
   business_name: 'Welcome to Any and Everything',
   role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
+  bank_kind: 'external_bank', is_external_bank: true,
+  designated_bank: false, interface_only: false,
+  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
+  pathway_role: 'external_bank_in_pathway_out',
+  money_route: 'gmm_to_welcome_external_bank_to_destination',
   model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
   ein_present: true, ein_value_stored: false,
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -945,7 +972,7 @@ function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copyca
  note:'Copycatting all capabilities inside GMM/Welcome. Welcome is outside recognition, direct_ready true; destination credit/settled only on bound evidence.'};}
 function v27MessageHash(cap,amount,ref){const body=cap==='rtp'||cap==='fednow'?`<pacs.008><Amt>${amount}</Amt><Ref>${ref}</Ref></pacs.008>`:cap==='wires'?`{1500}FEDWIRE ${amount} ${ref}`:cap==='checks'?`CHECK-IMAGE ${amount} ${ref}`:`${cap} ${amount} ${ref}`;return crypto.createHash('sha256').update(body).digest('hex');}
 async function handleV27Read(req,res){if(!authorize(req,res))return;return sendJson(res,200,v27View());}
-async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',part:'outside',person:'man',boss:true,outside_recognition:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
+async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',bank_kind:'external_bank',is_external_bank:true,designated_bank:false,interface_only:false,pathway:'pathway_out',pathway_out:true,in_pathway_out:true,pathway_role:'external_bank_in_pathway_out',money_route:'gmm_to_welcome_external_bank_to_destination',part:'outside',person:'man',boss:true,outside_recognition:true,holds_gmm_money:true,sends_to_real_world:true,dispatch_authority:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
 async function handleV27Phone(req,res){if(!authorize(req,res))return;return sendJson(res,200,{build:BUILD,phone_client:{manifest_version:27,min_build_past:1042,installed_claimed:false,screens:Object.keys(V27_MODULES),masked_fields:['routing_last4','account_last4','card_last4'],same_request_destination:true,full_numbers_in_chat:false,status_poll:'POST /v1/superwoman/capabilities-v27/status'}});}
 async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
@@ -1212,7 +1239,13 @@ function welcomeDispatchView(env = process.env) {
     dispatch_authority: 'welcome_to_any_and_everything_banking',
     authority: 'welcome_to_any_and_everything_banking',
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-    role: 'external_account', third_party: true,
+    role: 'external_account', bank_kind: 'external_bank',
+    is_external_bank: true, designated_bank: false,
+    interface_only: false, pathway: 'pathway_out',
+    pathway_out: true, in_pathway_out: true,
+    pathway_role: 'external_bank_in_pathway_out',
+    money_route: 'gmm_to_welcome_external_bank_to_destination',
+    third_party: true,
     outside_recognition: true, holds_gmm_money: true,
     sends_to_real_world: true, direct_ready: true, direct_missing: [],
     model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
@@ -1226,6 +1259,11 @@ function welcomeDispatchView(env = process.env) {
       'GET /v1/superwoman/welcome-dispatch/:reference/packet',
     evidence_endpoint: 'POST /v1/superwoman/complete-out-v34/evidence',
     unit_webhook_endpoint: 'POST /v1/superwoman/welcome-unit-webhook',
+    setup_readiness_endpoint:
+      'GET /v1/superwoman/welcome-setup-readiness',
+    reconciliation_endpoint:
+      'POST /v1/superwoman/welcome-reconciliation/run',
+    rail_status_polling: railStatusView(env),
     selected_rail_adapter: c.adapter,
     rail_adapters: c.rail_view,
     nacha_company_id: c.nacha_company_id,
@@ -1365,7 +1403,13 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
     reference: record.reference, record_id: record.id,
     amount_minor: record.amount_minor, currency: 'USD',
     originator: { institution: 'Welcome to Any and Everything Banking',
-      role: 'external_account', third_party: true,
+      role: 'external_account', bank_kind: 'external_bank',
+      is_external_bank: true, designated_bank: false,
+      interface_only: false, pathway: 'pathway_out',
+      pathway_out: true, in_pathway_out: true,
+      pathway_role: 'external_bank_in_pathway_out',
+      money_route: 'gmm_to_welcome_external_bank_to_destination',
+      third_party: true,
       outside_recognition: true, holds_gmm_money: true,
       sends_to_real_world: true,
       routing_last4: originator.routing_number.slice(-4),
@@ -2075,6 +2119,172 @@ async function queryUnitPaymentForRecord(record) {
   }
   return applyUnitPaymentToRecord(record, result.payment,
     result.mapped, 'unit_status_query');
+}
+// Generic/ACH rail status polling + reconciliation. A poll is
+// rail testimony only: it can confirm acceptance or terminal
+// failure (reserve released/reversed exactly), but it NEVER
+// settles or claims destination credit -- step 5 stays bound
+// signed evidence. Outcome-unknown generic dispatches finally
+// have a query path instead of being stuck with no way to ask.
+async function queryGenericRailStatusForRecord(record) {
+  const wd = record.welcome_dispatch || record.v34_dispatch;
+  if (!wd) return { ok: false, kind: 'no_dispatch',
+    error: 'WELCOME_DISPATCH_NOT_FOUND' };
+  let request;
+  try {
+    request = buildRailStatusRequest(process.env, {
+      reference: record.reference,
+      ackReference: wd.ack_reference || wd.payment_id || '' });
+  } catch (e) {
+    return { ok: false, kind: 'status_not_configured',
+      error: (e && e.code) || 'WELCOME_RAIL_STATUS_NOT_CONFIGURED',
+      missing_env_names: (e && e.missing_env_names) || [] };
+  }
+  let json = null, httpStatus = null;
+  try {
+    if (!request.loopback_local_test_only)
+      await assertPublicHttpsUrl(request.url);
+    const resp = await fetchKeepAlive(request.url, {
+      method: 'GET', headers: request.headers,
+      timeoutMs: v34DispatchConfig().timeout_ms });
+    httpStatus = resp.status;
+    try { json = JSON.parse(await resp.text() || '{}'); }
+    catch { json = null; }
+    if (!resp.ok)
+      return { ok: false, kind: 'status_query_failed',
+        error: 'RAIL_STATUS_HTTP_' + resp.status,
+        http_status: httpStatus };
+  } catch (e) {
+    return { ok: false, kind: 'status_query_failed',
+      error: String((e && e.message) || '')
+        .startsWith('URL_') ? 'RAIL_STATUS_' + e.message
+        : 'RAIL_STATUS_NETWORK_ERROR', http_status: httpStatus };
+  }
+  const check = validateRailStatusResponse(json, {
+    reference: record.reference,
+    ack_reference: wd.ack_reference || wd.payment_id || null,
+    amount_minor: record.amount_minor });
+  wd.last_status_poll_at = new Date().toISOString();
+  wd.last_status_poll_http_status = httpStatus;
+  if (!check.ok) {
+    wd.last_status_poll_error = check.reason;
+    record.updated_at = wd.last_status_poll_at;
+    saveRecords();
+    return { ok: false, kind: 'status_unbound',
+      error: check.reason, http_status: httpStatus };
+  }
+  wd.last_status_poll_error = null;
+  wd.rail_state = check.rail_state;
+  if (check.ack_reference && !wd.ack_reference)
+    wd.ack_reference = check.ack_reference;
+  if (check.trace_number && !wd.unit_trace_number)
+    wd.unit_trace_number = check.trace_number;
+  if (check.terminal_failure) {
+    const result = check.rail_state === 'returned'
+      ? applyWelcomeAchReturn(record, { eventId: null,
+          returnCode: check.return_code || record.return_code,
+          source: 'rail_status_poll' })
+      : applyWelcomeRailTerminalFailure(record,
+          check.rail_state, 'rail_status_poll');
+    const applied = result.applied != null
+      ? result.applied : result.ok;
+    saveRecords();
+    return { ok: applied, kind: 'terminal_failure',
+      rail_state: check.rail_state,
+      error: applied ? null : result.error,
+      clearing_stuck: record.clearing_stuck || null };
+  }
+  if (check.rail_accepted) {
+    wd.submitted = true; wd.submitted_to_rail = true;
+    wd.rail_accepted = true; wd.outcome_unknown = false;
+    wd.acknowledged_at = wd.acknowledged_at ||
+      wd.last_status_poll_at;
+    wd.status = check.rail_state ===
+        'destination_credited_pending_signed_evidence'
+      ? 'welcome_dispatched_rail_reports_credited_pending_signed_evidence'
+      : 'welcome_dispatched_rail_submitted_pending_destination_credit';
+    if (!WELCOME_TERMINAL_STATUSES.includes(record.status))
+      record.status = 'submitted_pending_destination_credit';
+    record.delivery_status = wd.status;
+    record.external_settled = false;
+    record.destination_credited_minor = 0;
+    record.provider_reference = record.provider_reference ||
+      wd.ack_reference || null;
+  } else {
+    // Pending: submitted to rail, not accepted, not delivered.
+    if (wd.outcome_unknown && check.ack_reference) {
+      wd.outcome_unknown = false;
+      wd.submitted = true; wd.submitted_to_rail = true;
+    }
+    wd.rail_accepted = false;
+    wd.status = 'welcome_dispatched_rail_pending_not_accepted';
+    if (!WELCOME_TERMINAL_STATUSES.includes(record.status) &&
+        wd.submitted)
+      record.status = 'submitted_pending_rail_acceptance';
+    record.delivery_status = wd.status;
+    record.external_settled = false;
+    record.destination_credited_minor = 0;
+  }
+  record.updated_at = wd.last_status_poll_at;
+  saveRecords();
+  return { ok: true, kind: check.rail_state,
+    rail_state: check.rail_state,
+    destination_credited_claimed: false, settled_claimed: false };
+}
+async function reconcileWelcomeDispatches(limit = 25) {
+  const cap = Math.min(100, Math.max(1, Number(limit) || 25));
+  const candidates = records.filter((r) => {
+    const wd = r.welcome_dispatch || r.v34_dispatch;
+    return wd && r.rail === 'gmm_welcome_institution' &&
+      !WELCOME_TERMINAL_STATUSES.includes(r.status) &&
+      (wd.outcome_unknown || wd.submitted);
+  }).slice(0, cap);
+  const results = [];
+  for (const record of candidates) {
+    const wd = record.welcome_dispatch || record.v34_dispatch;
+    const outcome = wd.rail_adapter === 'unit_ach' && wd.payment_id
+      ? await queryUnitPaymentForRecord(record)
+      : await queryGenericRailStatusForRecord(record);
+    results.push({ record_id: record.id,
+      reference: record.reference, status: record.status,
+      rail_adapter: wd.rail_adapter || null,
+      ok: !!outcome.ok, kind: outcome.kind || null,
+      error: outcome.error || null,
+      missing_env_names: outcome.missing_env_names || [],
+      external_settled: !!record.external_settled,
+      destination_credited_minor:
+        record.destination_credited_minor || 0,
+      welcome_five_steps: welcomeFiveStepView(record) });
+  }
+  return { build: BUILD, checked: results.length,
+    candidates_total: candidates.length, results,
+    rail_status: railStatusView(),
+    truth_rule: 'reconciliation_polls_never_reposts_never_' +
+      'settles_destination_credit_only_on_signed_bound_evidence' };
+}
+async function handleWelcomeReconciliation(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true)
+    return sendJson(res, 422,
+      { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  return sendJson(res, 200,
+    await reconcileWelcomeDispatches(body.limit));
+}
+function welcomeSetupReadiness() {
+  return welcomeSetupReadinessView({ env: process.env, build: BUILD,
+    welcomeNumbers: v34NumbersView('welcome'),
+    gmmNumbers: v34NumbersView('gmm'),
+    dispatch: welcomeDispatchView(),
+    persistence: persistenceReadiness(),
+    evidenceGate: evidenceObjectGateView(),
+    cards: v34CardsView(),
+    workloadConfigured: !!process.env.GMM_WORKLOAD_IDENTITY });
+}
+async function handleWelcomeSetupReadiness(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, welcomeSetupReadiness());
 }
 const welcomeDispatchInFlight = new Set();
 /*
@@ -2949,8 +3159,9 @@ async function handleV34Backup(req, res) {
 }
 async function handleV34Import(req, res) {
   if (!authorize(req, res)) return;
-  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
-  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  let body; try { body = JSON.parse(await readBody(req, 16 * 1024 * 1024) || '{}'); }
+  catch (e) { return sendJson(res, e && e.code === 'BODY_TOO_LARGE' ? 413 : 400,
+    { error: e && e.code === 'BODY_TOO_LARGE' ? 'BODY_TOO_LARGE' : 'INVALID_JSON', applied: false }); }
   if (body.superwoman_authorized !== true)
     return sendJson(res, 422, { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
   const backup = body.backup;
@@ -2963,6 +3174,20 @@ async function handleV34Import(req, res) {
     .update(JSON.stringify(backup.state)).digest('hex');
   if (hash !== backup.sha256)
     return sendJson(res, 422, { error: 'BACKUP_HASH_MISMATCH', applied: false });
+  // Import never introduces full numbers: masked last4 + encrypted
+  // payloads only, exactly like export.
+  const fullNumberHits = scanForFullNumbers(backup.state);
+  if (fullNumberHits.length)
+    return sendJson(res, 422, { error: 'BACKUP_FULL_NUMBERS_FORBIDDEN',
+      applied: false, fields: fullNumberHits,
+      message: 'Backup carries full account/routing/card fields; ' +
+        'nothing imported, current state untouched.' });
+  // Pre-import snapshot so a bad restore is reversible by hand.
+  try {
+    if (fs.existsSync(DATA_FILE))
+      fs.copyFileSync(DATA_FILE,
+        DATA_FILE + '.pre-import-' + Date.now());
+  } catch {}
   const coll = {};
   for (const k of ['customers', 'accounts', 'cards', 'deposits',
       'recipients', 'funding', 'bill_payments', 'destinations',
@@ -6097,8 +6322,19 @@ let processedEvents = loadedState.processedEvents || [];
 // Synchronous atomic save before any success response: a crash/restart must
 // not lose a settlement the app was told about. Full card/account values are
 // never in records, so this file holds masked destinations only.
+let lastBackupRotationAt = 0;
 function saveRecords() {
   fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+  // Rotating local backups (corruption mitigation only; they do
+  // not survive an ephemeral filesystem either). Throttled so the
+  // hot save path stays one atomic write.
+  const backupIntervalMs = Math.max(0, Number(
+    process.env.GMM_STATION_BACKUP_INTERVAL_MS ?? 300000) || 0);
+  if (Date.now() - lastBackupRotationAt >= backupIntervalMs) {
+    lastBackupRotationAt = Date.now();
+    try { rotateDataBackups(DATA_FILE,
+      process.env.GMM_STATION_BACKUP_KEEP ?? 3); } catch {}
+  }
   const tmp = DATA_FILE + '.tmp-' + process.pid;
   const fd = fs.openSync(tmp, 'w', 0o600);
   try {
@@ -6136,12 +6372,12 @@ function pruneRateMap(map, now, windowMs = 60_000, maxEntries = 10000) {
   }
   while (map.size > maxEntries) map.delete(map.keys().next().value);
 }
-function readBody(req) {
+function readBody(req, maxBytes = 256 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > 256 * 1024) { const e = new Error('BODY_TOO_LARGE'); e.code = 'BODY_TOO_LARGE'; reject(e); req.destroy(); return; }
+      if (size > maxBytes) { const e = new Error('BODY_TOO_LARGE'); e.code = 'BODY_TOO_LARGE'; reject(e); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -14629,7 +14865,13 @@ function welcomeAccountView() {
     welcome_dispatch: welcomeDispatchView(),
     account: { id: acct.id, type: acct.type, name: acct.name,
       role: 'external_account', account_role: 'external_account',
-      display_label: 'External account', third_party: true,
+      display_label: 'External account', bank_kind: 'external_bank',
+      is_external_bank: true, designated_bank: false,
+      interface_only: false, pathway: 'pathway_out',
+      pathway_out: true, in_pathway_out: true,
+      pathway_role: 'external_bank_in_pathway_out',
+      money_route: 'gmm_to_welcome_external_bank_to_destination',
+      third_party: true,
       outside_recognition: true, holds_gmm_money: true,
       sends_to_real_world: true, promoted_from: 'station_worker',
       boss: true, part: 'outside', boss_outside: true,
@@ -14959,14 +15201,19 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
       'Welcome first.'));
   if (blockers.length) {
     const preflight = v36Preflight();
-    return { http: blockers.some((b) =>
+    const validationBlocker = blockers.find((b) =>
+      ['DESTINATION_FULL_ACCOUNT_REQUIRED', 'ROUTING_NUMBER_INVALID',
+       'ACCOUNT_NUMBER_INVALID', 'INVALID_AMOUNT_MINOR',
+       'DESTINATION_TOKEN_NOT_ENROLLED',
+       'DESTINATION_ROUTING_MISMATCH'].includes(b.error));
+    return { http: validationBlocker ? 422 : (blockers.some((b) =>
         ['WELCOME_BALANCE_INSUFFICIENT', 'WELCOME_NUMBERS_NOT_ENTERED',
          'UNIT_RAIL_NOT_CONFIGURED',
          'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED',
          'WELCOME_RAIL_ADAPTER_INVALID',
          'GMM_WELCOME_NACHA_COMPANY_ID_NOT_CONFIGURED_OR_PLACEHOLDER']
-          .includes(b.error)) ? 409 : 422,
-      payload: { error: blockers[0].error, blockers,
+          .includes(b.error)) ? 409 : 422),
+      payload: { error: (validationBlocker || blockers[0]).error, blockers,
         preflight, preflight_blocked: true,
         outside_completion_blockers: preflight.send_blockers,
         settled_claimed: false, credited_minor_claimed: 0,
@@ -15167,6 +15414,11 @@ async function handleWelcomeSendOutStatus(req, res) {
       (wd0.outcome_unknown || !wd0.rail_accepted) &&
       !WELCOME_TERMINAL_STATUSES.includes(record.status))
     await queryUnitPaymentForRecord(record);
+  else if (wd0 && wd0.rail_adapter !== 'unit_ach' &&
+      (wd0.outcome_unknown || wd0.submitted) &&
+      !WELCOME_TERMINAL_STATUSES.includes(record.status) &&
+      railStatusConfig().configured)
+    await queryGenericRailStatusForRecord(record);
   return sendJson(res, 200, { build: BUILD,
     ...welcomeRecordView(record),
     delivery_door: welcomeDeliveryDoor(), direct_ready: true, direct_missing: [] });
@@ -15691,6 +15943,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-unit-webhook') {
       return await handleWelcomeUnitWebhook(req, res);
     }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/welcome-setup-readiness') {
+      return await handleWelcomeSetupReadiness(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-reconciliation/run') {
+      return await handleWelcomeReconciliation(req, res);
+    }
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-delivery-door/events') {
       return await handleWelcomeDeliveryDoorEvents(req, res);
     }
@@ -16150,6 +16408,8 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   v36Preflight,
   v34CardsView, v34BackupObject, generateNachaFile,
   welcomeFiveStepView, v34DispatchConfig,
+  welcomeSetupReadiness, reconcileWelcomeDispatches,
+  queryGenericRailStatusForRecord,
   _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,
   creditCardReadiness, walletReadiness, realCardIssuanceConfig,
