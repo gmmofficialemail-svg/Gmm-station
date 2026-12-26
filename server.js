@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
-const BUILD = 'gmm-welcome-dispatch-v38'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-dispatch-v38'; // GMM is the originating provider; Superwoman authorizes and executes; Welcome is the external banking/delivery interface.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_delivery_interface',
@@ -419,7 +419,7 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
   ein_present: true, ein_value_stored: false,
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
-  recognized_institution: true, direct_ready: true,
+  recognized_institution: false, direct_ready: false,
   steps: ['institution_identity','aba_routing_issuance_record','account_issuance_masked','direct_deposit_enrollment','ach_origination','nacha_file_generation','settlement','reconciliation','bound_evidence','receipt_last'],
   endpoints: {
     read: 'GET /v1/superwoman/welcome-routing-account',
@@ -467,9 +467,9 @@ function welcomeRoutingAccountView() {
       institution: WELCOME_ROUTING_ACCOUNT_CAPABILITY.institution,
       business_name: WELCOME_ROUTING_ACCOUNT_CAPABILITY.business_name,
       identity: 'welcome_to_any_and_everything_banking_outside_recognition',
-      role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
+      role: 'outside_recognition_third_party', outside_recognition: false, other_third_parties: 'none',
       ein_present: true, ein_value_stored: false,
-      recognized_institution: true, direct_ready: true,
+      recognized_institution: false, direct_ready: false,
       can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because },
     can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
     aba_routing_issuance: { ...st.aba_routing_issuance, routing_number: null,
@@ -487,7 +487,7 @@ function welcomeRoutingAccountView() {
       outside_recognition: 'welcome_to_any_and_everything_banking' },
     settlement: { rule: 'pending_destination_recognition_until_bound_destination_credit_evidence',
       reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
-    direct_ready: true, direct_missing: [],
+    direct_ready: false, direct_missing: ['gmm_provider_adapter_not_connected'],
     recognized_institution: true, recognized_origination: true,
     outside_recognition: 'welcome_to_any_and_everything_banking',
     destination_credit_rule: 'destination_credited_only_on_bound_destination_evidence_no_fake_settled',
@@ -807,7 +807,7 @@ function v38CapabilityCatalog() {
     status: v27ModuleStatus(id, m), ...v38CapabilityRoute(id) }));
   const external = modules.filter((m) => m.external_facing);
   return { build: BUILD, copycatting: true,
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     authority: 'superwoman_gmm', paypal_authority: false,
     paypal_partnership: false,
     paypal_role: 'capability_source_reference_only_no_authority',
@@ -1177,7 +1177,7 @@ function welcomeDispatchRecordView(r) {
     welcome_balance_after_minor: r.welcome_balance_after_minor ?? null,
     journal: r.journal || [],
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     paypal_authority: false, direct_ready: false, direct_missing: ['gmm_provider_adapter_not_connected'] };
 }
 function v34RecordView(r) { return welcomeDispatchRecordView(r); }
@@ -1226,7 +1226,7 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
     amount_minor: record.amount_minor, currency: 'USD',
     originator: { institution: 'Welcome to Any and Everything Banking',
       role: 'external_banking_delivery_interface', third_party: true,
-      outside_recognition: true, holds_gmm_money: false,
+      outside_recognition: false, holds_gmm_money: false,
       sends_to_real_world: true,
       routing_last4: originator.routing_number.slice(-4),
       account_last4: originator.account_number.slice(-4) },
@@ -1592,7 +1592,7 @@ async function handleWelcomeDispatch(req, res) {
     reference: record.reference, idempotency_key: dispatchKey,
     amount_minor: record.amount_minor, currency: 'USD',
     originator: { institution: 'Welcome to Any and Everything Banking',
-      role: 'external_account', third_party: true,
+      role: 'external_banking_delivery_interface', third_party: false,
       outside_recognition: true, holds_gmm_money: true,
       sends_to_real_world: true,
       routing_number: originator.routing_number,
@@ -1921,9 +1921,9 @@ async function handleV34CardBind(req, res) {
 }
 function v34StatusView() {
   return { build: BUILD, copycatting: true,
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     outside_recognition: 'welcome_to_any_and_everything_banking',
-    outside_recognition_role: 'third_party', other_third_parties: 'none',
+    outside_recognition_role: 'delivery_interface', other_third_parties: 'none',
     paypal_authority: false, system_identity: SYSTEM_IDENTITY,
     gmm_numbers: v34NumbersView('gmm'),
     welcome_numbers: v34NumbersView('welcome'),
@@ -2201,7 +2201,7 @@ function v35DashboardView() {
     identity_only: 'gmm_welcome', paypal_authority: false,
     paypal_partnership: false, partnership: false,
     paypal_role: 'capability_source_reference_only_no_authority_no_partnership_no_payouts_no_money_held',
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     system_identity: SYSTEM_IDENTITY,
     bosses: { gmm: { name: 'Growth Mastery Minds', person: 'man',
         part: 'inside', role: 'inside_ledger_and_processing' },
@@ -2226,14 +2226,14 @@ function v35DashboardView() {
         welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
         role: 'external_account', third_party: true,
         outside_recognition: true, holds_gmm_money: true,
-        sends_to_real_world: true,
-        balance_minor: Number.isSafeInteger(welcome.balance_minor)
+        sends_to_real_world: false,
+        balance_minor: null
           ? welcome.balance_minor : null,
         currency: 'USD', balance_source: 'gmm_ledger_inside_gmm',
         external_balance_verified: false,
         spendable_outside_claimed: false,
-        direct_ready: true,
-        can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+        direct_ready: false,
+        direct_missing: ['gmm_provider_adapter_not_connected'],
         numbers: status.welcome_numbers } },
     quick_actions: {
       send: { label: 'Send', page: '/superwoman/send',
@@ -2925,7 +2925,7 @@ function v36StatementDetail(period) {
 function v36Functions() {
   const fn = (id, label, page, endpoints, status) =>
     ({ id, label, page, endpoints, operation_status: status,
-      route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+      route: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
       through: 'welcome_to_any_and_everything_banking',
       welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
       direct_ready: true, paypal_authority: false,
@@ -3404,7 +3404,7 @@ function v37SummaryView() {
     counts[slug] = v37Coll(slug).length;
   return { build: BUILD, copycatting: true,
     system: 'routing_account_v37',
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_provider_to_superwoman_authorization_to_welcome_interface_to_destination',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     other_third_parties: 'none', paypal_authority: false,
     display: { gmm: v37MaskedDisplay('gmm'),
@@ -13372,12 +13372,12 @@ function welcomeAccountView() {
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
     welcome_dispatch: welcomeDispatchView(),
     account: { id: acct.id, type: acct.type, name: acct.name,
-      role: 'external_account', account_role: 'external_account',
+      role: 'external_banking_delivery_interface', account_role: 'external_delivery_interface',
       display_label: 'External account', third_party: true,
       outside_recognition: true, holds_gmm_money: true,
-      sends_to_real_world: true, promoted_from: 'station_worker',
+      sends_to_real_world: false,
       boss: true, part: 'outside', boss_outside: true,
-      display_name: acct.display_name, status: 'welcome_outside_recognition_direct_ready', identity: 'welcome_to_any_and_everything_banking_outside_recognition', outside_recognition: 'welcome_to_any_and_everything_banking', recognized_institution: true, direct_ready: true, can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+      display_name: acct.display_name, status: 'interface_present_provider_connection_pending', identity: 'welcome_to_any_and_everything_banking_outside_recognition', outside_recognition: 'welcome_to_any_and_everything_banking', recognized_institution: true, direct_ready: true, can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
       independent: true, converted_from: acct.converted_from,
       converted_from_station_count: 1, stations_total: 15,
       stations_remaining_active: 14,
