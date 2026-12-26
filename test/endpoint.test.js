@@ -3334,6 +3334,12 @@ test('v32 role separation: Welcome is interface only; GMM provider link required
   assert.equal(j.recognized_institution, false);
   assert.equal(j.outside_recognition, false);
   assert.equal(j.welcome_identity.role, 'external_banking_delivery_interface');
+  // Preserve the existing masked/encrypted Welcome interface number binding.
+  res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers', {
+    method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, routing_number: '011000015',
+      account_number: '987654321' }) });
+  assert.equal(res.status, 200);
   const ach = { superwoman_authorized: true, amount_minor: 50000,
     recipient_name: 'Dest', routing_number: '011000015',
     account_number: '555444333', idempotency_key: 'v32-ach-001' };
