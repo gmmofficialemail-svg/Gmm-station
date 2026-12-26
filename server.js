@@ -53,7 +53,7 @@ const { syncPush, syncPull, syncView } =
 const { issueNumbers, issuanceView } =
   require('./welcome-number-issuance.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-welcome-number-issuance-v42'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-chrome-front-v43'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -3917,73 +3917,65 @@ async function handleV35DashboardJson(req, res) {
 // (no PayPal colors), type scale, spacing, cards, sticky nav, pill
 // buttons, focus rings, responsive grid. GMM/Welcome identity only.
 const GMM_PAGE_CSS =
-  ':root{--black:#050505;--coal:#1a1a1a;--chrome:#c0c0c0;' +
-  '--silver:#e8e8e8;--silver-light:#f7f7f7;--steel:#8a8a8a;' +
-  '--ink:#0a0a0a;--muted:#555555;--line:#c9c9c9;--bg:#ececec;' +
-  '--card:#ffffff;--radius:18px}' +
+  ':root{--black:#050505;--coal:#101014;--chrome:#c0c0c0;--silver:#e8e9ee;' +
+  '--steel:#6e727c;--ink:#0a0a0c;--muted:#5c6068;--line:#d8dae0;--bg:#eef0f3;' +
+  '--card:#ffffff;--radius:20px}' +
   '*{box-sizing:border-box}' +
-  'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,' +
-  'Helvetica,Arial,sans-serif;margin:0;' +
-  'background:linear-gradient(180deg,#f7f7f7,#d9d9d9);' +
-  'color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased}' +
-  'nav{position:sticky;top:0;z-index:10;' +
-  'background:linear-gradient(90deg,#050505,#2b2b2b 55%,#050505);' +
-  'color:#f7f7f7;padding:14px 24px;display:flex;' +
-  'gap:22px;flex-wrap:wrap;align-items:center;' +
-  'border-bottom:2px solid var(--chrome);' +
-  'box-shadow:0 2px 12px rgba(0,0,0,.35)}' +
-  'nav a{color:#d9d9d9;text-decoration:none;font-weight:600;' +
-  'font-size:15px;padding:6px 2px;border-bottom:2px solid transparent}' +
-  'nav a:hover{color:#ffffff;border-bottom-color:var(--chrome)}' +
-  'nav .brand{font-size:20px;font-weight:800;' +
-  'background:linear-gradient(180deg,#ffffff,#c0c0c0 55%,#8a8a8a);' +
-  '-webkit-background-clip:text;background-clip:text;color:transparent;' +
-  'letter-spacing:.2px;margin-right:8px}' +
-  'main{max-width:1080px;margin:0 auto;padding:32px 20px 56px}' +
-  'h1{font-size:32px;line-height:1.15;font-weight:800;margin:0 0 8px;' +
-  'letter-spacing:-.02em;color:var(--black)}' +
-  'h2{font-size:20px;font-weight:750;margin:0 0 12px}' +
-  'h3{font-size:16px;font-weight:700;margin:16px 0 8px}' +
+  'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;margin:0;background:linear-gradient(180deg,#f4f4f7,#dfe1e7);color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased;padding-bottom:76px}' +
+  'nav{position:sticky;top:0;z-index:20;background:linear-gradient(90deg,#050505,#1b1b20 55%,#050505);color:#f4f4f7;padding:12px 22px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #3d3d45;box-shadow:0 4px 20px rgba(0,0,0,.35)}' +
+  'nav a{color:#c7c9d1;text-decoration:none;font-weight:600;font-size:15px;padding:8px 14px;border-radius:999px}' +
+  'nav a:hover{background:rgba(255,255,255,.12);color:#fff}' +
+  'nav .brand{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:800;letter-spacing:-.02em;margin-right:14px;color:#f4f4f7}' +
+  'nav .brand i{font-style:normal;width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#ffffff,#c7c9d1 45%,#6e727c);color:#050505;font-size:18px;box-shadow:inset 0 1px 2px #fff,0 2px 8px rgba(0,0,0,.5)}' +
+  'main{max-width:1040px;margin:0 auto;padding:28px 18px 48px}' +
+  'h1{font-size:30px;line-height:1.15;font-weight:800;margin:0 0 6px;letter-spacing:-.03em}' +
+  'h2{font-size:19px;font-weight:750;margin:0 0 10px;letter-spacing:-.01em}' +
+  'h3{font-size:15px;font-weight:700;margin:14px 0 8px}' +
   'p{color:var(--muted);margin:8px 0}' +
-  '.grid{display:grid;grid-template-columns:repeat(auto-fit,' +
-  'minmax(280px,1fr));gap:20px}' +
-  '.card{background:linear-gradient(180deg,#ffffff,#f2f2f2);' +
-  'border:1px solid var(--line);' +
-  'border-radius:var(--radius);padding:24px;margin:20px 0;' +
-  'box-shadow:0 8px 24px rgba(0,0,0,.12)}' +
+  '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}' +
+  '.card{background:linear-gradient(180deg,#ffffff,#f4f4f7);border:1px solid var(--line);border-radius:var(--radius);padding:24px;margin:18px 0;box-shadow:0 6px 24px rgba(5,5,6,.08)}' +
   '.grid .card{margin:0}' +
-  '.balance{font-size:36px;font-weight:800;letter-spacing:-.02em;' +
-  'color:var(--black)}' +
+  '.hero{background:linear-gradient(140deg,#050505 0%,#1b1b20 55%,#3d3d45 100%);color:#f4f4f7;border:1px solid #3d3d45;border-radius:24px;padding:30px;margin:18px 0;box-shadow:0 16px 40px rgba(5,5,6,.35);position:relative;overflow:hidden}' +
+  '.hero:before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.14) 48%,transparent 62%)}' +
+  '.hero>*{position:relative}' +
+  '.hero .label{color:#c7c9d1;font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}' +
+  '.hero .balance{font-size:44px;font-weight:800;letter-spacing:-.03em;background:linear-gradient(180deg,#ffffff,#c7c9d1 60%,#9a9ca8);-webkit-background-clip:text;background-clip:text;color:transparent;margin:6px 0}' +
+  '.hero p{color:#c7c9d1}' +
+  '.balance{font-size:34px;font-weight:800;letter-spacing:-.02em}' +
+  '.quick{display:flex;gap:18px;flex-wrap:wrap;margin:22px 2px 4px}' +
+  '.quick a{display:flex;flex-direction:column;align-items:center;gap:8px;text-decoration:none;color:var(--ink);font-weight:650;font-size:14px}' +
+  '.quick a i{font-style:normal;width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;background:linear-gradient(145deg,#ffffff,#c7c9d1 55%,#8a8d99);color:#050505;border:1px solid #9a9ca8;box-shadow:0 6px 16px rgba(5,5,6,.18)}' +
+  '.quick a:hover i{filter:brightness(1.07)}' +
+  '.services{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:18px 0}' +
+  '.services a{background:linear-gradient(180deg,#fff,#f0f0f4);border:1px solid var(--line);border-radius:16px;padding:18px 16px;text-decoration:none;color:var(--ink);font-weight:700;box-shadow:0 4px 14px rgba(5,5,6,.06)}' +
+  '.services a span{display:block;color:var(--muted);font-weight:500;font-size:13px;margin-top:4px}' +
+  '.row{display:flex;justify-content:space-between;gap:14px;padding:13px 2px;border-bottom:1px solid var(--line)}' +
+  '.row:last-child{border-bottom:0}' +
+  '.pill{display:inline-block;padding:3px 11px;border-radius:999px;background:#ececf0;border:1px solid var(--line);font-size:12px;font-weight:700}' +
+  '.bankcard{background:linear-gradient(140deg,#050505,#26262c 55%,#4a4a54);color:#f4f4f7;border-radius:20px;padding:26px;margin:16px 0;box-shadow:0 14px 34px rgba(5,5,6,.35);position:relative;overflow:hidden}' +
+  '.bankcard:before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 32%,rgba(255,255,255,.16) 50%,transparent 64%)}' +
+  '.bankcard>*{position:relative}.bankcard .num{font-size:22px;letter-spacing:.14em;font-weight:700;margin:22px 0 8px}' +
+  '.bankcard .who{color:#c7c9d1;font-size:13px;letter-spacing:.12em;text-transform:uppercase}' +
   'label{display:block;margin:16px 0 6px;font-weight:650;font-size:14px}' +
-  'input,select,textarea{width:100%;padding:13px 14px;font-size:16px;' +
-  'border:1px solid var(--line);border-radius:12px;background:#ffffff;' +
-  'color:var(--ink);outline:none}' +
-  'input:focus,select:focus,textarea:focus{border-color:var(--black);' +
-  'box-shadow:0 0 0 3px rgba(192,192,192,.55)}' +
-  'button,.actions a{display:inline-block;margin:16px 10px 0 0;' +
-  'padding:13px 24px;font-size:15px;font-weight:700;border-radius:999px;' +
-  'background:linear-gradient(180deg,#ffffff,#c0c0c0 55%,#9a9a9a);' +
-  'color:#050505;border:1px solid #8a8a8a;' +
-  'cursor:pointer;text-decoration:none;transition:filter .15s}' +
-  'button:hover,.actions a:hover{filter:brightness(1.08)}' +
-  'button.secondary{background:#050505;color:#f7f7f7;' +
-  'border-color:#050505}' +
+  'input,select,textarea{width:100%;padding:14px;font-size:16px;border:1px solid #b9bbc4;border-radius:14px;background:#fff;color:var(--ink);outline:none}' +
+  'input:focus,select:focus,textarea:focus{border-color:#050505;box-shadow:0 0 0 3px rgba(150,152,165,.45)}' +
+  '.amount input{font-size:34px;font-weight:800;text-align:center;padding:18px;border-radius:18px}' +
+  'button,.actions a{display:inline-block;margin:16px 10px 0 0;padding:14px 28px;font-size:15px;font-weight:750;border-radius:999px;background:linear-gradient(180deg,#2b2b31,#050505);color:#f4f4f7;border:1px solid #050505;cursor:pointer;text-decoration:none;transition:filter .15s}' +
+  'button:hover,.actions a:hover{filter:brightness(1.25)}' +
+  'button.secondary,.actions a.secondary{background:linear-gradient(180deg,#ffffff,#d8dae0);color:#050505;border-color:#9a9ca8}' +
   'button:disabled{opacity:.55;cursor:not-allowed}' +
-  '#preflight{border:1px solid #8a8a8a;background:#f2f2f2;' +
-  'border-radius:14px;padding:16px 18px;margin:20px 0;color:#050505}' +
-  'pre{white-space:pre-wrap;word-break:break-word;background:#050505;' +
-  'color:#e8e8e8;border:1px solid #8a8a8a;border-radius:14px;' +
-  'padding:18px;font-size:13px;' +
-  'line-height:1.55;overflow:auto;margin:24px 0}' +
-  'table{width:100%;border-collapse:collapse;font-size:14px}' +
-  'th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}' +
-  'ul{padding-left:20px}li{margin:6px 0}' +
-  'a{color:#050505}' +
-  '@media(max-width:640px){main{padding:24px 14px 44px}' +
-  'h1{font-size:27px}.balance{font-size:30px}nav{gap:14px;padding:12px 16px}' +
-  'button,.actions a{width:100%;text-align:center;margin-right:0}}';
+  '.pinbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.pinbar .grow{flex:1;min-width:180px}.pinbar button{margin-top:0}' +
+  '#preflight{border:1px solid var(--line);background:#f4f4f7;border-radius:16px;padding:16px 18px;margin:18px 0}' +
+  'pre{white-space:pre-wrap;word-break:break-word;background:#101014;color:#e8e9ee;border:1px solid #3d3d45;border-radius:16px;padding:18px;font-size:13px;line-height:1.55;overflow:auto;margin:22px 0}' +
+  'details{margin:18px 0}summary{font-weight:750;cursor:pointer;padding:14px 18px;background:#fff;border:1px solid var(--line);border-radius:16px}' +
+  'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}' +
+  'ul{padding-left:20px}li{margin:6px 0}a{color:#050505}' +
+  '.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(5,5,6,.96);display:flex;justify-content:space-around;padding:10px 6px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #3d3d45}' +
+  '.tabbar a{color:#c7c9d1;text-decoration:none;font-size:12px;font-weight:700;text-align:center}.tabbar a b{display:block;font-size:19px;line-height:1.2}' +
+  '@media(max-width:640px){main{padding:20px 14px 40px}h1{font-size:26px}.hero .balance{font-size:36px}nav{gap:2px;padding:10px 12px}nav a{padding:7px 9px;font-size:14px}button,.actions a{width:100%;text-align:center;margin-right:0}.pinbar button{width:auto}}';
+
 const GMM_PAGE_NAV =
-  '<nav><span class="brand">GMM &middot; Superwoman</span>' +
+  '<nav><span class="brand"><i>S</i>Superwoman</span>' +
   '<a href="/superwoman/dashboard">Home</a>' +
   '<a href="/superwoman/send">Send</a>' +
   '<a href="/superwoman/request">Request</a>' +
@@ -3992,6 +3984,12 @@ const GMM_PAGE_NAV =
   '<a href="/superwoman/cards">Cards</a>' +
   '<a href="/superwoman/routing-account">Account</a>' +
   '<a href="/superwoman/blueprint">More</a></nav>';
+const GMM_TABBAR =
+  '<div class="tabbar"><a href="/superwoman/dashboard"><b>⌂</b>Home</a>' +
+  '<a href="/superwoman/send"><b>↗</b>Send</a>' +
+  '<a href="/superwoman/request"><b>↙</b>Request</a>' +
+  '<a href="/superwoman/cards"><b>▭</b>Cards</a>' +
+  '<a href="/superwoman/routing-account"><b>◉</b>Account</a></div>';
 const GMM_PIN_UNLOCK_JS =
   'var pinSession="";' +
   'async function unlockPin(){if(pinSession)return pinSession;' +
@@ -4004,45 +4002,58 @@ const GMM_PIN_UNLOCK_JS =
   'if(!r.ok||!j.session_token)throw new Error(j.message||"PIN not accepted");' +
   'pinSession=j.session_token;return pinSession;}';
 function handleSuperwomanDashboardPage(req, res) {
-  const byCategory = {};
-  for (const [id, m] of Object.entries(V27_MODULES)) {
-    (byCategory[m.category || 'banking'] ??= []).push(m.label);
-  }
-  const capHtml = Object.entries(byCategory).map(([cat, labels]) =>
-    '<section class="card"><h3>' + cat + ' (' + labels.length +
-    ')</h3><ul>' + labels.map((l) => '<li>' + l + '</li>').join('') +
-    '</ul></section>').join('');
+  const services = [
+    ['Send money', 'To a person or bank account', '/superwoman/send'],
+    ['Request money', 'Ask someone to pay you', '/superwoman/request'],
+    ['Wallet', 'Banks and cards', '/superwoman/wallet'],
+    ['Cards', 'Your Superwoman cards', '/superwoman/cards'],
+    ['Account numbers', 'Routing and account', '/superwoman/routing-account'],
+    ['Activity', 'Payments and transfers', '/superwoman/activity'],
+    ['Direct deposit', 'Get paid into your account', '/superwoman/routing-account#direct-deposit-forms'],
+    ['ACH transfer', 'Bank to bank', '/superwoman/routing-account#ach-originate'],
+    ['Statements', 'Monthly statements', '/superwoman/routing-account#statements'],
+    ['Invoices', 'Bill for work', '/superwoman/blueprint#invoices'],
+    ['Payment links', 'Get paid by link', '/superwoman/blueprint#payment-links'],
+    ['Pay bills', 'Bills and utilities', '/superwoman/blueprint#pay-bill'],
+    ['Checkout', 'Online checkout', '/superwoman/blueprint#checkout'],
+    ['Savings goals', 'Save toward a goal', '/superwoman/blueprint#savings-goals'],
+    ['Contacts', 'People you pay', '/superwoman/blueprint#contacts'],
+    ['More services', 'Everything else', '/superwoman/blueprint'],
+  ];
+  const svcHtml = services.map(([t, d, href]) =>
+    '<a href="' + href + '">' + t + '<span>' + d + '</span></a>').join('');
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>Superwoman GMM Dashboard</title><style>' + GMM_PAGE_CSS +
   '</style></head><body>' +
   GMM_PAGE_NAV + '<main>' +
-  '<h1>Home</h1>' +
-  '<p>Balance, Send, Request, Wallet, Activity, and Cards.</p>' +
-  '<div class="card"><label for="token"><b>PIN</b></label>' +
-  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
-  '<button id="load" type="button">Show balance</button></div>' +
-  '<div class="grid">' +
-  '<section class="card"><h2>Balance</h2><div class="balance" id="gmmbalance">Load to show</div>' +
-  '<p id="gmmnumbers">GMM account</p></section>' +
-  '<section class="card"><h2>Welcome to Any and Everything Banking</h2>' +
+  '<h1>Hi, Superwoman</h1>' +
+  '<section class="hero"><div class="label">Welcome to Any and Everything Banking · External account · Balance</div>' +
   '<div class="balance" id="welcomebalance">Load to show</div>' +
-  '<p id="welcomenumbers">Welcome account</p></section>' +
-  '</div>' +
-  '<section class="card actions"><h2>Quick actions</h2>' +
-  '<a href="/superwoman/send">Send</a><a href="/superwoman/request">Request</a>' +
-  '<a href="/superwoman/wallet">Wallet</a><a href="/superwoman/activity">Activity</a>' +
-  '<a href="/superwoman/cards">Cards</a><a href="/superwoman/blueprint">More</a></section>' +
-  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist">Recent activity</div></section>' +
-  '<section class="card" id="wallet"><h2>Wallet</h2><div id="walletlist">Banks and cards</div></section>' +
+  '<p id="welcomenumbers">Welcome account</p>' +
+  '<div class="pinbar"><div class="grow"><label for="token" style="color:#c7c9d1">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div>' +
+  '<button id="load" type="button" class="secondary">Show balance</button></div></section>' +
+  '<div class="quick">' +
+  '<a href="/superwoman/send"><i>↗</i>Send</a>' +
+  '<a href="/superwoman/request"><i>↙</i>Request</a>' +
+  '<a href="/superwoman/routing-account"><i>+</i>Add money</a>' +
+  '<a href="/superwoman/send"><i>⇄</i>Transfer</a>' +
+  '<a href="/superwoman/cards"><i>▭</i>Cards</a>' +
+  '<a href="/superwoman/wallet"><i>◉</i>Wallet</a></div>' +
+  '<section class="card"><div class="row"><div><h2 style="margin:0">GMM Checking</h2>' +
+  '<p id="gmmnumbers" style="margin:2px 0 0">GMM account</p></div>' +
+  '<div class="balance" id="gmmbalance" style="font-size:26px">Load to show</div></div></section>' +
+  '<section class="card" id="activity"><h2>Recent activity</h2><div id="activitylist"><p>Enter your PIN to see activity.</p></div>' +
+  '<p><a href="/superwoman/activity"><b>See all activity</b></a></p></section>' +
+  '<section class="card" id="wallet"><h2>Wallet</h2><div id="walletlist"><p>Banks and cards</p></div></section>' +
+  '<h2 style="margin-top:28px">All services</h2><div class="services">' + svcHtml + '</div>' +
   '<section class="card" id="gates"><h2>Account status</h2><div id="gateslist"><b>Not ready yet.</b> Checking your account…</div></section>' +
-  '<h2 id="capabilities">Capabilities (' + Object.keys(V27_MODULES).length + ')</h2>' +
-  '<div class="grid">' + capHtml + '</div>' +
-  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
+  '<pre id="out" hidden>Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
   'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
-  'function money(m){return m===null||m===undefined?"not in ledger (not invented)":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
-  'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Numbers not entered yet (not invented)";}' +
+  'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
+  'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Account numbers inside your app";}' +
   'document.getElementById("load").onclick=async function(){try{' +
   'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+await unlockPin()}});' +
   'var j=await r.json();out.textContent=((j.preflight||{}).display||{}).status_label||"Not ready yet";' +
@@ -4051,13 +4062,13 @@ function handleSuperwomanDashboardPage(req, res) {
   'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
   'document.getElementById("welcomebalance").textContent=money(j.balances.welcome.balance_minor);' +
   'document.getElementById("welcomenumbers").innerHTML=masked(j.balances.welcome.numbers);' +
-  'var act=(j.activity.recent||[]).map(function(a){return "<p><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b> "+money(a.amount_minor)+" &middot; "+esc(a.status)+(a.destination_last4?" &middot; ****"+esc(a.destination_last4):"")+" &middot; "+(a.external_settled_claimed?"Completed":"Processing")+"</p>";}).join("");' +
-  'document.getElementById("activitylist").innerHTML=act||"No records yet in the records store.";' +
-  'var banks=(j.wallet.banks||[]).map(function(b){return "<p><b>"+esc(b.institution_name)+"</b>: "+masked(b)+"</p>";}).join("");' +
-  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<p>Card "+s.slot+": "+esc(s.status)+(s.card_last4?" &middot; ****"+esc(s.card_last4):" &middot; last4 not issued")+" &middot; spendable retail/online: "+(s.spendable_retail_online?"yes":"no")+"</p>";}).join("");' +
+  'var act=(j.activity.recent||[]).map(function(a){return "<div class=\"row\"><div><b>"+esc(a.recipient_name||a.capability||a.rail||"Record")+"</b><br><span class=\"pill\">"+esc(a.status)+"</span>"+(a.destination_last4?" ****"+esc(a.destination_last4):"")+"</div><b>"+money(a.amount_minor)+"</b></div>";}).join("");' +
+  'document.getElementById("activitylist").innerHTML=act||"<p>No activity yet.</p>";' +
+  'var banks=(j.wallet.banks||[]).map(function(b){return "<div class=\"row\"><b>"+esc(b.institution_name)+"</b><span>"+masked(b)+"</span></div>";}).join("");' +
+  'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<div class=\"row\"><span>Superwoman card "+s.slot+"</span><span>"+(s.card_last4?"****"+esc(s.card_last4):esc(s.status))+"</span></div>";}).join("");' +
   'document.getElementById("walletlist").innerHTML=banks+cards;' +
   'document.getElementById("gateslist").innerHTML="<p><b>"+esc(((j.preflight||{}).display||{}).status_label||"Not ready yet")+"</b> "+esc((j.preflight||{}).headline||"")+"</p>"+(((j.preflight||{}).display||{}).items||[]).map(function(x){return "<p>- "+esc(x)+"</p>";}).join("");' +
-  '}catch(e){out.textContent="Dashboard load failed: "+e.message;}};' +
+  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
   '</script></body></html>';
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
@@ -6265,9 +6276,9 @@ function v36PageShell(title, bodyHtml, script) {
   '</style></head><body>' +
   GMM_PAGE_NAV + '<main>' +
   '<h1>' + title + '</h1>' +
-  '<div class="card"><label for="token">PIN</label>' +
-  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN"></div>' +
-  bodyHtml + '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
+  '<div class="card"><div class="pinbar"><div class="grow"><label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div></div></div>' +
+  bodyHtml + '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
   'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
@@ -15913,29 +15924,30 @@ function handleSuperwomanCardsPage(req, res) {
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>Superwoman Cards</title><style>' + GMM_PAGE_CSS +
-  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Cards</h1>' +
-  '<p>Your cards</p>' +
-  '<label for="token">PIN</label>' +
-  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
-  '<button id="load" type="button">Show cards</button><div id="cards"></div>' +
+  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Cards</h1>' +
+  '<p>Your Superwoman cards</p>' +
+  '<section class="card"><div class="pinbar"><div class="grow"><label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div>' +
+  '<button id="load" type="button">Show cards</button></div></section><div id="cards"></div>' +
+  '<details><summary>Use a card</summary><section class="card">' +
   '<label for="card">Card</label><select id="card">' +
   '<option value="virtual-debit">Virtual debit card</option>' +
   '<option value="sponsor-credit">Sponsor credit card</option></select>' +
   '<label for="channel">Channel</label><select id="channel"><option value="inside_gmm">Inside GMM</option><option value="retail">Retail in store</option><option value="online">Online</option></select>' +
   '<label for="merchant">Merchant</label><input id="merchant" type="text" autocomplete="off">' +
-  '<label for="amount">Amount (USD)</label>' +
-  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="0.00">' +
+  '<div class="amount"><label for="amount">Amount (USD)</label>' +
+  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="$0.00"></div>' +
   '<button id="auth" type="button">Authorize (hold)</button>' +
   '<button id="capture" type="button">Capture</button>' +
-  '<button id="release" type="button">Release hold</button>' +
-  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
+  '<button id="release" type="button" class="secondary">Release hold</button></section></details>' +
+  '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
   'var authId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
   'async function headers(){return {"Content-Type":"application/json",' +
   '"Authorization":"Bearer "+await unlockPin()};}' +
   'async function call(path,body,method){var r=await fetch(path,{method:method||"POST",headers:await headers(),body:body?JSON.stringify(body):undefined});var j=await r.json();show({http_status:r.status,response:j});return j;}' +
   'function money(m){return m===null||m===undefined?"not in ledger":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
-  'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div style=\\"border:3px solid #333;border-radius:16px;padding:20px;margin:18px 0;font-size:22px;line-height:1.5\\"><b style=\\"font-size:30px\\">"+c.label+"</b><br>Status: "+c.status+"<br>Token: "+c.token+"<br>Last 4: "+(c.last4||"not issued yet")+"<br>Card number / expiry / CVV: not issued yet — nothing fake to type at checkout<br>Spendable inside GMM: "+money(c.spendable_inside_gmm_minor)+(c.limit_minor?" (program limit "+money(c.limit_minor)+")":"")+"<br>Online checkout ready: "+(c.online_checkout_ready?"YES":"NO")+"<br>Missing for online checkout: "+(c.missing_for_online_checkout||[]).join(", ")+"</div>";});document.getElementById("cards").innerHTML=h;}' +
+  'function renderCards(list){var h="";(list||[]).forEach(function(c){h+="<div class=\"bankcard\"><div class=\"who\">Superwoman · GMM</div><div class=\"num\">•••• •••• •••• "+(c.last4||"••••")+"</div><div>"+c.label+"</div><div class=\"who\">"+c.status+(c.online_checkout_ready?" · Online checkout ready":"")+"</div></div>";});document.getElementById("cards").innerHTML=h||"<p>No cards yet.</p>";}' +
   'document.getElementById("load").onclick=async function(){var j=await call("/v1/superwoman/cards",null,"GET");renderCards(j.cards);};' +
   'document.getElementById("auth").onclick=async function(){var j=await call("/v1/superwoman/card-authorize",{superwoman_authorized:true,card_id:document.getElementById("card").value,merchant_name:document.getElementById("merchant").value,channel:document.getElementById("channel").value,amount_minor:Math.round(parseFloat(document.getElementById("amount").value)*100),idempotency_key:"card-"+Date.now()});authId=j.id||authId;};' +
   'document.getElementById("capture").onclick=function(){call("/v1/superwoman/card-capture",{superwoman_authorized:true,authorization_id:authId});};' +
@@ -15956,10 +15968,10 @@ function handleSuperwomanSendPage(req, res) {
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>Superwoman Send</title><style>' + GMM_PAGE_CSS +
-  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Superwoman Send</h1>' +
-  '<p>Send from your GMM balance to a GMM account, email, Venmo handle, or external bank account through Welcome to Any and Everything Banking.</p>' +
-  '<label for="token">PIN</label>' +
-  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN">' +
+  '</style></head><body>' + GMM_PAGE_NAV + '<main><h1>Send money</h1>' +
+  '<p>Send through Welcome to Any and Everything Banking, your external account.</p>' +
+  '<section class="card"><div class="pinbar"><div class="grow"><label for="token">PIN</label>' +
+  '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div></div>' +
   '<div id="preflight" style="border:2px solid #050505;padding:12px;margin:16px 0">' +
   '<b>Not ready yet.</b> Checking your account…</div>' +
   '<button id="checkpreflight" type="button">Check account status</button>' +
@@ -15981,13 +15993,14 @@ function handleSuperwomanSendPage(req, res) {
   '<input id="acctnum" type="password" inputmode="numeric" autocomplete="off">' +
   '<label for="acctoken">Saved bank account (optional)</label>' +
   '<input id="acctoken" type="text" autocomplete="off">' +
-  '<label for="amount">Amount (USD)</label>' +
-  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="0.00">' +
+  '<div class="amount"><label for="amount">Amount (USD)</label>' +
+  '<input id="amount" type="number" min="0.01" step="0.01" placeholder="$0.00"></div>' +
   '<label for="idem">Reference number</label>' +
   '<input id="idem" type="text" autocomplete="off">' +
   '<button id="newkey" type="button">New reference</button>' +
   '<button id="send" type="button">Send now</button>' +
-   '<button id="status" type="button">Check status</button>' +
+   '<button id="status" type="button" class="secondary">Check status</button></section>' +
+  '<details><summary>More ways to move money</summary><section class="card">' +
   '<button id="release" type="button">Send to recipient GMM account</button>' +
   '<label for="welcomesource">Welcome account source</label>' +
   '<select id="welcomesource" style="width:100%;padding:12px;font-size:16px">' +
@@ -15996,7 +16009,7 @@ function handleSuperwomanSendPage(req, res) {
   '<button id="welcomeprofile" type="button">Show Welcome account</button>' +
   '<button id="welcomein" type="button">Move to Welcome account (inside GMM)</button>' +
   '<button id="welcomeout" type="button">Send out from Welcome — External account</button>' +
-  '<h2>Bank numbers</h2>' +
+  '</section></details><details><summary>Bank numbers</summary><section class="card"><h2>Bank numbers</h2>' +
   '<label for="gmmrouting">GMM routing number</label>' +
   '<input id="gmmrouting" type="text" inputmode="numeric" autocomplete="off">' +
   '<label for="gmmacct">GMM account number</label>' +
@@ -16009,7 +16022,7 @@ function handleSuperwomanSendPage(req, res) {
   '<button id="bindwelcome" type="button">Add Welcome bank account</button>' +
   '<button id="v34status" type="button">Account status</button>' +
   '<button id="v34dispatch" type="button">Transfer out through Welcome — External account</button>' +
-  '<h2>Cards</h2>' +
+  '</section></details><details><summary>Add a card</summary><section class="card"><h2>Cards</h2>' +
   '<label for="cardslot">Card</label>' +
   '<select id="cardslot" style="width:100%;padding:12px;font-size:16px"><option>1</option><option>2</option><option>3</option><option>4</option></select>' +
   '<label for="cardissuer">Issuer</label><input id="cardissuer" type="text" autocomplete="off">' +
@@ -16018,8 +16031,8 @@ function handleSuperwomanSendPage(req, res) {
   '<label for="cardexpiry">Expiry MM/YY</label><input id="cardexpiry" type="text" autocomplete="off">' +
   '<label for="cardtoken">Card reference</label><input id="cardtoken" type="password" autocomplete="off">' +
   '<label for="cardgptoken">Google Pay card reference (optional)</label><input id="cardgptoken" type="password" autocomplete="off">' +
-  '<button id="bindcard" type="button">Add card</button>' +
-  '<pre id="out">Not ready yet. Checking your account…</pre></main><script>' +
+  '<button id="bindcard" type="button">Add card</button></section></details>' +
+  '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
   'var recordId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function freshKey(){return "gmm-send-"+Date.now()+"-"+Math.random().toString(36).slice(2,10);}' +
