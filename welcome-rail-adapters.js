@@ -406,6 +406,72 @@ function adapterConfig(id, env = {}) {
     missing, configured, timeout_ms: timeoutMs(env) };
 }
 
+// v57: Welcome's rail created inside her own station accepts and
+// records a dispatch; it cannot originate an ACH credit to the
+// receiving bank. A submission URL pointing back at that rail is
+// internal acceptance only, never external submission. External
+// origination exists only when a real outside transport is
+// configured (ODFI Nacha HTTPS/SFTP, Unit under Welcome, RTP,
+// FedNow, wire, or a generic bank API that is not her own station).
+const OWN_SERVICE_HOSTS = new Set([
+  'gmm-station.onrender.com', 'superwoman-gmm-api.onrender.com']);
+function isOwnServiceUrl(url, env = {}) {
+  try {
+    const u = new URL(String(url || ''));
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (OWN_SERVICE_HOSTS.has(host)) return true;
+    const base = String(env.GMM_PUBLIC_BASE_URL || '').trim();
+    if (base) {
+      try {
+        if (new URL(base).hostname.toLowerCase() === host)
+          return true;
+      } catch {}
+    }
+    return false;
+  } catch { return false; }
+}
+function isOwnStationRailUrl(url, env = {}) {
+  return isOwnServiceUrl(url, env);
+}
+function externalOriginationView(env = {}) {
+  const externalIds = ['unit_ach', 'ach_nacha_https',
+    'ach_nacha_sftp', 'rtp_https', 'fednow_https', 'wire_https'];
+  const configured = externalIds.filter((id) => {
+    const c = adapterConfig(id, env);
+    return c.configured && !isOwnServiceUrl(c.url, env) &&
+      !(c.sftp && OWN_SERVICE_HOSTS.has(
+        String(c.sftp.host || '').toLowerCase()));
+  });
+  const generic = adapterConfig('generic_bank_api', env);
+  const genericExternal = generic.configured &&
+    !isOwnServiceUrl(generic.url, env);
+  if (genericExternal) configured.push('generic_bank_api');
+  return {
+    configured: configured.length > 0,
+    configured_external_adapters: configured,
+    selected_url_is_own_station_rail:
+      isOwnServiceUrl(generic.url, env),
+    own_service_hosts_are_external: false,
+    destination_endpoints_on_own_service_are_executor: false,
+    internal_acceptance_is_external_submission: false,
+    missing_env_names: configured.length ? [] :
+      ['GMM_WELCOME_ACH_FILE_URL',
+       'GMM_WELCOME_ACH_SIGNING_KEY or ' +
+       'GMM_WELCOME_ACH_BEARER_TOKEN',
+       'GMM_WELCOME_NACHA_COMPANY_ID (ODFI-issued)'],
+    exact_next_step: configured.length
+      ? 'External origination transport is configured; ' +
+        'destination credit still requires bound evidence.'
+      : 'No external origination transport is configured. ' +
+        'Welcome rail acceptance inside the station does not ' +
+        'reach the receiving bank. Configure an ODFI Nacha ' +
+        'HTTPS/SFTP endpoint (or Unit/RTP/FedNow/wire under ' +
+        'Welcome) with issued auth and a funded Welcome ' +
+        'settlement account; code cannot manufacture ODFI ' +
+        'acceptance or settlement funds.',
+  };
+}
+
 function selectAdapterId(env = {}) {
   const wanted = String(env.GMM_WELCOME_RAIL_ADAPTER || '').trim()
     .toLowerCase();
@@ -491,6 +557,7 @@ function resolveWelcomeRail(env = process.env) {
     loopback_requires_env_name: 'GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST',
     https_required: true,
     ack_contract: { ...ACK_CONTRACT },
+    external_origination: externalOriginationView(env),
     adapters,
     _selected: selected,
   };
@@ -1015,6 +1082,7 @@ function submitSftpNacha({ env = {}, packet, execImpl } = {}) {
 module.exports = { ADAPTER_IDS, ADAPTERS, ACK_CONTRACT,
   UNIT_ENV_NAMES, UNIT_BASE_URLS, nachaCompanyIdGate,
   resolveWelcomeRail, welcomeRailView, buildRailSubmission,
+  isOwnStationRailUrl, isOwnServiceUrl, externalOriginationView,
   validateRailAck, validateRailUrl, loopbackTestAllowed,
   unitConfig, unitRailView, buildUnitCounterpartyBody,
   buildUnitPaymentBody, mapUnitPaymentStatus, parseUnitPayment,

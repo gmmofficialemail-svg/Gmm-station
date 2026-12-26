@@ -15,7 +15,7 @@ const railAdapters = fs.readFileSync(
   path.join(root, 'welcome-rail-adapters.js'), 'utf8');
 
 test('v34 build and model are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-builder-enforcement-v56'"));
+  assert.ok(server.includes("const BUILD = 'gmm-external-origination-v58'"));
   assert.ok(server.includes(
     'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
   assert.ok(server.includes('paypal_authority: false'));
