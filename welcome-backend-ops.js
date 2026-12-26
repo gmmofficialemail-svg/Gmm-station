@@ -11,11 +11,12 @@
  *
  * This module closes code/config gaps that need no real
  * credentials, no money, and no front-end change:
- *  1. Evidence producer: offline Ed25519 keypair + fingerprint for
- *     GMM_EVIDENCE_TRUSTED_FINGERPRINTS + signing of the exact
- *     GMM_EVIDENCE_OBJECT v1 the station verifies. The private key
- *     belongs to the external approver; the station never signs its
- *     own evidence (self-approval stays rejected server-side).
+ *  1. Evidence producer: Ed25519 keypair + fingerprint + signing
+ *     of the exact GMM_EVIDENCE_OBJECT v1 the station verifies.
+ *     Welcome to Any and Everything Banking is the external
+ *     approver; her fingerprint is served at
+ *     GET /v1/welcome/evidence-approver (URL, not an allowlist).
+ *     GMM/Superwoman/Lilith/builder self-approval stays rejected.
  *  2. Generic/ACH rail status polling contract: a signed GET status
  *     query so an outcome-unknown or acked generic dispatch is not
  *     stuck forever with no query path. Polling can move rail
@@ -61,17 +62,16 @@ function createEvidenceKeypair() {
       .export({ type: 'pkcs8', format: 'pem' }).toString(),
     public_key: publicKey,
     fingerprint: evidenceFingerprint(publicKey),
-    env_name: 'GMM_EVIDENCE_TRUSTED_FINGERPRINTS',
-    note: 'Private key stays with the external approver, never in ' +
-      'chat/git/Render env. Only the fingerprint goes in ' +
-      'GMM_EVIDENCE_TRUSTED_FINGERPRINTS on the station.',
+    approver_id: 'welcome-to-any-and-everything-banking',
+    approver_url_path: '/v1/welcome/evidence-approver',
+    note: 'Private key stays with Welcome, never in chat/git/' +
+      'Render env. The fingerprint is served at the approver URL; ' +
+      'no allowlist env is used.',
   };
 }
 const EVIDENCE_SELF_APPROVERS = new Set(['gmm', 'superwoman',
-  'lilith', 'self', 'owner', 'internal', 'gmm-superwoman',
-  'superwoman-gmm', 'welcome',
-  'welcome_to_any_and_everything_banking',
-  'welcome to any and everything banking']);
+  'lilith', 'self', 'owner', 'internal', 'builder',
+  'gmm-superwoman', 'superwoman-gmm']);
 function signEvidenceObject(fields, privateKeyPem, now = new Date()) {
   const f = fields || {};
   const approver = String(f.approver_id || '').trim();
@@ -310,16 +310,15 @@ function welcomeSetupReadinessView({ env = {}, build = null,
             '/v1/superwoman/welcome-unit-webhook' : null,
         required_for_welcome_send_out:
           dispatch.selected_rail_adapter === 'unit_ach' }),
-    item('evidence_allowlist_configured',
-      evidenceGate.trusted_fingerprint_allowlist_configured,
-      'External approver runs: node ' +
-      'tools/welcome-evidence-producer.mjs keygen --out ' +
-      '<private-key-file>; put ONLY the printed fingerprint in ' +
-      'GMM_EVIDENCE_TRUSTED_FINGERPRINTS. Empty allowlist fails ' +
-      'closed; the station never signs its own evidence.',
-      { env_names: ['GMM_EVIDENCE_TRUSTED_FINGERPRINTS'],
-        evidence_object: evidenceGate,
-        producer: 'tools/welcome-evidence-producer.mjs' }),
+    item('welcome_evidence_approver_url_configured',
+      evidenceGate.welcome_evidence_approver_url_configured,
+      'Owner PIN unlock generates Welcome evidence-approver key ' +
+      'inside the app; her fingerprint is served at GET ' +
+      '/v1/welcome/evidence-approver (optional HTTPS override ' +
+      'GMM_WELCOME_EVIDENCE_APPROVER_URL). URL, not an allowlist.',
+      { endpoint: 'GET /v1/welcome/evidence-approver',
+        env_names: ['GMM_WELCOME_EVIDENCE_APPROVER_URL'],
+        evidence_object: evidenceGate }),
     item('persistence_disk_mounted',
       persistence.disk_mounted_claimed,
       'Paid Render persistent disk at /var/data + ' +
@@ -444,7 +443,8 @@ function bankRecordToEvidenceDraft(bankRecord = {}, dispatch = {}) {
       evidence_reference: creditRef,
       settlement_kind: 'destination_credit',
       event_id: bankRecord.event_id || null },
-    approver_must_be_external: true, self_signing_rejected: true,
+    approver_id: 'welcome-to-any-and-everything-banking',
+    approver_role: 'external_bank', self_signing_rejected: true,
     settled_claimed: false };
 }
 

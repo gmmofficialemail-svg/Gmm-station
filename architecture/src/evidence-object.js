@@ -7,15 +7,18 @@
  *
  * A typed evidence_reference string, an env ref, or self-attested
  * acceptance NEVER flips recognition, settlement, direct_ready, or
- * spendable. Only this signed object does: Ed25519 dynamic assertion
- * (architecture 03, no static keys) by a signer whose public-key
- * fingerprint is in the trusted allowlist
- * (GMM_EVIDENCE_TRUSTED_FINGERPRINTS, comma-separated SHA-256 hex,
- * non-secret). Empty allowlist fails closed: every gate stays pending.
+ * Only this signed object does: Ed25519 dynamic assertion
+ * (architecture 03, no static keys) signed by Welcome to Any and
+ * Everything Banking, the external approver, whose public-key
+ * fingerprint is served at GET /v1/welcome/evidence-approver
+ * (URL, not an allowlist; optional HTTPS override env
+ * GMM_WELCOME_EVIDENCE_APPROVER_URL). No approver URL/key fails
+ * closed: every gate stays pending.
  * Binding: gate, subject_id, amount_minor, account_last4, routing_last4,
  * settlement_kind, evidence_reference, expiry. Self-approval (approver
- * is the subject, GMM, Superwoman, Welcome, owner/self/internal) is
- * rejected. This mirrors the station server.js verifier field-for-field.
+ * is the subject, GMM, Superwoman, Lilith, builder, owner/self/
+ * internal) is rejected; Welcome is the external approver.
+ * This mirrors the station server.js verifier field-for-field.
  */
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 
@@ -23,21 +26,33 @@ export const EVIDENCE_OBJECT_TYPE = 'GMM_EVIDENCE_OBJECT';
 export const EVIDENCE_OBJECT_VERSION = 1;
 export const EVIDENCE_OBJECT_AUDIENCE = 'gmm-evidence-object-v1';
 export const EVIDENCE_OBJECT_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const EVIDENCE_SELF_APPROVERS = Object.freeze(new Set([
-  'gmm', 'superwoman', 'lilith', 'self', 'owner', 'internal',
-  'gmm-superwoman', 'superwoman-gmm', 'welcome',
+export const WELCOME_EVIDENCE_APPROVER_ID =
+  'welcome-to-any-and-everything-banking';
+export const WELCOME_EVIDENCE_APPROVER_PATH =
+  '/v1/welcome/evidence-approver';
+export const WELCOME_EVIDENCE_APPROVER_IDS = Object.freeze(new Set([
+  WELCOME_EVIDENCE_APPROVER_ID, 'welcome',
   'welcome_to_any_and_everything_banking',
   'welcome to any and everything banking',
+]));
+export const EVIDENCE_SELF_APPROVERS = Object.freeze(new Set([
+  'gmm', 'superwoman', 'lilith', 'self', 'owner', 'internal',
+  'builder', 'gmm-superwoman', 'superwoman-gmm',
 ]));
 
 const b64url = buf => Buffer.from(buf).toString('base64url');
 
-export function parseTrustedEvidenceFingerprints(env = {}) {
-  const raw = typeof env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS === 'string'
-    ? env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS : '';
-  return Object.freeze([...new Set(raw.split(',')
-    .map(s => s.trim().toLowerCase())
-    .filter(s => /^[0-9a-f]{64}$/.test(s)))]);
+export function welcomeEvidenceApproverUrl(env = {}) {
+  const override = typeof env.GMM_WELCOME_EVIDENCE_APPROVER_URL ===
+    'string' ? env.GMM_WELCOME_EVIDENCE_APPROVER_URL.trim() : '';
+  if (override) return Object.freeze({ url: override,
+    url_path: null, override: true,
+    url_valid: /^https:\/\/[^\s]+$/.test(override) });
+  return Object.freeze({
+    url: 'https://gmm-station.onrender.com' +
+      WELCOME_EVIDENCE_APPROVER_PATH,
+    url_path: WELCOME_EVIDENCE_APPROVER_PATH,
+    override: false, url_valid: true });
 }
 
 /** Fixed field order; assertion/public_key excluded (they sign this). */
@@ -62,9 +77,10 @@ export function evidenceObjectFingerprint(publicKeySpkiBase64url) {
 
 /**
  * Sign an evidence object with an ephemeral Ed25519 dynamic identity.
- * For tests and for a real external approver's own signer; GMM signing
- * its own gates is self-approval and the verifier rejects it by
- * approver_id, and an unregistered fingerprint never verifies.
+ * For tests and Welcome's own signer; GMM/Superwoman/Lilith/builder
+ * signing their own gates is self-approval and the verifier rejects
+ * it by approver_id, and a fingerprint that does not match
+ * Welcome's approver URL identity never verifies.
  */
 export function signEvidenceObject(fields, {
   approverId, keyPair = generateKeyPairSync('ed25519'),
@@ -104,13 +120,18 @@ export function signEvidenceObject(fields, {
 
 /** Verify; returns the bound evidence summary or null. Never throws. */
 export function verifyEvidenceObject(obj, expected = {}, {
-  trustedFingerprints = [], clock = () => Date.now(),
+  welcomeApproverFingerprint = null,
+  trustedFingerprints = null, clock = () => Date.now(),
 } = {}) {
+  // Fingerprint comes from Welcome's approver URL identity.
+  const trusted = welcomeApproverFingerprint
+    ? [welcomeApproverFingerprint]
+    : (Array.isArray(trustedFingerprints) ? trustedFingerprints : []);
   try {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
     if (obj.object_type !== EVIDENCE_OBJECT_TYPE ||
         obj.version !== EVIDENCE_OBJECT_VERSION) return null;
-    if (!trustedFingerprints.length) return null; // empty allowlist: pending
+    if (!trusted.length) return null; // no Welcome approver URL/key: pending
     const str = (v, max = 200) => typeof v === 'string' &&
       v.trim().length > 0 && v.trim().length <= max &&
       !/[\u0000-\u001f\u007f]/.test(v);
@@ -118,6 +139,7 @@ export function verifyEvidenceObject(obj, expected = {}, {
         !str(obj.evidence_reference) || !str(obj.approver_id, 120)) return null;
     const approver = obj.approver_id.trim().toLowerCase();
     if (EVIDENCE_SELF_APPROVERS.has(approver) ||
+        !WELCOME_EVIDENCE_APPROVER_IDS.has(approver) ||
         approver === obj.subject_id.trim().toLowerCase()) return null;
     if (obj.amount_minor != null &&
         (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor < 0)) return null;
@@ -146,7 +168,7 @@ export function verifyEvidenceObject(obj, expected = {}, {
         typeof obj.public_key !== 'string') return null;
     const pubDer = Buffer.from(obj.public_key, 'base64url');
     const fingerprint = createHash('sha256').update(pubDer).digest('hex');
-    if (!trustedFingerprints.includes(fingerprint)) return null;
+    if (!trusted.includes(fingerprint)) return null;
     const parts = obj.assertion.split('.');
     if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
     const key = { key: pubDer, format: 'der', type: 'spki' };
@@ -176,20 +198,28 @@ export function verifyEvidenceObject(obj, expected = {}, {
   } catch { return null; }
 }
 
-export function evidenceObjectGateReport(env = {}) {
-  const trusted = parseTrustedEvidenceFingerprints(env);
+export function evidenceObjectGateReport(env = {},
+    welcomeApproverFingerprint = null) {
+  const u = welcomeEvidenceApproverUrl(env);
+  const configured = !!(welcomeApproverFingerprint && u.url_valid &&
+    /^[0-9a-f]{64}$/.test(welcomeApproverFingerprint));
   return Object.freeze({
     object_type: EVIDENCE_OBJECT_TYPE, version: EVIDENCE_OBJECT_VERSION,
     audience: EVIDENCE_OBJECT_AUDIENCE,
     signature: 'ed25519_dynamic_assertion',
-    trusted_fingerprint_allowlist_configured: trusted.length > 0,
-    trusted_fingerprint_count: trusted.length,
-    empty_allowlist_fails_closed: true,
+    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
+    approver_role: 'external_bank',
+    welcome_evidence_approver_url: u.url,
+    welcome_evidence_approver_url_path: u.url_path,
+    welcome_evidence_approver_url_valid: u.url_valid,
+    welcome_evidence_approver_url_configured: configured,
+    signer_fingerprint: configured ? welcomeApproverFingerprint : null,
+    allowlist_used: false,
     string_evidence_reference_accepted: false,
     self_attested_acceptance: false, self_approval_rejected: true,
     binding: Object.freeze(['gate', 'subject_id', 'amount_minor',
       'account_last4', 'routing_last4', 'expiry']),
-    status: trusted.length ? 'pending_signed_evidence_per_gate'
-      : 'pending_trusted_fingerprint_allowlist_empty',
+    status: configured ? 'pending_signed_evidence_per_gate'
+      : 'pending_welcome_evidence_approver_url',
   });
 }

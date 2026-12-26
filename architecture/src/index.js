@@ -67,7 +67,7 @@ export { IncreaseCapabilityArchitecture } from './increase-capabilities.js';
 export { GmmInboundPaymentService } from './inbound-payments.js';
 export { EVIDENCE_OBJECT_TYPE, EVIDENCE_OBJECT_VERSION,
   EVIDENCE_OBJECT_AUDIENCE, EVIDENCE_OBJECT_MAX_TTL_MS,
-  parseTrustedEvidenceFingerprints, evidenceObjectCanonical,
+  welcomeEvidenceApproverUrl, evidenceObjectCanonical,
   evidenceObjectFingerprint, signEvidenceObject, verifyEvidenceObject,
   evidenceObjectGateReport } from './evidence-object.js';
 export { EVIDENCE_AUDIENCES, parseTrustedFingerprints, verifyBoundEvidence,

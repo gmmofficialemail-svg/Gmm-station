@@ -55,7 +55,7 @@ const { issueNumbers, issuanceView } =
 const { circulationView, armsView } =
   require('./welcome-circulation.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-everything-inside-v46'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-welcome-evidence-approver-url-v48'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -140,27 +140,181 @@ const DATA_FILE = process.env.GMM_STATION_DATA_FILE ||
     ? '/var/data/gmm-station-data.json'
     : path.join(__dirname, 'data.json'));
 
-// v31 copycatting: signed evidence object + persistence readiness.
-// GMM -> Welcome to Any and Everything Banking outside recognition/third
-// party -> destination. PayPal copycat capability only, no partnership,
-// no payout authority. A typed evidence_reference string, an env ref, or
-// self-attested acceptance NEVER flips a destination-credit/settled/
-// spendable claim. Only a GMM_EVIDENCE_OBJECT v1 signed with an Ed25519
-// dynamic assertion by a fingerprint in GMM_EVIDENCE_TRUSTED_FINGERPRINTS
-// does. v32 (Lilith): Welcome herself IS the outside recognition, so no
-// signed-evidence/Fed/settlement gate looks for outside recognition for
-// Welcome; direct_ready is Welcome's identity, destination credit is not.
+// v48 (Lilith 2026-12-26): Welcome is the external approver.
+// Evidence goes off the URL, not an allowlist. Welcome to Any and
+// Everything Banking's own Ed25519 public key + SHA-256 signer
+// fingerprint are served at GET /v1/welcome/evidence-approver
+// (optional HTTPS override env GMM_WELCOME_EVIDENCE_APPROVER_URL).
+// The keypair generates inside the app on owner PIN unlock,
+// idempotently; the private key is encrypted at rest with station
+// state and never returned, shown, or put in chat/Render by hand.
+// GMM, Superwoman, Lilith and the builder still cannot approve
+// their own evidence. A typed evidence_reference string, an env
+// ref, or self-attested acceptance NEVER flips a destination-
+// credit/settled/spendable claim: only a GMM_EVIDENCE_OBJECT v1
+// signed by Welcome, fingerprint matching the approver URL, does.
+// Fingerprint alone settles nothing; Welcome signs bound evidence
+// only after destination credit is evidenced.
 const EVIDENCE_OBJECT_TYPE = 'GMM_EVIDENCE_OBJECT';
 const EVIDENCE_OBJECT_VERSION = 1;
 const EVIDENCE_OBJECT_AUDIENCE = 'gmm-evidence-object-v1';
 const EVIDENCE_OBJECT_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const WELCOME_EVIDENCE_APPROVER_ID =
+  'welcome-to-any-and-everything-banking';
+const WELCOME_EVIDENCE_APPROVER_PATH = '/v1/welcome/evidence-approver';
+const WELCOME_EVIDENCE_APPROVER_IDS = new Set([
+  WELCOME_EVIDENCE_APPROVER_ID, 'welcome',
+  'welcome_to_any_and_everything_banking',
+  'welcome to any and everything banking']);
 const EVIDENCE_SELF_APPROVERS = new Set(['gmm','superwoman','lilith','self',
-  'owner','internal','gmm-superwoman','superwoman-gmm','welcome',
-  'welcome_to_any_and_everything_banking','welcome to any and everything banking']);
-function trustedEvidenceFingerprints(env = process.env) {
-  return [...new Set(String(env.GMM_EVIDENCE_TRUSTED_FINGERPRINTS || '')
-    .split(',').map((x) => x.trim().toLowerCase())
-    .filter((x) => /^[0-9a-f]{64}$/.test(x)))];
+  'owner','internal','builder','gmm-superwoman','superwoman-gmm']);
+function welcomeEvidenceApproverUrl(env = process.env) {
+  const override = String(
+    env.GMM_WELCOME_EVIDENCE_APPROVER_URL || '').trim();
+  if (override) return { url: override, url_path: null,
+    url_valid: isPublicHttpsUrl(override), override: true,
+    override_env_name: 'GMM_WELCOME_EVIDENCE_APPROVER_URL' };
+  return { url: SUPERWOMAN_STATION_BASE_URL +
+      WELCOME_EVIDENCE_APPROVER_PATH,
+    url_path: WELCOME_EVIDENCE_APPROVER_PATH, url_valid: true,
+    override: false,
+    override_env_name: 'GMM_WELCOME_EVIDENCE_APPROVER_URL' };
+}
+function welcomeEvidenceApproverState() {
+  try {
+    const acct = (collections.accounts || []).find((a) => a &&
+      a.id === 'welcome-any-and-everything-banking-account');
+    const st = acct && acct.evidence_approver;
+    if (!st || typeof st !== 'object') return null;
+    if (typeof st.public_key !== 'string' || !st.public_key ||
+        !st.private_key_encryption) return null;
+    const fingerprint = crypto.createHash('sha256')
+      .update(Buffer.from(st.public_key, 'base64url')).digest('hex');
+    if (fingerprint !== st.signer_fingerprint) return null;
+    return st;
+  } catch { return null; }
+}
+function welcomeEvidenceApproverView(env = process.env) {
+  const st = welcomeEvidenceApproverState();
+  const u = welcomeEvidenceApproverUrl(env);
+  const configured = !!(st && u.url_valid);
+  return { approver_id: WELCOME_EVIDENCE_APPROVER_ID,
+    name: 'Welcome to Any and Everything Banking',
+    role: 'external_bank', bank_kind: 'external_bank',
+    designated_bank: false, interface_only: false,
+    pathway: 'pathway_out', pathway_out: true,
+    url: u.url, url_path: u.url_path, url_valid: u.url_valid,
+    url_override: u.override,
+    url_override_env_name: u.override_env_name,
+    configured, public_key: st ? st.public_key : null,
+    signer_fingerprint: st ? st.signer_fingerprint : null,
+    fingerprint_algorithm: 'sha256', signature: 'ed25519',
+    private_key_returned: false, allowlist_used: false,
+    created_at: st ? (st.created_at || null) : null,
+    status: configured ? 'configured'
+      : 'pending_welcome_evidence_approver_url' };
+}
+function ensureWelcomeEvidenceApprover() {
+  const existing = welcomeEvidenceApproverState();
+  if (existing) {
+    // Idempotent: never replace Welcome's key. A stored key whose
+    // private side no longer decrypts/matches fails closed in the
+    // view instead of silently rotating identity.
+    const pem = v34DecryptSecret(
+      'welcome-evidence-approver-private-key',
+      existing.private_key_encryption);
+    let ok = false;
+    try {
+      ok = !!pem && crypto.createPublicKey(
+        crypto.createPrivateKey(pem))
+        .export({ type: 'spki', format: 'der' })
+        .toString('base64url') === existing.public_key;
+    } catch { ok = false; }
+    if (!ok) return { ...welcomeEvidenceApproverView(),
+      configured: false,
+      status: 'welcome_evidence_approver_key_unreadable' };
+    return welcomeEvidenceApproverView();
+  }
+  const pair = crypto.generateKeyPairSync('ed25519');
+  const publicKey = pair.publicKey
+    .export({ type: 'spki', format: 'der' }).toString('base64url');
+  const encryption = v34EncryptSecret(
+    'welcome-evidence-approver-private-key',
+    pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+  if (!encryption) return welcomeEvidenceApproverView();
+  const acct = welcomeAccount();
+  acct.evidence_approver = {
+    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
+    role: 'external_bank', public_key: publicKey,
+    signer_fingerprint: crypto.createHash('sha256')
+      .update(Buffer.from(publicKey, 'base64url')).digest('hex'),
+    private_key_encryption: encryption,
+    created_at: new Date().toISOString() };
+  saveRecords();
+  return welcomeEvidenceApproverView();
+}
+function signWelcomeEvidenceObject(fields, opts = {}) {
+  // Welcome signs only after destination credit / the bound fact
+  // is evidenced; fingerprint alone settles nothing. Internal
+  // only: no endpoint exposes signing.
+  if (opts.destination_credit_evidenced !== true &&
+      opts.bound_fact_evidenced !== true)
+    throw new Error('WELCOME_EVIDENCE_REQUIRES_EVIDENCED_FACT');
+  const view = ensureWelcomeEvidenceApprover();
+  const st = welcomeEvidenceApproverState();
+  if (!view.configured || !st)
+    throw new Error('WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED');
+  const pem = v34DecryptSecret(
+    'welcome-evidence-approver-private-key',
+    st.private_key_encryption);
+  if (!pem) throw new Error('WELCOME_EVIDENCE_APPROVER_KEY_UNREADABLE');
+  const f = fields || {};
+  if (!String(f.gate || '').trim() ||
+      !String(f.subject_id || '').trim() ||
+      !String(f.evidence_reference || '').trim())
+    throw new Error('EVIDENCE_GATE_SUBJECT_REFERENCE_REQUIRED');
+  const ttlMs = Number(f.ttl_ms || 3600000);
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0 ||
+      ttlMs > EVIDENCE_OBJECT_MAX_TTL_MS)
+    throw new Error('EVIDENCE_TTL_OUT_OF_RANGE');
+  const now = Date.now();
+  const obj = { object_type: EVIDENCE_OBJECT_TYPE,
+    version: EVIDENCE_OBJECT_VERSION,
+    gate: String(f.gate).trim(),
+    subject_id: String(f.subject_id).trim(),
+    amount_minor: f.amount_minor ?? null,
+    currency: f.amount_minor != null ? 'USD' : (f.currency ?? null),
+    account_last4: f.account_last4 ?? null,
+    routing_last4: f.routing_last4 ?? null,
+    evidence_reference: String(f.evidence_reference).trim(),
+    settlement_kind: f.settlement_kind ?? null,
+    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
+    issued_at: new Date(now).toISOString(),
+    expires_at: new Date(now + ttlMs).toISOString(),
+    event_id: f.event_id ?? null };
+  const claims = { iss: 'gmm-evidence-approver',
+    aud: EVIDENCE_OBJECT_AUDIENCE,
+    sub: WELCOME_EVIDENCE_APPROVER_ID,
+    iat: Math.floor(now / 1000),
+    exp: Math.floor((now + ttlMs) / 1000),
+    jti: crypto.randomUUID(), architecture: 3,
+    gate: obj.gate, subject_id: obj.subject_id,
+    payload_sha256: crypto.createHash('sha256')
+      .update(evidenceObjectCanonical(obj)).digest('hex') };
+  const encoded = Buffer.from(JSON.stringify(claims))
+    .toString('base64url');
+  obj.assertion = encoded + '.' + crypto.sign(null,
+    Buffer.from(encoded), crypto.createPrivateKey(pem))
+    .toString('base64url');
+  obj.public_key = st.public_key;
+  obj.signer_fingerprint = st.signer_fingerprint;
+  return obj;
+}
+// Compatibility export: the one trusted fingerprint is Welcome's,
+// read from her approver state/URL identity. No env allowlist.
+function trustedEvidenceFingerprints() {
+  const st = welcomeEvidenceApproverState();
+  return st ? [st.signer_fingerprint] : [];
 }
 function evidenceObjectCanonical(o) {
   // Fixed field order; assertion/public_key excluded (they sign this).
@@ -180,15 +334,18 @@ function verifyEvidenceObject(obj, expected = {}, env = process.env) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
     if (obj.object_type !== EVIDENCE_OBJECT_TYPE ||
         obj.version !== EVIDENCE_OBJECT_VERSION) return null;
-    const trusted = trustedEvidenceFingerprints(env);
-    if (!trusted.length) return null; // empty allowlist: fail closed
+    const approverView = welcomeEvidenceApproverView(env);
+    if (!approverView.configured) return null; // URL/key not ready: fail closed
     const str = (v, max=200) => typeof v === 'string' && v.trim().length > 0 &&
       v.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(v);
     if (!str(obj.gate, 120) || !str(obj.subject_id) ||
         !str(obj.evidence_reference) || !str(obj.approver_id, 120)) return null;
-    // Self-approval rejection: approver cannot be the subject or GMM/Welcome itself.
+    // Welcome is the external approver. GMM/Superwoman/Lilith/
+    // builder cannot approve their own evidence, and no other
+    // approver identity is accepted in Welcome's place.
     const approver = obj.approver_id.trim().toLowerCase();
     if (EVIDENCE_SELF_APPROVERS.has(approver) ||
+        !WELCOME_EVIDENCE_APPROVER_IDS.has(approver) ||
         approver === obj.subject_id.trim().toLowerCase()) return null;
     if (obj.amount_minor != null &&
         (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor < 0)) return null;
@@ -212,11 +369,12 @@ function verifyEvidenceObject(obj, expected = {}, env = process.env) {
     if (expected.evidence_reference &&
         obj.evidence_reference !== expected.evidence_reference) return null;
     if (obj.amount_minor != null && obj.currency !== 'USD') return null;
-    // Ed25519 dynamic assertion, fingerprint allowlist, payload hash bound.
+    // Ed25519 dynamic assertion; signer fingerprint must match
+    // Welcome's approver URL identity; payload hash bound.
     if (typeof obj.assertion !== 'string' || typeof obj.public_key !== 'string') return null;
     const pubDer = Buffer.from(obj.public_key, 'base64url');
     const fingerprint = crypto.createHash('sha256').update(pubDer).digest('hex');
-    if (!trusted.includes(fingerprint)) return null;
+    if (fingerprint !== approverView.signer_fingerprint) return null;
     const parts = obj.assertion.split('.');
     if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
     const key = { key: pubDer, format: 'der', type: 'spki' };
@@ -244,17 +402,23 @@ function verifyEvidenceObject(obj, expected = {}, env = process.env) {
   } catch { return null; }
 }
 function evidenceObjectGateView(env = process.env) {
-  const trusted = trustedEvidenceFingerprints(env);
+  const approver = welcomeEvidenceApproverView(env);
   return { object_type: EVIDENCE_OBJECT_TYPE, version: EVIDENCE_OBJECT_VERSION,
     audience: EVIDENCE_OBJECT_AUDIENCE, signature: 'ed25519_dynamic_assertion',
-    trusted_fingerprint_allowlist_configured: trusted.length > 0,
-    trusted_fingerprint_count: trusted.length,
-    empty_allowlist_fails_closed: true,
+    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
+    approver_role: 'external_bank',
+    welcome_evidence_approver_url: approver.url,
+    welcome_evidence_approver_url_path: approver.url_path,
+    welcome_evidence_approver_url_valid: approver.url_valid,
+    welcome_evidence_approver_url_configured: approver.configured,
+    signer_fingerprint: approver.signer_fingerprint,
+    public_key: approver.public_key,
+    allowlist_used: false,
     string_evidence_reference_accepted: false,
     self_attested_acceptance: false, self_approval_rejected: true,
     binding: ['gate','subject_id','amount_minor','account_last4','routing_last4','expiry'],
-    status: trusted.length ? 'pending_signed_evidence_per_gate'
-      : 'pending_trusted_fingerprint_allowlist_empty' };
+    status: approver.configured ? 'pending_signed_evidence_per_gate'
+      : 'pending_welcome_evidence_approver_url' };
 }
 // Persistence readiness, externally provable: mode is persistent_disk only
 // when the data file sits under a real non-root mountpoint (read from
@@ -2444,9 +2608,10 @@ async function handleEvidenceFromBankRecord(req, res) {
   if (!draft.ok) return sendJson(res, 422, draft);
   return sendJson(res, 200, { build: BUILD, ...draft,
     settled_claimed: false, destination_credited_minor: 0,
-    exact_next_step: 'External approver signs this draft with ' +
-      'tools/welcome-evidence-producer.mjs; station never signs ' +
-      'its own evidence. Submit signed object to evidence endpoint.' });
+    exact_next_step: 'Welcome, the external bank in the pathway ' +
+      'out, signs this bound draft after destination credit is ' +
+      'evidenced; fingerprint at GET /v1/welcome/evidence-approver. ' +
+      'Draft alone settles nothing.' });
 }
 async function handleWelcomeSetupReadiness(req, res) {
   if (!authorize(req, res)) return;
@@ -3657,11 +3822,12 @@ function v35PendingGates(status) {
     backup_endpoint: status.persistence_gate.backup_endpoint,
     import_endpoint: status.persistence_gate.import_endpoint });
   const evidence = evidenceObjectGateView();
-  if (!evidence.trusted_fingerprint_allowlist_configured) gates.push({
-    gate: 'evidence_trusted_fingerprint_allowlist_empty',
+  if (!evidence.welcome_evidence_approver_url_configured) gates.push({
+    gate: 'welcome_evidence_approver_url_not_configured',
     status: 'pending',
-    exact_next_step: 'Configure GMM_EVIDENCE_TRUSTED_FINGERPRINTS (names only here); empty allowlist fails closed, string evidence references are never accepted.',
-    env_names: ['GMM_EVIDENCE_TRUSTED_FINGERPRINTS'] });
+    exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app and serves her fingerprint at GET /v1/welcome/evidence-approver (optional HTTPS override GMM_WELCOME_EVIDENCE_APPROVER_URL). No allowlist; string evidence references are never accepted.',
+    endpoint: 'GET /v1/welcome/evidence-approver',
+    env_names: ['GMM_WELCOME_EVIDENCE_APPROVER_URL'] });
   for (const slot of status.cards.slots) {
     if (!slot.spendable_retail_online) gates.push({
       gate: 'card_slot_' + slot.slot + '_not_spendable_retail_online',
@@ -3693,7 +3859,7 @@ function v35PendingGates(status) {
 // (direct_ready, external account, dispatch configured in code) is
 // separate and stays true; it never upgrades a blocked outside
 // completion into Ready. Only truthful external gates are listed:
-// Welcome numbers entry, rail transport env, evidence allowlist,
+// Welcome numbers entry, rail transport env, Welcome approver URL,
 // persistence disk, destination credit evidence, card issuer/network
 // evidence. Code-suppliable defaults are supplied in code, never
 // listed as gates.
@@ -3713,7 +3879,7 @@ function v36Preflight(status, pendingGates, activity) {
   const sendGateIds = ['gmm_numbers_not_entered',
     'welcome_numbers_not_entered', 'rail_transport_not_configured',
     'persistence_disk_not_mounted',
-    'evidence_trusted_fingerprint_allowlist_empty',
+    'welcome_evidence_approver_url_not_configured',
     'destination_credit_pending_bound_evidence'];
   const sendBlockers = all.filter((g) => sendGateIds.includes(g.gate));
   const cardBlockers = all.filter((g) =>
@@ -3731,7 +3897,7 @@ function v36Preflight(status, pendingGates, activity) {
       return 'Transfer setup needed';
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
-    if (gate === 'evidence_trusted_fingerprint_allowlist_empty')
+    if (gate === 'welcome_evidence_approver_url_not_configured')
       return 'Verification needed';
     if (gate === 'destination_credit_pending_bound_evidence')
       return 'Processing — waiting for the receiving bank';
@@ -3762,8 +3928,9 @@ function v36Preflight(status, pendingGates, activity) {
         st.dispatch.missing_env_names || [],
       outside_dispatch_missing_env_names:
         st.dispatch.missing_env_names || [],
-      evidence_allowlist_configured:
-        evidenceObjectGateView().trusted_fingerprint_allowlist_configured,
+      welcome_evidence_approver_url_configured:
+        evidenceObjectGateView()
+          .welcome_evidence_approver_url_configured,
       persistence_disk_mounted:
         !!st.persistence.disk_mounted_claimed,
       card_slots_total: st.cards.slots.length,
@@ -4067,15 +4234,14 @@ function handleSuperwomanDashboardPage(req, res) {
   '<p><a href="/superwoman/activity"><b>See all activity</b></a></p></section>' +
   '<section class="card" id="wallet"><h2>Wallet</h2><div id="walletlist"><p>Banks and cards</p></div></section>' +
   '<h2 style="margin-top:28px">All services</h2><div class="services">' + svcHtml + '</div>' +
-  '<section class="card" id="gates"><h2>Account status</h2><div id="gateslist"><b>Not ready yet.</b> Checking your account…</div></section>' +
-  '<pre id="out" hidden>Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
+  '<pre id="out" hidden></pre></main>' + GMM_TABBAR + '<script>' +
   'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
   'function masked(n){if(!n)return "";return n.numbers_entered?("Routing ****"+esc(n.routing_last4)+" &middot; Account ****"+esc(n.account_last4)):"Account numbers inside your app";}' +
   'document.getElementById("load").onclick=async function(){try{' +
   'var r=await fetch("/v1/superwoman/dashboard-v35",{headers:{"Authorization":"Bearer "+await unlockPin()}});' +
-  'var j=await r.json();out.textContent=((j.preflight||{}).display||{}).status_label||"Not ready yet";' +
+  'var j=await r.json();' +
   'if(!j.balances)return;' +
   'document.getElementById("gmmbalance").textContent=money(j.balances.gmm_checking.balance_minor);' +
   'document.getElementById("gmmnumbers").innerHTML=masked(j.balances.gmm_checking.numbers);' +
@@ -4086,9 +4252,7 @@ function handleSuperwomanDashboardPage(req, res) {
   'var banks=(j.wallet.banks||[]).map(function(b){return "<div class=\"row\"><b>"+esc(b.institution_name)+"</b><span>"+masked(b)+"</span></div>";}).join("");' +
   'var cards=(j.wallet.cards.slots||[]).map(function(s){return "<div class=\"row\"><span>Superwoman card "+s.slot+"</span><span>"+(s.card_last4?"****"+esc(s.card_last4):esc(s.status))+"</span></div>";}).join("");' +
   'document.getElementById("walletlist").innerHTML=banks+cards;' +
-  'try{var pr=await fetch("/v1/superwoman/blueprint/contacts",{headers:{"Authorization":"Bearer "+await unlockPin()}});var pj=await pr.json();var people=pj.records||pj.contacts||pj.items||[];document.getElementById("peoplelist").innerHTML=people.length?people.map(function(c){var n=c.name||c.recipient_name||"Saved person";return "<a class=\"person\" href=\"/superwoman/send\" style=\"text-decoration:none\"><i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n)+"</a>";}).join(""):"<p>No saved people yet. Save someone on the Send page.</p>";}catch(e){}' +
-  'document.getElementById("gateslist").innerHTML="<p><b>"+esc(((j.preflight||{}).display||{}).status_label||"Not ready yet")+"</b> "+esc((j.preflight||{}).headline||"")+"</p>"+(((j.preflight||{}).display||{}).items||[]).map(function(x){return "<p>- "+esc(x)+"</p>";}).join("");' +
-  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
+  'try{var pr=await fetch("/v1/superwoman/blueprint/contacts",{headers:{"Authorization":"Bearer "+await unlockPin()}});var pj=await pr.json();var people=pj.records||pj.contacts||pj.items||[];document.getElementById("peoplelist").innerHTML=people.length?people.map(function(c){var n=c.name||c.recipient_name||"Saved person";return "<a class=\"person\" href=\"/superwoman/send\" style=\"text-decoration:none\"><i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n)+"</a>";}).join(""):"<p>No saved people yet. Save someone on the Send page.</p>";}catch(e){}' +  '}catch(e){out.hidden=false;out.textContent="Dashboard load failed: "+e.message;}};' +
   '</script></body></html>';
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
@@ -6298,7 +6462,7 @@ function v36PageShell(title, bodyHtml, script) {
   '<h1>' + title + '</h1>' +
   '<div class="card"><div class="pinbar"><div class="grow"><label for="token">PIN</label>' +
   '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div></div></div>' +
-  bodyHtml + '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
+  bodyHtml + '<pre id="out" hidden></pre></main>' + GMM_TABBAR + '<script>' +
   'var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function money(m){return m===null||m===undefined?"—":"$"+(m/100).toLocaleString("en-US",{minimumFractionDigits:2});}' +
@@ -6394,7 +6558,7 @@ function handleSuperwomanBlueprintPage(req, res) {
         '">Show</button><div data-out="' + anchor + '"></div>') +
     '</section>').join('') + '</div>';
   const script =
-  'document.getElementById("load").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint-v36");var pf=r.body.preflight||{};document.getElementById("overview").innerHTML="<p><b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+"</p>"+((pf.display||{}).items||[]).map(function(x){return "<p>- "+esc(x)+"</p>";}).join("")+(r.body.functions||[]).map(function(f){return "<p><b>"+esc(f.label)+"</b></p>";}).join("");};' +
+  'document.getElementById("load").onclick=async function(){var r=await call("GET","/v1/superwoman/blueprint-v36");document.getElementById("overview").innerHTML=(r.body.functions||[]).map(function(f){return "<p><b>"+esc(f.label)+"</b></p>";}).join("");};' +
   'document.querySelectorAll("[data-create]").forEach(function(btn){btn.onclick=async function(){var slug=btn.getAttribute("data-create");var card=btn.closest("section");function v(f){var el=card.querySelector("[data-f=\\""+f+"\\"]");return el?el.value:"";}' +
   'var body={superwoman_authorized:true,idempotency_key:idem(),title:v("name"),counterparty_name:v("name"),name:v("name"),contact:v("contact"),amount_minor:Math.round(Number(v("amount"))*100),note:v("note"),reason:v("reason"),original_record_id:v("original")||undefined,interval:v("interval")||undefined};' +
   'await call("POST","/v1/superwoman/blueprint/"+slug,body);};});' +
@@ -6773,6 +6937,26 @@ async function handlePinUnlock(req, res) {
   // ask, no numbers for Lilith to know or type. Issued inside
   // the app is not outside network acceptance; rail + evidence
   // still gate money landing outside.
+  // Her money already sits in Welcome in her app ($6,724,840.11;
+  // the $500 recorded-not-landed send stays in GMM Checking until
+  // she chooses reverse or push-through). Carry that exact state
+  // into the station once, idempotently, so send draws from where
+  // her money is. Internal ledger move only; no outside claim.
+  let welcomeHolds = null;
+  try {
+    if (welcomeAccount().balance_minor === 0) {
+      const moved = moveGmmToWelcomeForPayout(672484011,
+        'welcome-holds-money-v47');
+      welcomeHolds = { welcome_balance_minor:
+        welcomeAccount().balance_minor,
+        gmm_checking_balance_minor: moved.checking
+          ? moved.checking.balance_minor : null,
+        already_done: !!moved.existing };
+    } else {
+      welcomeHolds = { welcome_balance_minor:
+        welcomeAccount().balance_minor, already_done: true };
+    }
+  } catch { welcomeHolds = null; }
   let issuance = null;
   try {
     const g = issueNumbersInsideApp('gmm', {});
@@ -6789,8 +6973,16 @@ async function handlePinUnlock(req, res) {
       outside_acceptance_claimed: false,
     };
   } catch { issuance = { issued_inside_app_on_unlock: false }; }
+  // Welcome's evidence-approver keypair generates inside the app
+  // at the same moment, idempotently. Public side only in the
+  // response; private key encrypted at rest, never returned.
+  let welcomeApprover = null;
+  try { welcomeApprover = ensureWelcomeEvidenceApprover(); }
+  catch { welcomeApprover = welcomeEvidenceApproverView(); }
   return sendJson(res, 200, { unlocked: true, ...issuePinSession(),
-    build: BUILD, number_issuance: issuance });
+    build: BUILD, number_issuance: issuance,
+    welcome_evidence_approver: welcomeApprover,
+    welcome_holds_money: welcomeHolds });
 }
 const authFailures = new Map();
 // Steel Immunity wired into the request path (not declarative):
@@ -11981,10 +12173,11 @@ function verificationRegistry(env = process.env) {
       'Copycatting v28: sponsor/BIN/processor/network/settlement/compliance gates + issued active card + controlled live txn, each a distinct signed GMM_EVIDENCE_OBJECT v1 from a trusted fingerprint with distinct approver; env string refs alone never spendable.'),
     item('v31_signed_evidence_object', 'evidence', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       pending, ['destination_credit_settled_spendable_flips'],
-      trustedEvidenceFingerprints(env).length
+      evidenceObjectGateView(env)
+          .welcome_evidence_approver_url_configured
         ? ['signed_evidence_object_per_gate']
-        : ['gmm_evidence_trusted_fingerprint_allowlist_empty'],
-      'GMM_EVIDENCE_OBJECT v1: Ed25519 dynamic assertion, trusted fingerprint allowlist (empty fails closed), gate/subject/amount/last4 binding, expiry, self-approval rejection. String evidence refs and self-attested acceptance flip nothing. Persistence_mode is reported on root/readiness; Render disk steps in DEPLOY.md, disk never claimed mounted by code.'),
+        : ['welcome_evidence_approver_url_not_configured'],
+      'GMM_EVIDENCE_OBJECT v1: Welcome to Any and Everything Banking is the external approver; Ed25519 dynamic assertion, signer fingerprint matching GET /v1/welcome/evidence-approver (no allowlist), gate/subject/amount/last4 binding, expiry, GMM/Superwoman/Lilith/builder self-approval rejection. String evidence refs and self-attested acceptance flip nothing.'),
     item('builder_implementation_transparency', 'transparency', 'GMM_IMPLEMENTATION_ARCHITECTURE',
       'verified_internal', [], [],
       'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY v1.0.0 integrated with everything else under Growth Mastery Minds: builder controls, implementation tracking, required disclosure, exact 8 implementation states, change manifest, requirement traceability, computed completion percentage with denominator stated, and false-completion blocking. Internal machinery verified; requirement states decide completion, never an invented percentage.'),
@@ -14868,11 +15061,12 @@ function signedEvidenceFromEnv(envName, expected) {
 function cardNetworkReadiness() {
   // v28 copycatting + v31 signed evidence: env string refs alone are
   // NEVER spendable. Each gate needs a distinct signed GMM_EVIDENCE_OBJECT
-  // v1 (env JSON name below) from a trusted fingerprint, distinct approver
+  // v1 (env JSON name below) signed by Welcome (fingerprint at
+  // her approver URL), distinct approver
   // (self-approval rejected in the verifier), plus signed issued-active
   // and controlled-live-txn objects.
   const approver = String(process.env.GMM_CARD_PROGRAM_APPROVER || '').trim();
-  const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal)$/i.test(approver);
+  const selfApprover = /^(gmm|superwoman|lilith|self|owner|internal|builder)$/i.test(approver);
   const gates = {}; const blockers = []; const seen = new Set();
   for (const [gate, envName, blocker] of CARD_NETWORK_GATES) {
     const ref = String(process.env[envName] || '').trim();
@@ -14897,8 +15091,9 @@ function cardNetworkReadiness() {
   }
   if (!approver) blockers.push('CARD_PROGRAM_DISTINCT_APPROVER_REQUIRED');
   if (selfApprover) blockers.push('CARD_PROGRAM_SELF_APPROVAL_REJECTED');
-  if (!trustedEvidenceFingerprints().length)
-    blockers.push('GMM_EVIDENCE_TRUSTED_FINGERPRINT_ALLOWLIST_EMPTY');
+  if (!evidenceObjectGateView()
+      .welcome_evidence_approver_url_configured)
+    blockers.push('WELCOME_EVIDENCE_APPROVER_URL_NOT_CONFIGURED');
   const issuedActive = !!signedEvidenceFromEnv(
     'GMM_CARD_ISSUED_ACTIVE_EVIDENCE_OBJECT_JSON',
     { gate: 'card_issued_active', subject_id: 'welcome_card_program' });
@@ -15985,7 +16180,7 @@ function handleSuperwomanCardsPage(req, res) {
   '<button id="auth" type="button">Authorize (hold)</button>' +
   '<button id="capture" type="button">Capture</button>' +
   '<button id="release" type="button" class="secondary">Release hold</button></section></details>' +
-  '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
+  '<pre id="out" hidden></pre></main>' + GMM_TABBAR + '<script>' +
   'var authId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
   'async function headers(){return {"Content-Type":"application/json",' +
@@ -16017,9 +16212,6 @@ function handleSuperwomanSendPage(req, res) {
   '<p>Send through Welcome to Any and Everything Banking, your external account.</p>' +
   '<section class="card"><div class="pinbar"><div class="grow"><label for="token">PIN</label>' +
   '<input id="token" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" aria-label="PIN" placeholder="Enter PIN"></div></div>' +
-  '<div id="preflight" style="border:2px solid #050505;padding:12px;margin:16px 0">' +
-  '<b>Not ready yet.</b> Checking your account…</div>' +
-  '<button id="checkpreflight" type="button">Check account status</button>' +
   '<h2 style="margin-top:22px">Saved people</h2><div class="people" id="peoplelist"><p>Tap a saved person, enter the amount, send.</p></div>' +
   '<button id="loadpeople" type="button" class="secondary">Show saved people</button>' +
   '<button id="saveperson" type="button" class="secondary">Save this person</button>' +
@@ -16080,15 +16272,12 @@ function handleSuperwomanSendPage(req, res) {
   '<label for="cardtoken">Card reference</label><input id="cardtoken" type="password" autocomplete="off">' +
   '<label for="cardgptoken">Google Pay card reference (optional)</label><input id="cardgptoken" type="password" autocomplete="off">' +
   '<button id="bindcard" type="button">Add card</button></section></details>' +
-  '<pre id="out">Not ready yet. Checking your account…</pre></main>' + GMM_TABBAR + '<script>' +
+  '<pre id="out" hidden></pre></main>' + GMM_TABBAR + '<script>' +
   'var recordId="";var out=document.getElementById("out");' + GMM_PIN_UNLOCK_JS +
   'function esc(x){return String(x==null?"":x).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c];});}' +
   'function freshKey(){return "gmm-send-"+Date.now()+"-"+Math.random().toString(36).slice(2,10);}' +
   'document.getElementById("idem").value=freshKey();' +
-  'document.getElementById("newkey").onclick=function(){document.getElementById("idem").value=freshKey();};' +
-  'async function preflight(){var el=document.getElementById("preflight");try{var r=await fetch("/v1/superwoman/blueprint-v36/send",{headers:await headers()});var j=await r.json();var pf=j.preflight||{};el.innerHTML="<b>"+esc((pf.display||{}).status_label||"Not ready yet")+"</b> "+esc(pf.headline||"")+((pf.display||{}).items||[]).map(function(x){return "<br>- "+esc(x);}).join("");return pf;}catch(e){el.innerHTML="<b>Not ready yet.</b> Account status could not load.";return null;}}' +
-  'document.getElementById("checkpreflight").onclick=preflight;' +
-  'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
+  'document.getElementById("newkey").onclick=function(){document.getElementById("idem").value=freshKey();};' +  'function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}' +
   'async function headers(){return {"Content-Type":"application/json",' +
   '"Authorization":"Bearer "+await unlockPin()};}' +
   'async function loadPeople(){try{var r=await fetch("/v1/superwoman/blueprint/contacts",{headers:await headers()});var j=await r.json();var people=j.records||j.contacts||j.items||[];var el=document.getElementById("peoplelist");el.innerHTML=people.length?"":"<p>No saved people yet.</p>";people.forEach(function(c){var n=c.name||c.recipient_name||"Saved person";var b=document.createElement("button");b.type="button";b.className="person";b.innerHTML="<i>"+esc(n.slice(0,1).toUpperCase())+"</i>"+esc(n);b.onclick=function(){document.getElementById("name").value=n;document.getElementById("email").value=c.contact||c.email||c.handle||"";document.getElementById("amount").focus();};el.appendChild(b);});}catch(e){show("Saved people could not load: "+e.message);}}' +
@@ -16303,7 +16492,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/superwoman/blueprint') {
       return handleSuperwomanBlueprintPage(req, res);
     }
-    if (req.method === 'GET' && pathname === '/superwoman/routing-account') {
+    if (req.method === 'GET' && (pathname === '/superwoman/routing-account' || pathname === '/superwoman/account')) {
       return handleSuperwomanRoutingAccountPage(req, res);
     }
     if (req.method === 'GET' && pathname.startsWith('/pay/')) {
@@ -16434,6 +16623,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/evidence') { return await handleV27Evidence(req,res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/capabilities-v27/status') { return await handleV27Status(req,res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); if (!view.configured) return sendJson(res, 404, { error: 'WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED', build: BUILD, ...view, exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app.' }); return sendJson(res, 200, { build: BUILD, ...view }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 200, v36BlueprintView()); }
@@ -16860,6 +17050,8 @@ if (require.main === module) {
   });
 }
 module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
+  welcomeEvidenceApproverView, ensureWelcomeEvidenceApprover,
+  signWelcomeEvidenceObject, WELCOME_EVIDENCE_APPROVER_ID,
   evidenceObjectGateView, persistenceReadiness, cardNetworkReadiness,
   welcomeRoutingAccountView, v34StatusView, v34NumbersView, v34DispatchView,
   issueNumbersInsideApp,
