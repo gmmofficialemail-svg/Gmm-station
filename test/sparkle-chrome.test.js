@@ -16,14 +16,16 @@ test.before(async () => {
 test.after(() => server.close());
 test('v44 sparkle chrome, saved people, PIN not sign-in', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-welcome-rail-v54');
+  assert.equal(root.build, 'gmm-builder-enforcement-v56');
   for (const page of ['/superwoman/dashboard', '/superwoman/send']) {
     const html = await (await fetch(base + page)).text();
     assert.match(html, /chromeshine/);
-    assert.match(html, /Saved people/);
     assert.match(html, /Enter PIN/);
     assert.doesNotMatch(html, /Sign-in/i);
   }
+  const dash = await (await fetch(base + '/superwoman/dashboard')).text();
+  assert.match(dash, /Cash balance/);
+  assert.match(dash, /Save this person/);
   const send = await (await fetch(base + '/superwoman/send')).text();
   assert.match(send, /Save this person/);
   assert.match(send, /Send now/);

@@ -35,8 +35,8 @@ test('front is a normal app: no builder/blocker info showing', async () => {
     assert.ok(!html.includes('Sign-in'), p);
   }
   const dash = await (await fetch(base + '/superwoman/dashboard')).text();
-  assert.ok(dash.includes('Saved people'));
-  assert.ok(dash.includes('Welcome to Any and Everything Banking'));
+  assert.ok(dash.includes('Cash balance'));
+  assert.ok(dash.includes('Linked banks'));
   const send = await (await fetch(base + '/superwoman/send')).text();
   assert.ok(send.includes('Send now'));
   assert.ok(send.includes('Saved people'));
@@ -48,7 +48,7 @@ test('PIN unlock: numbers inside + Welcome holds her money', async () => {
     body: JSON.stringify({ pin: '2468' }) });
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.equal(body.build, 'gmm-welcome-rail-v54');
+  assert.equal(body.build, 'gmm-builder-enforcement-v56');
   assert.equal(body.number_issuance.gmm_numbers.numbers_entered, true);
   assert.equal(body.number_issuance.welcome_numbers.numbers_entered, true);
   // Exact state from her app: Welcome $6,724,840.11, $500 stays in

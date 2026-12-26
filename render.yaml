@@ -11,7 +11,11 @@ services:
     name: gmm-station
     runtime: node
     plan: starter
-    buildCommand: "true"
+    # Builder enforcement inside the pipeline build (v56): the build
+    # fails unless instructions + 31-architecture inventory + policy
+    # validate and every configured verification command passes.
+    # The enforcer never deploys; manual deploy stays owner-gated.
+    buildCommand: "python3 gmm_enforcer.py --verify-only"
     startCommand: node server.js
     healthCheckPath: /healthz
     disk:

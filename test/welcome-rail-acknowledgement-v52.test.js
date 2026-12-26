@@ -48,7 +48,7 @@ test('PIN unlock configures ack inside; polling uses it', async () => {
     body: JSON.stringify({ pin: '2468' }) });
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.equal(body.build, 'gmm-welcome-rail-v54');
+  assert.equal(body.build, 'gmm-builder-enforcement-v56');
   const ack = body.evidence_values.architecture_slots
     .rail_acknowledgement;
   assert.equal(ack.configured_inside_app, true);

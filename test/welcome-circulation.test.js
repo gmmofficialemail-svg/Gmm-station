@@ -72,14 +72,14 @@ test.after(() => server.close());
 
 test('v45 live wiring: root circulation summary, auth-gated endpoint, normal app', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-welcome-rail-v54');
+  assert.equal(root.build, 'gmm-builder-enforcement-v56');
   assert.equal(root.circulation.architectures_placed, 31);
   assert.equal(root.circulation.arms_workers_remaining, 14);
   assert.ok(root.circulation.arms_collecting_now >= 5);
   const unauth = await fetch(base + '/v1/superwoman/circulation');
   assert.ok([401, 403].includes(unauth.status));
   const dash = await (await fetch(base + '/superwoman/dashboard')).text();
-  assert.match(dash, /Saved people/);
+  assert.match(dash, /Cash balance/);
   assert.doesNotMatch(dash, /Sign-in/i);
   assert.doesNotMatch(dash, /circulation|organs|guts/i);
 });

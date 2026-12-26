@@ -6,3 +6,4 @@ data.json.bak.*
 project-completion.json
 project-completion-report.json
 node_modules/
+gmm-enforcement-report.json

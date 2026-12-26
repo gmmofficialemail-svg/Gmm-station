@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url';
 // ledger-backed pending records, no fake settled/credited/spendable.
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+const fiveScreen = fs.readFileSync(
+  path.join(root, 'five-screen-app.js'), 'utf8');
 
 test('v36 build, pages, and blueprint routes are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-welcome-dispatch-v38'"));
+  assert.ok(server.includes("const BUILD = 'gmm-builder-enforcement-v56'"));
   for (const route of ['/superwoman/request', '/superwoman/activity',
       '/superwoman/wallet', '/superwoman/blueprint',
       '/v1/superwoman/blueprint-v36', '/v1/superwoman/blueprint/'])
@@ -47,14 +49,13 @@ test('v36 records are ledger-backed and truthful pending', () => {
 });
 
 test('v36 UI labels are clean product labels', () => {
-  const pageStart = server.indexOf('function handleSuperwomanDashboardPage');
-  const pageEnd = server.indexOf('function directDoorConfigured');
-  const ui = server.slice(pageStart, pageEnd);
+  // v55: her exact 5-screen app is the dashboard surface.
+  const ui = fiveScreen;
   assert.ok(!/lilith/i.test(ui));
   assert.ok(!ui.includes('inside man'));
   assert.ok(!ui.includes('outside man'));
-  for (const label of ['>Home<', '>Send<', '>Request<', '>Wallet<',
-      '>Activity<', '>Cards<'])
+  for (const label of ['Banking', 'Cash Card', 'Investing', 'Activity',
+      'Request', 'Pay'])
     assert.ok(ui.includes(label), label);
 });
 
@@ -101,7 +102,8 @@ test('v36 preflight truth: NOT READY exact blockers, no false ready', () => {
   assert.ok(!server.includes('gmm-live-20261223-1500-001'));
   assert.ok(!server.includes('value="1500"'));
   assert.ok(!server.includes('>Ready.</pre>'));
-  assert.ok(server.includes('Not ready yet. Checking your account'));
+  // No inside/blocker wording on her front (v47/v55 correction).
+  assert.ok(!fiveScreen.includes('Not ready yet'));
   assert.ok(server.includes('preflight_blocked: true'));
   // Hard blockers are collected before reserve/enrollment.
   assert.ok(server.includes(
@@ -125,7 +127,8 @@ test('v36 missing-message audit: wiring present, external gates exact', () => {
   for (const gate of ['gmm_numbers_not_entered',
       'welcome_numbers_not_entered', 'rail_transport_not_configured',
       'persistence_disk_not_mounted',
-      'evidence_trusted_fingerprint_allowlist_empty',
+      // v48: Welcome approver by URL, allowlist deleted (owner correction).
+      'pending_welcome_evidence_approver_url',
       'destination_credit_pending_bound_evidence',
       'crypto_holdings_not_held_pending_setup',
       'notification_channel_delivery_pending'])

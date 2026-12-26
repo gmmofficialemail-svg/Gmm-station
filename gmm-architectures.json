@@ -1,0 +1,351 @@
+{
+  "project": "Growth Mastery Minds",
+  "configured_from": "architecture/src/architecture-manifest.js (ALL_GMM_ARCHITECTURES, exactly 31) + owner corrections 2026-12-25/26",
+  "rules": {
+    "preserve_existing_architectures": true,
+    "reuse_before_creating": true,
+    "no_unauthorized_third_parties": true,
+    "no_duplicate_capabilities": true,
+    "verify_before_completion": true,
+    "deployment_requires_explicit_approval": true,
+    "google_play_publication_forbidden": true,
+    "welcome_is_external_bank_in_pathway_out": true,
+    "no_institution_behind_or_instead_of_welcome": true,
+    "pin_not_sign_in": true,
+    "no_silent_implementation": true,
+    "builder_cannot_self_approve_high_risk": true
+  },
+  "model": {
+    "gmm": "inside; processes after stations fund",
+    "superwoman": "controls everything; authorizes and executes; sends or chooses",
+    "welcome": "Welcome to Any and Everything Banking; outside; external bank in the pathway out; sole prop/DBA; not a designated bank; not interface-only; holds GMM money and sends out to the destination; external evidence approver by URL, no allowlist",
+    "route": "GMM inside -> Welcome to Any and Everything Banking outside -> destination",
+    "stations": "passive-income arms; grab 90 minutes, rest 90, collect to ledger; 14 station workers remain after Welcome promotion"
+  },
+  "capability_areas_from_enforcement_package": [
+    {
+      "name": "Banking Asset Architecture",
+      "purpose": "GMM institutional and account capabilities",
+      "carried_by": [
+        "01",
+        "06",
+        "07",
+        "31"
+      ]
+    },
+    {
+      "name": "Destination Connection Architecture",
+      "purpose": "Connect and verify receiving destinations",
+      "carried_by": [
+        "10",
+        "13",
+        "29"
+      ]
+    },
+    {
+      "name": "Authorization Architecture",
+      "purpose": "Authorize outgoing actions",
+      "carried_by": [
+        "04",
+        "09",
+        "16"
+      ]
+    },
+    {
+      "name": "Final Activation Architecture",
+      "purpose": "Activate only after required conditions pass",
+      "carried_by": [
+        "27",
+        "30",
+        "31"
+      ]
+    },
+    {
+      "name": "End-to-End Verification Architecture",
+      "purpose": "Verify the complete operational flow",
+      "carried_by": [
+        "14",
+        "22",
+        "29"
+      ]
+    },
+    {
+      "name": "Sponsorship Integration Architecture",
+      "purpose": "Sponsor-related capabilities and authorization",
+      "carried_by": [
+        "04"
+      ]
+    },
+    {
+      "name": "External-Bank Architecture",
+      "purpose": "Welcome to Any and Everything Banking is the external bank; no institution behind or instead of Welcome",
+      "carried_by": [
+        "10",
+        "11",
+        "30"
+      ]
+    },
+    {
+      "name": "Payment-Processor Architecture",
+      "purpose": "No payment processor; capability source only when explicitly authorized",
+      "carried_by": [
+        "02"
+      ]
+    },
+    {
+      "name": "Static-Keys and API-Credentials Architecture",
+      "purpose": "No static keys; dynamic identity only; not permission to introduce keys",
+      "carried_by": [
+        "03"
+      ]
+    },
+    {
+      "name": "Issuer Card-Number Architecture",
+      "purpose": "Issuer and card-number capabilities; spendable only on issuer/BIN/token evidence",
+      "carried_by": [
+        "06",
+        "20",
+        "29"
+      ]
+    },
+    {
+      "name": "Card and Network Architecture",
+      "purpose": "Card-network capabilities; retail/online only on network evidence and a controlled transaction",
+      "carried_by": [
+        "17",
+        "20",
+        "29"
+      ]
+    }
+  ],
+  "architectures": [
+    {
+      "id": "01",
+      "name": "Increase Superwoman architecture",
+      "purpose": "Account, ledger, payment, control, reconciliation and recovery capabilities inside GMM",
+      "module": "increase-capabilities.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "02",
+      "name": "No payment processor",
+      "purpose": "GMM-owned intent and transfer orchestration; no payment processor decides for GMM",
+      "module": "payment-engine.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "03",
+      "name": "No static keys",
+      "purpose": "Dynamic workload identity and short-lived credentials; no static keys",
+      "module": "rail-adapter.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "04",
+      "name": "Sponsorship integration",
+      "purpose": "Internal sponsorship, approval, permissions and trust",
+      "module": "sponsorship.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "05",
+      "name": "Entity and account ownership",
+      "purpose": "Owner, entity, account and mandate ownership checks",
+      "module": "ownership.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "06",
+      "name": "GMM internal accounts and account numbering",
+      "purpose": "GMM internal accounts, account numbering and internal routing codes",
+      "module": "gmm-account-infrastructure.js + accounts.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "07",
+      "name": "Immutable double-entry ledger",
+      "purpose": "Immutable double-entry ledger, holds and reservations",
+      "module": "ledger.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "08",
+      "name": "Payment intents and idempotency",
+      "purpose": "Payment intents, durable request identity and idempotency",
+      "module": "transfers.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "09",
+      "name": "Superwoman authorization, reservations and holds",
+      "purpose": "Atomic authorization, reservations, holds, limits and consent",
+      "module": "authorization.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "10",
+      "name": "Superwoman outbound execution and gateway",
+      "purpose": "GMM-controlled outbound execution and rail gateway under Welcome",
+      "module": "transfers.js + rail-adapter.js (Superwoman endpoint, Increase Superwoman)",
+      "under": "Superwoman"
+    },
+    {
+      "id": "11",
+      "name": "Superwoman architecture — delivery, webhooks and lifecycle",
+      "purpose": "Delivery lifecycle, webhooks, status and verified evidence",
+      "module": "Superwoman API deliveries + payouts/deliver (internal-external joined); webhooks.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "12",
+      "name": "Reconciliation and balance verification",
+      "purpose": "Reconciliation and balance verification against outside evidence",
+      "module": "reconciliation.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "13",
+      "name": "Superwoman delivery endpoint and Superwoman API security",
+      "purpose": "Money-delivery endpoint and API security under Superwoman",
+      "module": "station endpoint Superwoman delivery architecture (deliveries + payouts/deliver) + Increase architecture (/v1/increase/*) + superwoman-routes.js + superwoman-auth.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "14",
+      "name": "Ledger and Superwoman callback pipeline",
+      "purpose": "Ledger and webhook evidence pipeline; evidence-gated crediting and settlement",
+      "module": "ledger.js + webhooks.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "15",
+      "name": "Fifteen station-to-ledger mapping preservation",
+      "purpose": "Passive-income station arms mapping preservation; stations fund, GMM processes",
+      "module": "station-imports.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "16",
+      "name": "Superwoman API integration, owner authentication and session security",
+      "purpose": "Superwoman API integration, owner authentication and session security",
+      "module": "superwoman-routes.js + superwoman-auth.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "17",
+      "name": "Superwoman Android dashboard and UI integration",
+      "purpose": "Phone dashboard and UI integration; exact owner layout, nothing extra",
+      "module": "app/src/main",
+      "under": "Superwoman"
+    },
+    {
+      "id": "18",
+      "name": "Self-Healing & Recovery",
+      "purpose": "health checks, stalled-job detection, bounded backoff, durable checkpoints, post-recovery consistency",
+      "module": "station server.js GET /v1/steel/self-healing + recovery-worker.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "19",
+      "name": "Dependency Intelligence",
+      "purpose": "dependency graph of all 31, missing/duplicate/orphan/circular detection, impact analysis",
+      "module": "station server.js GET /v1/steel/dependencies + architecture-manifest.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "20",
+      "name": "Security & Threat Defense",
+      "purpose": "strong authentication, transaction authorization, secret redaction, input validation, rate limits",
+      "module": "superwoman-auth.js + station server.js GET /v1/steel/security",
+      "under": "Superwoman"
+    },
+    {
+      "id": "21",
+      "name": "Data Synchronization",
+      "purpose": "authoritative source per domain, idempotent events, stale/duplicate/conflict detection and quarantine",
+      "module": "station server.js GET /v1/steel/synchronization + reconciliation.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "22",
+      "name": "Autonomous Testing & Verification",
+      "purpose": "unit/integration/contract/migration gates, financial ledger test gates, critical-defect release block",
+      "module": "station server.js GET /v1/steel/testing + architecture/tests + test/",
+      "under": "Superwoman"
+    },
+    {
+      "id": "23",
+      "name": "Transaction Continuity",
+      "purpose": "created-validated-authorized-submitted-acknowledged-settled/rejected-reconciled lifecycle, stable ids, durable transitions",
+      "module": "transfers.js + station server.js GET /v1/steel/transactions",
+      "under": "Superwoman"
+    },
+    {
+      "id": "24",
+      "name": "Version & Rollback",
+      "purpose": "source/build/schema/config versioning, rollback points, migration compatibility, backup verify",
+      "module": "station server.js GET /v1/steel/version-rollback + migrations/",
+      "under": "Superwoman"
+    },
+    {
+      "id": "25",
+      "name": "Superwoman Integrity Guard",
+      "purpose": "baseline protection, 15-station preservation, source/dependency/API/schema/runtime scan, unapproved critical-change block",
+      "module": "station server.js GET /v1/steel/integrity + station-imports.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "26",
+      "name": "Superwoman Immunity & Integrity Enforcer",
+      "purpose": "no builder self-approval for high-risk changes, access separation, protected release controls, audit-alteration rejection",
+      "module": "station server.js GET /v1/steel/enforcer",
+      "under": "Superwoman"
+    },
+    {
+      "id": "27",
+      "name": "Universal Architecture Completion & Fit Engine",
+      "purpose": "required component/interface inventory, missing/misplaced/duplicate detection, contract validation, safe internal wiring",
+      "module": "station server.js GET /v1/steel/completion-fit + architecture-manifest.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "28",
+      "name": "Performance Optimization",
+      "purpose": "startup/API/database/queue measurement, payload/cache/pool optimization, before/after benchmark evidence",
+      "module": "station server.js GET /v1/steel/performance",
+      "under": "Superwoman"
+    },
+    {
+      "id": "29",
+      "name": "Delivery Assurance",
+      "purpose": "recipient validation, authorization, direct dispatch, bound delivery evidence, ledger reconciliation, receipt stamped last, unknown outcome surfaced",
+      "module": "transfers.js direct straight shot + station server.js GET /v1/steel/delivery-assurance",
+      "under": "Superwoman"
+    },
+    {
+      "id": "30",
+      "name": "Integrate, Connect, Wire & Activate",
+      "purpose": "discover/inventory, correct slot matching, contract mapping, service/client wiring, activate only after verification and approval",
+      "module": "station server.js GET /v1/steel/integration-report + production-factory.js",
+      "under": "Superwoman"
+    },
+    {
+      "id": "31",
+      "name": "Growth Mastery Minds (GMM) Implementation Architecture",
+      "purpose": "governance and preservation, implementation discovery/mapping, institutional integration status, verification evidence gates, execution policy, evidence-based activation, never simulate success",
+      "module": "station server.js GET /v1/steel/institutional-implementation + superwoman-master-control.js",
+      "under": "Superwoman"
+    }
+  ],
+  "supplemental_components_not_counted": [
+    "internal routing code",
+    "internal rail/settlement account",
+    "status registry",
+    "link/statement feed",
+    "webhook secret derivation",
+    "endpoint status callback",
+    "builder transparency layer",
+    "welcome rail receiver",
+    "evidence approver URL"
+  ]
+}

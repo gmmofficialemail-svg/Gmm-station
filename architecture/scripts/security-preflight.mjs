@@ -16,7 +16,10 @@ async function walk(dir) {
     const path = join(dir, entry.name);
     const rel = relative(root, path).replaceAll('\\', '/');
     if (entry.isDirectory()) { await walk(path); continue; }
-    if (forbiddenNames.test(rel)) findings.push(`FORBIDDEN_SECRET_FILE:${rel}`);
+    // Test files about secret handling (e.g. internal-secret-retrieval)
+    // are code, not credential files; they stay value-scanned below.
+    const isTestCode = /(^|\/)tests?\/[^/]+\.test\.(js|mjs)$/.test(rel);
+    if (!isTestCode && forbiddenNames.test(rel)) findings.push(`FORBIDDEN_SECRET_FILE:${rel}`);
     if (!/\.(mjs|js|json|md|sql|yml|yaml|toml|txt)$/.test(entry.name)) continue;
     const content = await readFile(path, 'utf8');
     if (suspiciousValues.some(pattern => pattern.test(content))) findings.push(`POSSIBLE_SECRET_VALUE:${rel}`);
