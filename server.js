@@ -69,6 +69,7 @@ const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   provider: 'GMM', authorization_and_execution: 'Superwoman',
   interface_code_present: true, provider_connection_verified: false,
   direct_ready: false, dispatch_authority: false,
+  person: 'man', part: 'outside', boss: true,
   direct_missing: ['gmm_provider_adapter_not_connected'],
 });
 
@@ -389,7 +390,7 @@ const PAYOUT_CAPABILITY = Object.freeze({
   paypal_balance_required: false, paypal_settlement_authority: false,
   paypal_dispatch: false,
   authority: 'superwoman_gmm', controls: 'superwoman',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  model: 'gmm_to_welcome_delivery_interface_third_party_to_destination',
   third_party: false,
   other_third_parties: 'none',
   steps: ['intent','authorize','reserve','dispatch','destination_credit','evidence','receipt'],
@@ -442,7 +443,7 @@ function welcomeCapabilityState() {
         account_type: 'checking', encryption: null },
       direct_deposit_enrollment: { status: 'not_enrolled',
         enrollment_reference: null, payer_recognition: 'not_claimed' },
-      settlement_access: { status: 'welcome_is_outside_recognition_no_separate_gate',
+      settlement_access: { status: 'provider_connection_pending',
         outside_recognition: false },
       ach_origination: { status: 'capability_copied_dispatch_through_welcome',
         nacha_file_generation: 'copied_inside_gmm', submission: 'through_welcome_pending_destination_credit' },
@@ -467,7 +468,7 @@ function welcomeRoutingAccountView() {
       institution: WELCOME_ROUTING_ACCOUNT_CAPABILITY.institution,
       business_name: WELCOME_ROUTING_ACCOUNT_CAPABILITY.business_name,
       identity: 'welcome_to_any_and_everything_banking_outside_recognition',
-      role: 'outside_recognition_third_party', outside_recognition: false, other_third_parties: 'none',
+      role: 'external_banking_delivery_interface', outside_recognition: false, other_third_parties: 'none',
       ein_present: true, ein_value_stored: false,
       recognized_institution: false, direct_ready: false,
       can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because },
@@ -488,7 +489,7 @@ function welcomeRoutingAccountView() {
     settlement: { rule: 'pending_destination_recognition_until_bound_destination_credit_evidence',
       reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
     direct_ready: false, direct_missing: ['gmm_provider_adapter_not_connected'],
-    recognized_institution: true, recognized_origination: true,
+    recognized_institution: false, recognized_origination: false,
     outside_recognition: false,
     destination_credit_rule: 'destination_credited_only_on_bound_destination_evidence_no_fake_settled',
     persistence_mode: persistenceReadiness().persistence_mode,
@@ -575,6 +576,8 @@ async function handleWelcomeAchOriginate(req, res) {
   return sendJson(res, 503, { error: 'GMM_PROVIDER_INTERFACE_NOT_CONNECTED',
     provider: 'GMM', authorization_and_execution: 'Superwoman',
     delivery_interface: 'Welcome to Any and Everything Banking',
+    preflight_blocked: true,
+    blockers: [{ gate: 'gmm_provider_adapter_not_connected', status: 'blocked' }],
     message: 'Nothing reserved, debited, submitted, or moved.' });
   let body; try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
@@ -817,7 +820,7 @@ function v38CapabilityCatalog() {
     paypal_role: 'capability_source_reference_only_no_authority',
     outside_recognition: false,
     third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: true, direct_missing: [],
+    other_third_parties: 'none', direct_ready: false, direct_missing: ['gmm_provider_adapter_not_connected'],
     welcome_dispatch: welcomeDispatchView(),
     modules_total: modules.length,
     external_capabilities_total: external.length,
@@ -1374,6 +1377,9 @@ async function handleWelcomeDispatch(req, res) {
     missing: ['authenticated_gmm_provider_adapter',
       'provider_confirmed_gmm_source_account',
       'verified_superwoman_provider_authorization'],
+    preflight_blocked: true,
+    blockers: [{ gate: 'gmm_provider_adapter_not_connected',
+      status: 'blocked', exact_next_step: 'Connect and verify the authenticated GMM provider interface.' }],
     message: 'Nothing reserved, debited, submitted, or moved.'
   });
   let body; try { body = JSON.parse(await readBody(req) || '{}'); }
@@ -2142,7 +2148,7 @@ function v36Preflight(status, pendingGates, activity) {
       items: blockers.map((g) => cleanItem(g.gate)) },
     ready_to_send_outside: sendBlockers.length === 0,
     ready_to_spend_cards: cardBlockers.length === 0,
-    welcome_outside_recognition_direct_ready: true,
+    welcome_interface_provider_connection_pending: true,
     blockers, send_blockers: sendBlockers, card_blockers: cardBlockers,
     blocker_gates: blockers.map((g) => g.gate),
     checks: {
