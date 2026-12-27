@@ -232,7 +232,7 @@ test('provider reconciliation refuses transfers without a provider reference and
   const created = await transfers.create({ ownerId:'owner', sourceAccountId:'source', destinationToken:'dest', amountMinor:100, idempotencyKey:'ambiguous-no-ref' });
   const result = await transfers.move(created.id);
   assert.equal(result.state, 'failed'); // plain failed, no ambiguous loop
-  const rec = await transfers.reconcileFromProvider(created.id); assert.ok(rec.providerReference.startsWith('GMM-')); // internal reference, no gate
+  const rec = await transfers.reconcileFromProvider(created.id); assert.equal(rec.providerReference, null); // no fabricated reference
   assert.equal(submits, 1);
 });
 

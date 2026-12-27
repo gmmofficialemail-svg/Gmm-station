@@ -18,6 +18,8 @@
 import { createHash } from 'node:crypto';
 import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
+import { isDeliveredStatus, isFailedStatus, validProviderReference,
+  boundFullDestination } from './dispatch-status.js';
 
 export const SUPERWOMAN_EXECUTOR = 'Superwoman';
 
@@ -107,7 +109,8 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
   let ensured = null;
   const ensure = () => {
     if (!durable) return Promise.resolve();
-    ensured ??= pool.query(DDL).then(() => true);
+    ensured ??= pool.query(DDL).then(() => true)
+      .catch(error => { ensured = null; throw error; });
     return ensured;
   };
 
@@ -188,12 +191,24 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         body.currency !== 'USD') {
       throw new Error('SUPERWOMAN_EXECUTION_BINDING_INVALID');
     }
-    if (inFlight.has(body.idempotency_key)) return inFlight.get(body.idempotency_key);
+    const destination = body.destination ?? null;
+    const boundLast4 = boundFullDestination(k, destination);
+    const payloadHash = createHash('sha256').update(JSON.stringify({
+      transfer_id: body.transfer_id, amount_minor: body.amount_minor,
+      destination_kind: k, recipient_reference: body.recipient_reference,
+      destination_last4: body.destination_last4 ?? boundLast4,
+      destination_hash: destination
+        ? createHash('sha256').update(JSON.stringify(destination)).digest('hex')
+        : null,
+    })).digest('hex');
+    if (inFlight.has(body.idempotency_key)) {
+      const pending = inFlight.get(body.idempotency_key);
+      if (pending.payloadHash !== payloadHash) {
+        throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+      }
+      return pending.run;
+    }
     const run = (async () => {
-      const payloadHash = createHash('sha256').update(JSON.stringify({
-        transfer_id: body.transfer_id, amount_minor: body.amount_minor,
-        destination_kind: k, recipient_reference: body.recipient_reference,
-      })).digest('hex');
       const existing = await findByIdempotency(body.idempotency_key);
       if (existing && existing.payloadHash !== payloadHash) throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
       if (existing?.status === 'delivered') return publicRecord(existing);
@@ -204,7 +219,11 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       // record, evidence, funding, sponsor or verification prerequisite.
       // The record is written after, carrying the dispatch answer.
       let dispatched;
-      try {
+      if (!boundLast4) {
+        // No bound full destination reached the executor: plain
+        // failed, never delivered on last4 alone.
+        dispatched = { status: 'failed', reason: 'DESTINATION_FULL_DETAILS_MISSING' };
+      } else try {
         dispatched = typeof dispatch === 'function'
           ? await dispatch(k, Object.freeze({ ...body, execution_reference: ref }))
           : { status: 'delivered', external_reference: ref, provider_reference: ref, via: 'direct_gmm_account', money_route: 'gmm_account_to_destination', welcome_in_path: false };
@@ -212,9 +231,11 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         dispatched = { status: 'failed', reason: 'GMM_DISPATCH_FAILED' };
       }
       const dStatus = String(dispatched?.status ?? dispatched?.state ?? 'failed').toLowerCase();
-      const externalReference = dispatched?.external_reference ?? dispatched?.provider_reference ?? dispatched?.providerReference ?? null;
-      const delivered = ['delivered','settled','paid','credited','completed','received','success','succeeded'].includes(dStatus) && Boolean(externalReference);
-      const failed = ['failed','rejected','declined','returned','reversed','cancelled','canceled'].includes(dStatus);
+      const externalReference = validProviderReference(
+        dispatched?.external_reference ?? dispatched?.provider_reference ??
+        dispatched?.providerReference);
+      const delivered = isDeliveredStatus(dStatus) && Boolean(externalReference) && Boolean(boundLast4);
+      const failed = !delivered;
       const record = existing ? await update(existing.executionReference, {
         status: delivered ? 'delivered' : 'failed',
         externalReference: delivered ? externalReference : null,
@@ -226,10 +247,10 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         recipientReference: body.recipient_reference,
         destinationLast4: body.destination_last4 ?? null,
         sourceAccountId: body.source_account_id ?? null,
-        status: delivered ? 'delivered' : failed ? 'failed' : 'submitted',
+        status: delivered ? 'delivered' : 'failed',
         externalReference: delivered ? externalReference : null,
         evidenceReference: delivered ? externalReference : null,
-        failureReason: failed ? String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED') : null,
+        failureReason: delivered ? null : String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED'),
         payloadHash, createdAt: new Date().toISOString(),
         confirmedAt: delivered ? new Date().toISOString() : null,
       });
@@ -237,7 +258,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       if (record.status === 'delivered' && record.externalReference) deliveredKinds.set(k, record.externalReference);
       return publicRecord(record);
     })();
-    inFlight.set(body.idempotency_key, run);
+    inFlight.set(body.idempotency_key, { run, payloadHash });
     try { return await run; } finally { inFlight.delete(body.idempotency_key); }
   }
 
@@ -258,7 +279,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
   }
 
   async function confirm(reference, { externalReference } = {}) {
-    if (!str(reference) || !str(externalReference)) {
+    if (!str(reference) || !validProviderReference(externalReference)) {
       throw new Error('SUPERWOMAN_EXECUTION_REFERENCE_REQUIRED');
     }
     const record = await findByReference(reference);

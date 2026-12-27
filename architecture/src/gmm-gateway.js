@@ -29,8 +29,8 @@ import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { verifyDynamicAssertion } from './no-static-keys.js';
 
 // Dispatch is not delivery: submitted/processing/accepted stay in-flight.
-const SETTLED = ['delivered','settled','paid','credited','completed','received','success','succeeded','captured'];
-const FAILED = ['failed','rejected','declined','returned','reversed','cancelled','canceled','blocked','refunded'];
+import { DELIVERED_STATUSES as SETTLED, FAILED_STATUSES as FAILED,
+  validProviderReference } from './dispatch-status.js';
 
 export function verifyGatewayAssertion(opts = {}) {
   return verifyDynamicAssertion(opts);
@@ -97,8 +97,15 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           !Number.isSafeInteger(j.amount_minor) || j.amount_minor <= 0 || j.currency !== 'USD') {
         return Object.freeze({ httpStatus: 400, body: { accepted: false, reason: 'GATEWAY_BINDING_INVALID' } });
       }
-      if (store.has(j.idempotency_key) && store.get(j.idempotency_key)?.status === 'delivered') {
-        return Object.freeze({ httpStatus: 200, body: store.get(j.idempotency_key) });
+      const cached = store.get(j.idempotency_key);
+      if (cached?.status === 'delivered') {
+        if (cached.transfer_id !== j.transfer_id ||
+            cached.amount_minor !== j.amount_minor ||
+            cached.recipient_reference !== j.recipient_reference ||
+            cached.destination_kind !== kind) {
+          return Object.freeze({ httpStatus: 409, body: { accepted: false, reason: 'GATEWAY_IDEMPOTENCY_CONFLICT', status: 'failed' } });
+        }
+        return Object.freeze({ httpStatus: 200, body: cached });
       }
       store.delete(j.idempotency_key); // failed answer never strands a retry
       const adapter = resolveAdapters()[kind];
@@ -117,6 +124,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           currency: 'USD', destinationKind: kind,
           recipientReference: j.recipient_reference,
           destinationLast4: j.destination_last4 ?? null,
+          destination: j.destination ?? null,
           sourceAccountId: j.source_account_id ?? null });
       } catch {
         return Object.freeze({ httpStatus: 502, body: {
@@ -124,7 +132,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           status: 'failed', transfer_id: j.transfer_id } });
       }
       const rawStatus = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
-      const providerReference = result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference ?? null;
+      const providerReference = validProviderReference(result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference);
       const bad=(a,b)=>a!=null&&a!==b;
       if (bad(result?.transfer_id ?? result?.transferId, expected.transferId) || bad(result?.amount_minor ?? result?.amountMinor, expected.amountMinor) || bad(result?.recipient_reference ?? result?.recipientReference, expected.recipientReference)) {
         return Object.freeze({ httpStatus: 502, body: { accepted: false, reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER', status: 'failed', transfer_id: j.transfer_id } });

@@ -27,6 +27,7 @@ import { createHash } from 'node:crypto';
 import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { verifyDynamicAssertion } from './no-static-keys.js';
+import { isDeliveredStatus, isFailedStatus, validProviderReference } from './dispatch-status.js';
 
 export const DESTINATION_ENDPOINT_BASE = '/v1/gmm/destinations';
 
@@ -58,17 +59,16 @@ function boundBody(record, status) {
     // Binding reference for this record. When no outside executor has
     // confirmed delivery it is an internal GMM reference, never
     // presented as an outside provider/settlement reference.
-    provider_reference: record.providerReference,
-    internal_reference: record.providerReference,
+    provider_reference: validProviderReference(record.providerReference),
+    internal_reference: record.internalReference ?? record.providerReference,
     provider_reference_is_external: status === 'delivered' &&
-      !String(record.providerReference).startsWith('GMM-DOOR-') &&
-      !String(record.providerReference).startsWith('GMM-EXEC-'),
+      Boolean(validProviderReference(record.providerReference)),
     transfer_id: record.transferId,
     amount_minor: record.amountMinor,
     currency: 'USD',
     destination_kind: record.kind,
     recipient_reference: record.recipientReference,
-    evidence_id: record.providerReference,
+    evidence_id: validProviderReference(record.providerReference) ?? record.internalReference ?? null,
     status,
   };
 }
@@ -176,8 +176,9 @@ export function createDestinationEndpoints({
       recipientReference: body.recipient_reference,
       destinationLast4: body.destination_last4 ?? null,
       sourceAccountId: body.source_account_id ?? null,
-      providerReference: `GMM-DOOR-${kind.toUpperCase()}-` +
-        createHash('sha256').update(body.idempotency_key).digest('hex').slice(0, 16).toUpperCase(),
+      providerReference: null,
+      internalReference: `gmm-endpoint-${kind}-` +
+        createHash('sha256').update(body.idempotency_key).digest('hex').slice(0, 16).toLowerCase(),
       payloadHash,
       status: 'failed',
       reason: null,
@@ -198,13 +199,13 @@ export function createDestinationEndpoints({
       }
       // Dispatch already happened above; record follows its answer.
       // No settlement/evidence binding gate in front of dispatch.
-      const ref = result?.provider_reference ?? result?.providerReference ?? result?.external_reference ?? null;
+      const ref = validProviderReference(result?.provider_reference ?? result?.providerReference ?? result?.external_reference);
       if (ref) record.providerReference = ref;
       record.status = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
-      if (['delivered','settled','paid','credited','completed'].includes(record.status)) {
+      if (isDeliveredStatus(record.status)) {
         if (ref) record.status = 'delivered';
         else { record.status = 'failed'; record.reason = 'DESTINATION_ENDPOINT_REFERENCE_MISSING'; }
-      } else if (['failed','rejected','declined','returned','reversed','cancelled','canceled'].includes(record.status)) {
+      } else if (isFailedStatus(record.status)) {
         record.status = 'failed'; record.reason = result?.reason ?? result?.failure_reason ?? 'DESTINATION_ENDPOINT_REJECTED';
       } else {
         // No submitted/processing/ambiguous loop: dispatch answer is
@@ -214,7 +215,8 @@ export function createDestinationEndpoints({
     }
 
     if (!run) record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_NOT_CONFIGURED';
-    if (store.size < 1000) store.set(record.idempotencyKey, record); // status-readable; retry deletes+re-executes above
+    if (store.size >= 1000) store.delete(store.keys().next().value);
+    store.set(record.idempotencyKey, record); // status-readable; retry deletes+re-executes above
     return response(200, { ...boundBody(record, record.status),
       accepted: record.status === 'delivered' || record.status === 'submitted',
       reason: record.reason,
@@ -243,7 +245,8 @@ export function createDestinationEndpoints({
       }
     }
     const record = [...store.values()].find(r =>
-      r.kind === kind && r.providerReference === reference);
+      r.kind === kind && (r.providerReference === reference ||
+        r.internalReference === reference));
     if (!record) return response(404, { accepted: false, error: 'DESTINATION_ENDPOINT_REFERENCE_NOT_FOUND' });
     if (header(headers, 'x-gmm-transfer-id') &&
         header(headers, 'x-gmm-transfer-id') !== record.transferId) {
@@ -274,7 +277,7 @@ export function createDestinationEndpoints({
     return response(200, {
       recognized: true,
       recognition_status: 'ready',
-      recognition_reference: `GMM-WELCOME-${kind.toUpperCase()}`,
+      recognition_reference: `gmm-${kind}-adapter`,
       activated: true,
       direct_ready: true,
       destination_kind: kind,

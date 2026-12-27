@@ -8212,6 +8212,7 @@ function providerReferenceOf(obj) {
     const v = obj[k];
     if (typeof v === 'string' && v.trim() && v.trim().length <= 200 &&
         !/\s/.test(v.trim()) && !/^SW-/i.test(v.trim()) &&
+        !/^GMM-DOOR-/i.test(v.trim()) && !/^GMM-WELCOME-/i.test(v.trim()) &&
         !/^\d{13,19}$/.test(v.trim())) return v.trim();
   }
   return null;
@@ -8652,7 +8653,7 @@ async function submitDelivery(record, recipientWhole) {
       if (resolved?.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
     }
     const deliveryKey = crypto.createHash('sha256')
-      .update('delivery:' + record.idempotency_key + ':' + record.attempts).digest('hex');
+      .update('delivery:' + record.idempotency_key).digest('hex'); // stable across retries
     // Same delivery idempotency key replays safely in the API; no
     // outcome-unknown/reconciliation loop in front of dispatch.
     let transferId = record.superwoman_transfer_id || null;
@@ -8711,7 +8712,7 @@ async function submitDelivery(record, recipientWhole) {
       if (createdJson.status) record.delivery_status = createdJson.status;
       record.stage_api_created = true; saveRecords();
     }
-    const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key + ':' + record.attempts).digest('hex');
+    const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key).digest('hex'); // stable across retries
     let delivered = null;
     if (!record.stage_api_delivered) {
       try {
@@ -8719,7 +8720,8 @@ async function submitDelivery(record, recipientWhole) {
           method: 'POST', timeoutMs: WAKE_TIMEOUT_MS, headers: { 'Idempotency-Key': deliverKey },
           body: JSON.stringify({ transfer_id: transferId,
             execution_command_id: record.execution_command_id,
-            command_id: record.command_id }) });
+            command_id: record.command_id,
+            destination: recipientWhole }) }); // full destination, in memory only
       } catch (e) {
         const cause = String(e.cause?.code || e.code || e.message || e);
         if (/ECONNREFUSED|EAI_AGAIN|ENOTFOUND|GMM_API_LOGIN_FAILED|GMM_API_TOKEN_INVALID/.test(cause)) {
@@ -8765,7 +8767,7 @@ async function submitDelivery(record, recipientWhole) {
       record.reference = record.reference || deliveredRef;
     }
     record.delivery_status = deliveredJson.status || 'failed';
-    record.stage_api_delivered = ['delivered','paid','credited','completed','received','settled'].includes(String(record.delivery_status).toLowerCase());
+    record.stage_api_delivered = ['delivered','paid','credited','completed','received','settled','success','succeeded','captured'].includes(String(record.delivery_status).toLowerCase());
     saveRecords();
     const apiStatus = String(record.delivery_status).toLowerCase();
     if (!delivered && !record.bound_evidence) {
@@ -8776,7 +8778,7 @@ async function submitDelivery(record, recipientWhole) {
       saveRecords();
       return record;
     }
-    if (['delivered','paid','credited','completed','received','settled'].includes(apiStatus)) {
+    if (['delivered','paid','credited','completed','received','settled','success','succeeded','captured'].includes(apiStatus)) {
       const bound = boundProviderEvidence(record, deliveredJson);
       if (!bound) { // delivered answer without a reference: plain failed, never false Complete
         record.status = 'failed'; record.delivery_status = 'failed';

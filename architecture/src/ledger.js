@@ -73,8 +73,16 @@ export class Ledger {
     const existing = tx.idempotency.get(`reserve:${transferId}`);
     if (existing) {
       if (existing.accountId !== accountId || existing.amountMinor !== amountMinor) throw new Error('RESERVATION_REFERENCE_CONFLICT');
-      if (existing.status !== 'reserved') throw new Error('RESERVATION_NOT_ACTIVE');
-      return structuredClone(existing);
+      if (existing.status === 'reserved') return structuredClone(existing);
+      if (existing.status === 'released') {
+        // Retry after a plain-failed dispatch re-reserves: the earlier
+        // release returned the money, nothing was debited.
+        if (a.balanceMinor - a.reservedMinor < amountMinor) throw new Error('INSUFFICIENT_AVAILABLE_FUNDS');
+        a.reservedMinor += amountMinor;
+        existing.status = 'reserved';
+        return structuredClone(existing);
+      }
+      throw new Error('RESERVATION_NOT_ACTIVE');
     }
     if (a.balanceMinor - a.reservedMinor < amountMinor) throw new Error('INSUFFICIENT_AVAILABLE_FUNDS');
     a.reservedMinor += amountMinor;

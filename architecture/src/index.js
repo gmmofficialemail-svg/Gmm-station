@@ -29,7 +29,7 @@ export function createSuperwomanGMM({ ledger, transfers }) {
   return Object.freeze({
     getBalance: accountId => ledger.balance(accountId),
     createTransfer: request => transfers.create(request),
-    executeTransfer: transferId => transfers.move(transferId),
+    executeTransfer: (transferId, opts) => transfers.move(transferId, opts),
     reconcileTransfer: transferId => transfers.reconcileFromProvider(transferId),
     getTransfer: transferId => transfers.get(transferId),
     applyVerifiedTransferEvidence: (transferId, authoritativeStatus) => transfers.applyAuthoritativeStatus(transferId, authoritativeStatus)
