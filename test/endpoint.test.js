@@ -348,9 +348,12 @@ test('sponsor credit card: ACTIVE only when every issuer gate is met', () => {
   assert.equal(pending.lifecycle_stage, 'issued_pending_activation');
   assert.equal(pending.available_credit_minor, null);
   assert.equal(pending.credited_available_credit_minor, null);
-  // Removing her funding connection blocks even with sponsor evidence.
+  // Removing her funding connection AND facility verification blocks;
+  // a typed funding evidence ref alone never verifies funding.
   const skipped = creditCardReadiness({ ...full,
-    GMM_OWNER_ID: '', GMM_OWNER_PASSWORD: '' });
+    GMM_OWNER_ID: '', GMM_OWNER_PASSWORD: '',
+    GMM_SPONSOR_FUNDING_VERIFIED: 'false',
+    GMM_SPONSOR_FUNDING_FACILITY_REF: '' });
   assert.equal(skipped.status, 'NOT_ACTIVE');
   assert.equal(skipped.lifecycle_stage, 'sponsor_approved_pending_funding');
   assert.equal(skipped.next_required_gate, 'funding_verified');
@@ -1260,19 +1263,55 @@ test('funding rail: configuration is not verification without funding evidence',
   const hers = { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
     GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
     GMM_ACCOUNT_ID: 'acct-1', GMM_WORKLOAD_IDENTITY: 'identity-x' };
-  let v = m.fundingRailVerification(hers);
+  let v = m.fundingRailVerification(hers, { records: [], collections: {} });
   assert.equal(v.mode, 'superwoman_api');
   assert.equal(v.configured, true);
+  // Three states: configured permits attempting dispatch; funding is
+  // not verified without bound external evidence in station state.
+  assert.equal(v.dispatch_attemptable, true);
   assert.equal(v.verified, false);
-  assert.equal(v.connected, false);
-  assert.deepEqual(v.unmet_requirements, ['funding_evidence_ref']);
+  assert.equal(v.funding_verified, false);
+  assert.equal(v.connected, true);
+  assert.deepEqual(v.unmet_requirements, []);
+  assert.deepEqual(v.verification_unmet_requirements,
+    ['bound_external_funding_evidence']);
   assert.equal(v.externally_verified, false);
   assert.equal(m.outgoingConfigured(hers), true);
-  const withEvidence = { ...hers,
+  // A typed evidence-ref env string alone NEVER verifies funding and
+  // never gates dispatch; it is optional extra evidence only.
+  const withTypedRef = { ...hers,
     GMM_SPONSOR_FUNDING_EVIDENCE_REF: 'funding-evidence-1' };
-  v = m.fundingRailVerification(withEvidence);
+  v = m.fundingRailVerification(withTypedRef,
+    { records: [], collections: {} });
+  assert.equal(v.verified, false);
+  assert.equal(v.funding_verified, false);
+  assert.equal(v.dispatch_attemptable, true);
+  assert.equal(v.optional_evidence_refs_configured, 1);
+  assert.deepEqual(v.verification_unmet_requirements,
+    ['bound_external_funding_evidence']);
+  // Bound external evidence recorded in station state verifies.
+  v = m.fundingRailVerification(hers, { records: [{
+    id: 'rec-bound-1', external_settled: true,
+    reconciled_at: '2026-12-19T19:28:00.000Z',
+    provider_reference: 'PROV-BOUND-1' }], collections: {} });
   assert.equal(v.verified, true);
-  assert.deepEqual(v.unmet_requirements, []);
+  assert.equal(v.funding_verified, true);
+  assert.equal(v.externally_verified, true);
+  assert.deepEqual(v.verification_unmet_requirements, []);
+  v = m.fundingRailVerification(hers, { records: [{
+    id: 'rec-bound-2',
+    bound_evidence: { signed_evidence_verified: true,
+      evidence_reference: 'signed-evidence-1' } }], collections: {} });
+  assert.equal(v.verified, true);
+  // Unsigned/self-attested state entries never verify.
+  v = m.fundingRailVerification(hers, { records: [{
+    id: 'rec-fake-1', external_settled: true,
+    provider_reference: 'PROV-UNRECONCILED-1' },
+    { id: 'rec-fake-2',
+      bound_evidence: { signed_evidence_verified: false,
+        evidence_reference: 'signed-evidence-2' } }],
+    collections: {} });
+  assert.equal(v.verified, false);
   // Outbound layer: source stage complete, no SOURCE_NOT_CONNECTED.
   const report = m.externalOutboundReport(hers);
   const flow = report.outbound_money_movement.flow;
@@ -1280,15 +1319,20 @@ test('funding rail: configuration is not verification without funding evidence',
   assert.equal(flow[0].complete, false);
   // Missing one of her own connections names exactly that gate.
   const { GMM_ACCOUNT_ID, ...noSource } = hers;
-  v = m.fundingRailVerification(noSource);
+  v = m.fundingRailVerification(noSource, { records: [], collections: {} });
   assert.equal(v.verified, false);
+  assert.equal(v.dispatch_attemptable, false);
   assert.ok(v.unmet_requirements.includes('api_source_account_configured'));
   // Rail mode: secure transport + workload identity is the connection.
   const rail = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
     GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x',
     GMM_WORKLOAD_IDENTITY: 'identity-x' };
-  assert.equal(m.fundingRailVerification(rail).configured, true);
-  assert.equal(m.fundingRailVerification(rail).verified, false);
+  assert.equal(m.fundingRailVerification(rail,
+    { records: [], collections: {} }).configured, true);
+  assert.equal(m.fundingRailVerification(rail,
+    { records: [], collections: {} }).dispatch_attemptable, true);
+  assert.equal(m.fundingRailVerification(rail,
+    { records: [], collections: {} }).verified, false);
   // Bare env: no outgoing path, readiness/preflight block before reserve.
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
   assert.equal(ready.outgoing_configured, false);
@@ -1301,7 +1345,8 @@ test('funding rail: configuration is not verification without funding evidence',
       rail: 'venmo', recipient }) })).json();
   assert.equal(pf.ready, false);
   assert.equal(pf.funding_verified, false);
-  assert.ok(pf.blockers.some((b) => b.startsWith('funding_rail_unverified:')));
+  assert.ok(pf.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
+  assert.equal(pf.dispatch_attemptable ?? pf.funding_rail?.dispatch_attemptable ?? false, false);
   assert.equal(m._records().length, before);
 });
 
