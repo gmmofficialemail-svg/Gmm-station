@@ -30,7 +30,7 @@ test('BIN and credential-shaped env values do not establish live issuer connecti
   assert.strictEqual(cfg.issuer_adapter_connected, false);
   assert.strictEqual(cfg.production_readiness.ready, false);
   assert.strictEqual(cfg.production_readiness.spendable_on_network, false);
-  assert.strictEqual(cfg.mode, 'issuer_adapter_not_connected');
+  assert.strictEqual(cfg.mode, 'stand_in_until_production');
 });
 
 test('local virtual card creation is blocked and creates no PAN, CVV, or record', () => {
