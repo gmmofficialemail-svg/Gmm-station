@@ -282,6 +282,8 @@ function cardProgramLifecycle({ program, cards = [],
       live_spend_test: 'POST /v1/cards/program/live-spend-test',
       webhooks: 'POST /v1/cards/program/webhooks',
       card_readiness: 'GET /v1/cards/readiness',
+      outside_store_readiness:
+        'GET /v1/cards/outside-store/readiness',
       bin_authority_readiness: 'GET /v1/cards/bin-authority',
       visa_readiness: 'GET /visa/readiness',
     },

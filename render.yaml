@@ -68,6 +68,16 @@ services:
         sync: false
       - key: GMM_CARD_WEBHOOK_SECRET
         sync: false
+      # Outside-store spending architecture (names only): Visa
+      # environment promotion, PIN verification key, and card PIN
+      # pepper slot in with production credentials; until set,
+      # readiness names them missing and nothing claims spendable.
+      - key: GMM_VISA_ENVIRONMENT
+        sync: false
+      - key: GMM_VISA_PIN_VERIFICATION_KEY
+        sync: false
+      - key: GMM_CARD_PIN_PEPPER
+        sync: false
       - key: GMM_TRUST_PROXY
         value: "1"
       # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.

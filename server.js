@@ -73,6 +73,10 @@ const { ensureCardProgram, cardProgramLifecycle,
   provisionProgramCard, enrollProgramCardWallet,
   recordLiveSpendTest, handleCardProgramWebhook } =
   require('./card-lifecycle.js');
+const { outsideStoreReadiness, mapVisaNetResponse,
+  buildClearingRecord, recordClearing, provisionToken,
+  tokenView, setTokenStatus, setCardPin, verifyCardPin } =
+  require('./outside-store-spending.js');
 const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
@@ -4688,7 +4692,9 @@ async function handleV34Import(req, res) {
       'ach_entries', 'microdeposit_verifications', 'statement_records',
       'void_checks', 'welcome_rail_entries',
       'carrier_destination_requests',
-      'carrier_outgoing_rail_access', 'card_program'])
+      'carrier_outgoing_rail_access', 'card_program',
+      'visa_callbacks', 'issued_cards', 'card_authorizations',
+      'card_clearing', 'card_tokens'])
     coll[k] = Array.isArray(backup.state.collections[k])
       ? backup.state.collections[k] : [];
   records = backup.state.records; collections = coll;
@@ -7803,7 +7809,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests','visa_callbacks','issued_cards','card_authorizations','card_program']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests','visa_callbacks','issued_cards','card_authorizations','card_program','card_clearing','card_tokens']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -7815,7 +7821,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [], visa_callbacks: [], issued_cards: [], card_authorizations: [], card_program: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [], visa_callbacks: [], issued_cards: [], card_authorizations: [], card_program: [], card_clearing: [], card_tokens: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -15346,13 +15352,15 @@ async function handleVisaCallbackRoute(req, res, event) {
   if (!Array.isArray(collections.visa_callbacks)) {
     collections.visa_callbacks = [];
   }
+  const checkingAccount = () => {
+    const ensured = ensureGmmCheckingBalance('checking');
+    return ensured ? ensured.account : null;
+  };
+  const clearingAccount = () => gmmNamedAccount('visa-clearing',
+    'Visa Issuing Clearing', 'visa_clearing');
   const result = handleVisaCallback(event, body, req.headers, {
-    checking: () => {
-      const ensured = ensureGmmCheckingBalance('checking');
-      return ensured ? ensured.account : null;
-    },
-    clearing: () => gmmNamedAccount('visa-clearing',
-      'Visa Issuing Clearing', 'visa_clearing'),
+    checking: checkingAccount,
+    clearing: clearingAccount,
     store: collections.visa_callbacks,
     save: saveRecords,
     env: process.env,
@@ -15360,6 +15368,28 @@ async function handleVisaCallbackRoute(req, res, event) {
       Array.isArray(collections.issued_cards)
         ? collections.issued_cards : [], binding, amountMinor),
   });
+  // Outside-store architecture: approved Visa events generate one
+  // balanced clearing/settlement record (idempotent), and the
+  // answer carries the VisaNet response-field mapping. An MLE
+  // encrypted answer is left exactly as encrypted.
+  if (result.mapped && result.payload &&
+      !result.payload.encryptedData) {
+    if (!Array.isArray(collections.card_clearing)) {
+      collections.card_clearing = [];
+    }
+    const checking = checkingAccount();
+    const clearing = clearingAccount();
+    const built = buildClearingRecord({ mapped: result.mapped,
+      enginePayload: result.payload,
+      checkingId: checking ? checking.id : 'checking',
+      clearingId: clearing.id });
+    const recorded = recordClearing(
+      collections.card_clearing, built, saveRecords);
+    result.payload = { ...result.payload,
+      visa_net_response: mapVisaNetResponse(event, result.payload),
+      clearing_record_id: recorded.record
+        ? recorded.record.id : null };
+  }
   return sendJson(res, result.http, result.payload);
 }
 
@@ -15372,6 +15402,12 @@ async function handleCardIssuingRoute(req, res, pathname) {
   }
   if (!Array.isArray(collections.card_authorizations)) {
     collections.card_authorizations = [];
+  }
+  if (!Array.isArray(collections.card_clearing)) {
+    collections.card_clearing = [];
+  }
+  if (!Array.isArray(collections.card_tokens)) {
+    collections.card_tokens = [];
   }
   const program = ensureCardProgram(collections);
   // Signed card-program webhooks authenticate by HMAC signature +
@@ -15387,14 +15423,35 @@ async function handleCardIssuingRoute(req, res, pathname) {
   const deps = { store: collections.issued_cards,
     cards: collections.issued_cards,
     authorizations: collections.card_authorizations,
+    tokens: collections.card_tokens,
+    clearing: collections.card_clearing,
     program, env: process.env, save: saveRecords };
+  const outsideStore = () => outsideStoreReadiness(
+    { env: process.env, cards: collections.issued_cards,
+      program });
   const lifecycle = () => cardProgramLifecycle(
     { program, cards: collections.issued_cards });
   if (req.method === 'GET' && pathname === '/v1/cards/readiness') {
     return sendJson(res, 200,
       { build: BUILD, card_issuing: cardIssuingConfig(),
         bin_authority: binAuthorityConfig(),
-        card_program: lifecycle() });
+        card_program: lifecycle(),
+        outside_store: outsideStore() });
+  }
+  if (req.method === 'GET' &&
+      pathname === '/v1/cards/outside-store/readiness') {
+    return sendJson(res, 200,
+      { build: BUILD, outside_store: outsideStore() });
+  }
+  if (req.method === 'GET' && pathname === '/v1/cards/clearing') {
+    return sendJson(res, 200, { build: BUILD,
+      clearing_records: collections.card_clearing.slice(-200) });
+  }
+  if (req.method === 'GET' &&
+      pathname === '/v1/cards/tokenization') {
+    return sendJson(res, 200, { build: BUILD,
+      tokens: collections.card_tokens.map(tokenView),
+      outside_store: outsideStore() });
   }
   if (req.method === 'GET' &&
       (pathname === '/v1/cards/program' ||
@@ -15440,6 +15497,18 @@ async function handleCardIssuingRoute(req, res, pathname) {
     result = enrollProgramCardWallet({ ...deps, body,
       slotNumber: Number(pathname.split('/')[5]) });
   } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/tokenization/provision') {
+    result = provisionToken({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      /^\/v1\/cards\/tokenization\/[^/]+\/status$/
+        .test(pathname)) {
+    result = setTokenStatus({ ...deps,
+      id: decodeURIComponent(pathname.split('/')[4]),
+      status: String(body.status || '') });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/pin/verify') {
+    result = verifyCardPin({ ...deps, body });
+  } else if (req.method === 'POST' &&
       pathname === '/v1/cards/authorize') {
     const ensured = ensureGmmCheckingBalance('checking');
     result = authorizeCard({ ...deps, body,
@@ -15447,7 +15516,7 @@ async function handleCardIssuingRoute(req, res, pathname) {
       clearing: gmmNamedAccount('visa-clearing',
         'Visa Issuing Clearing', 'visa_clearing') });
   } else {
-    const m = /^\/v1\/cards\/virtual\/([^/]+)\/(freeze|unfreeze|limits|google-pay\/provision)$/
+    const m = /^\/v1\/cards\/virtual\/([^/]+)\/(freeze|unfreeze|limits|pin|google-pay\/provision)$/
       .exec(pathname);
     if (!m || req.method !== 'POST') {
       return sendJson(res, 404, { error: 'NOT_FOUND' });
@@ -15458,6 +15527,8 @@ async function handleCardIssuingRoute(req, res, pathname) {
         status: m[2] === 'freeze' ? 'frozen' : 'active' });
     } else if (m[2] === 'limits') {
       result = setCardLimits({ ...deps, id, body });
+    } else if (m[2] === 'pin') {
+      result = setCardPin({ ...deps, id, body });
     } else {
       result = googlePayProvision({ ...deps, id });
     }
@@ -17787,7 +17858,9 @@ const server = http.createServer(async (req, res) => {
         bin_authority: binAuthorityConfig(),
         card_program: cardProgramLifecycle({
           program: ensureCardProgram(collections),
-          cards: collections.issued_cards }) });
+          cards: collections.issued_cards }),
+        outside_store: outsideStoreReadiness(
+          { env: process.env, cards: collections.issued_cards }) });
     }
     if (pathname === '/v1/cards/readiness' ||
         pathname === '/v1/cards/bin-authority' ||
@@ -17795,6 +17868,10 @@ const server = http.createServer(async (req, res) => {
         pathname === '/v1/cards/virtual' ||
         pathname === '/v1/cards/authorize' ||
         pathname === '/v1/cards/lifecycle' ||
+        pathname === '/v1/cards/clearing' ||
+        pathname === '/v1/cards/pin/verify' ||
+        pathname.startsWith('/v1/cards/outside-store') ||
+        pathname.startsWith('/v1/cards/tokenization') ||
         pathname.startsWith('/v1/cards/program') ||
         pathname.startsWith('/v1/cards/virtual/')) {
       return await handleCardIssuingRoute(req, res, pathname);

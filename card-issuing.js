@@ -85,6 +85,8 @@ function cardIssuingConfig(env = process.env) {
     },
     integration_entry: {
       readiness: 'GET /v1/cards/readiness',
+      outside_store_readiness:
+        'GET /v1/cards/outside-store/readiness',
       bin_authority_readiness: 'GET /v1/cards/bin-authority',
       bin_validate: 'POST /v1/cards/bin/validate',
       issue_virtual_card: 'POST /v1/cards/virtual',

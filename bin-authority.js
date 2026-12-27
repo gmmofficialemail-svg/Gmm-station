@@ -173,6 +173,8 @@ function binAuthorityConfig(env = process.env) {
       bin_authority_readiness: 'GET /v1/cards/bin-authority',
       bin_validate: 'POST /v1/cards/bin/validate',
       card_readiness: 'GET /v1/cards/readiness',
+      outside_store_readiness:
+        'GET /v1/cards/outside-store/readiness',
       four_card_lifecycle: 'GET /v1/cards/program',
       issue_virtual_card: 'POST /v1/cards/virtual',
       authorize: 'POST /v1/cards/authorize',
