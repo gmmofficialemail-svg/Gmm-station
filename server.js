@@ -67,6 +67,8 @@ const { VISA_EVENTS, visaConfig, handleVisaCallback } =
 const { cardIssuingConfig, issueVirtualCard, maskedCard,
   setCardStatus, setCardLimits, googlePayProvision, authorizeCard,
   visaCardGate } = require('./card-issuing.js');
+const { binAuthorityConfig, validateBin } =
+  require('./bin-authority.js');
 const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
@@ -15374,7 +15376,13 @@ async function handleCardIssuingRoute(req, res, pathname) {
     env: process.env, save: saveRecords };
   if (req.method === 'GET' && pathname === '/v1/cards/readiness') {
     return sendJson(res, 200,
-      { build: BUILD, card_issuing: cardIssuingConfig() });
+      { build: BUILD, card_issuing: cardIssuingConfig(),
+        bin_authority: binAuthorityConfig() });
+  }
+  if (req.method === 'GET' &&
+      pathname === '/v1/cards/bin-authority') {
+    return sendJson(res, 200,
+      { build: BUILD, bin_authority: binAuthorityConfig() });
   }
   if (req.method === 'GET' && pathname === '/v1/cards/virtual') {
     return sendJson(res, 200, { cards: collections.issued_cards
@@ -15387,7 +15395,15 @@ async function handleCardIssuingRoute(req, res, pathname) {
     return sendJson(res, 400, { error: 'INVALID_BODY' });
   }
   let result;
-  if (req.method === 'POST' && pathname === '/v1/cards/virtual') {
+  if (req.method === 'POST' &&
+      pathname === '/v1/cards/bin/validate') {
+    // Validation only: never assigns, never changes the active BIN.
+    result = { http: 200, payload: {
+      bin_validation: validateBin(body.bin),
+      active_bin: binAuthorityConfig().active_bin,
+      bin_assigned: binAuthorityConfig().bin_assigned } };
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/virtual') {
     result = issueVirtualCard({ ...deps, body });
   } else if (req.method === 'POST' &&
       pathname === '/v1/cards/authorize') {
@@ -17730,9 +17746,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/visa/readiness') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { build: BUILD, visa: visaConfig(),
-        card_issuing: cardIssuingConfig() });
+        card_issuing: cardIssuingConfig(),
+        bin_authority: binAuthorityConfig() });
     }
     if (pathname === '/v1/cards/readiness' ||
+        pathname === '/v1/cards/bin-authority' ||
+        pathname === '/v1/cards/bin/validate' ||
         pathname === '/v1/cards/virtual' ||
         pathname === '/v1/cards/authorize' ||
         pathname.startsWith('/v1/cards/virtual/')) {
