@@ -214,25 +214,10 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
   // reference cannot self-certify delivery: confirm() must query the
   // configured destination status endpoint and pass the exact transfer,
   // amount, currency, destination and recipient binding before delivery.
-  const superwomanExecutor = createSuperwomanExecutor({
-    pool,
-    verifyExternalDelivery: async ({ transferId, destinationKind,
-      amountMinor, currency, recipientReference, externalReference }) => {
-      const proof = await deliveryDoors.status(externalReference, {
-        transferId, amountMinor, currency, recipientReference, destinationKind,
-      });
-      const verified = proof?.state === 'settled' &&
-        await deliveryDoors.verifyStatusEvidence(proof, {
-          id: transferId, amountMinor, currency,
-          providerReference: externalReference,
-          destination: { kind: destinationKind },
-        });
-      return {
-        verified: verified === true,
-        evidenceReference: verified === true ? proof.evidenceId : null,
-      };
-    },
-  });
+  // Superwoman executor dispatches direct GMM -> destination with the
+  // bound full destination carried in memory. No recognition/evidence
+  // loop in front of dispatch.
+  const superwomanExecutor = createSuperwomanExecutor({ pool });
   const deliveredProofKinds = new Set();
   const destinationEndpoints = createDestinationEndpoints({
     trustedFingerprints: [doorIdentity.fingerprint],
@@ -286,10 +271,9 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
       get deliveryDoors() { return deliveryDoors.doorReport(); },
       directDeliveryReady: kind => deliveryDoors.directDeliveryReady(kind),
       refreshDoorRecognition,
-      submit: async args => {
-        await refreshDoorRecognition(args?.destinationKind);
-        return deliveryDoors.submit(args);
-      },
+      // Recognition refresh is records/readiness only, never in the
+      // dispatch path.
+      submit: args => deliveryDoors.submit(args),
       status: (providerReference, expected) => deliveryDoors.status(providerReference, expected)
     }),
 

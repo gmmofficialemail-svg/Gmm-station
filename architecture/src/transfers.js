@@ -1,6 +1,7 @@
 import { validateInstitutionRailAdapter } from './payment-engine.js';
 import { missingCapability, normalizeDestinationKind, endpointStatus, displayStatus } from './direct-straight-shot.js';
 import { randomUUID, createHash } from 'node:crypto';
+import { isDeliveredStatus, validProviderReference, inMemoryDestination } from './dispatch-status.js';
 const TRANSITIONS = {
   created: ['authorizing','failed','cancelled'], authorizing: ['verified','failed','cancelled'], verified: ['authorized','failed','cancelled'],
   authorized: ['reserved','failed','cancelled'],
@@ -50,11 +51,7 @@ export function destinationLast4(destination) {
   const handle = String(destination.handle_last4 ?? '');
   return handle.length === 4 ? handle : null;
 }
-function validExternalReference(value) {
-  const ref = typeof value === 'string' ? value.trim() : '';
-  return ref.length >= 4 && ref.length <= 200 && !/\s/.test(ref) &&
-    !/^SW-/i.test(ref) && !/^\d{13,19}$/.test(ref) ? ref : null;
-}
+const validExternalReference = validProviderReference;
 const fingerprint = x => createHash('sha256').update(JSON.stringify({ ownerId:x.ownerId, entityId:x.entityId ?? null, sponsorId:x.sponsorId ?? null, programId:x.programId ?? null, sourceAccountId:x.sourceAccountId, institutionSourceAccountId:x.institutionSourceAccountId ?? null, destinationToken:x.destinationToken, destination:x.destination ?? null, amountMinor:x.amountMinor, currency:x.currency ?? 'USD' })).digest('hex');
 
 export class TransferService {
@@ -68,6 +65,10 @@ export class TransferService {
     }
     this.verifyRecipient = recipientVerifier; this.authorize = typeof authorizationPolicy === 'function' ? authorizationPolicy : authorizationPolicy?.authorize?.bind(authorizationPolicy);
     this.settlementAccountId = settlementAccountId; this.verifyStatusEvidence = verifyStatusEvidence; this.requireInstitutionSourceAccountId = requireInstitutionSourceAccountId;
+    // Full destination lives in memory only, keyed by transfer id.
+    // The persisted transfer record carries kind + last4 only; PAN /
+    // account numbers are never logged or stored.
+    this.fullDestinations = new Map();
   }
   async create({ ownerId, entityId, sponsorId, programId, mandateReference, sourceAccountId, institutionSourceAccountId, destinationToken, destination = null, amountMinor, idempotencyKey, currency = 'USD' }) {
     if (!ownerId || !sourceAccountId || !destinationToken || !idempotencyKey) throw new Error('REQUIRED_TRANSFER_FIELDS_MISSING');
@@ -78,15 +79,21 @@ export class TransferService {
       const prior = tx.idempotency.get(`transfer:${key}`);
       if (prior) {
         if (prior.requestFingerprint !== requestFingerprint) throw new Error('IDEMPOTENCY_KEY_PAYLOAD_CONFLICT');
+        const full = inMemoryDestination(destination);
+        if (full) this.fullDestinations.set(prior.id, full);
         return structuredClone(prior);
       }
       const now = new Date().toISOString();
       const transfer = { id: randomUUID(), ownerId, entityId:entityId ?? null, sponsorId:sponsorId ?? null, programId:programId ?? null, mandateReference:mandateReference ?? null, sourceAccountId, institutionSourceAccountId:institutionSourceAccountId ?? null, destinationToken, destination: maskTransferDestination(destination), amountMinor, currency, state: 'created', providerName:this.railIdentity?.providerId ?? 'gmm-internal', idempotencyHash: key, requestFingerprint, providerReference: null, createdAt: now, history: [{ state: 'created', at: now }] };
       tx.transfers.set(transfer.id, transfer); tx.idempotency.set(`transfer:${key}`, transfer);
+      const full = inMemoryDestination(destination);
+      if (full) this.fullDestinations.set(transfer.id, full);
       return structuredClone(transfer);
     });
   }
-  async move(transferId) {
+  async move(transferId, { destination = null } = {}) {
+    const supplied = inMemoryDestination(destination);
+    if (supplied) this.fullDestinations.set(transferId, supplied);
     // Claim before network work so concurrent callers cannot dispatch twice.
     const t = await this.store.transact(async tx => {
       const current = tx.transfers.get(transferId); if (!current) throw new Error('TRANSFER_NOT_FOUND');
@@ -128,7 +135,7 @@ export class TransferService {
         this.ledger.reserveInTransaction(tx, { accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
         this.#transition(current, 'reserved');
       });
-      const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, idempotencyKey:t.idempotencyHash, destinationKind:normalizeKind(t.destination?.kind) || null, destinationLast4:destinationLast4(t.destination), destination:t.destination, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
+      const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, idempotencyKey:t.idempotencyHash, destinationKind:normalizeKind(t.destination?.kind) || null, destinationLast4:destinationLast4(t.destination), destination:this.fullDestinations.get(t.id) ?? t.destination });
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
         if (result?.state === 'prepared_for_external_submit' || result?.state === 'submitted_externally') {
@@ -149,18 +156,30 @@ export class TransferService {
           } else { this.#transition(current,'failed'); current.lastErrorCode=String(result?.reason ?? 'RAIL_NOT_DELIVERED').slice(0,120); this.ledger.releaseInTransaction(tx, { transferId }); }
           return;
         }
-        current.providerReference=result.providerReference ?? `GMM-${current.id}`; current.providerRecipientReference=recipientReference;
+        current.providerReference=validProviderReference(result.providerReference); current.providerRecipientReference=recipientReference;
         // Dispatch first. Record/settlement follows the dispatch answer:
         // delivered/settled confirmation completes and captures now;
         // submitted stays submitted (not Pending-normal, not Complete).
-        const dispatchState = String(result.state ?? result.status ?? 'submitted').toLowerCase();
+        const dispatchState = String(result.state ?? result.status ?? 'failed').toLowerCase();
+        if (isDeliveredStatus(dispatchState) && !current.providerReference) {
+          this.#transition(current,'failed'); current.lastErrorCode='DELIVERED_REFERENCE_MISSING';
+          this.ledger.releaseInTransaction(tx, { transferId });
+          return;
+        }
+        if (!isDeliveredStatus(dispatchState) && !current.providerReference) {
+          // Accepted without a reference is not dispatch: plain
+          // failed, reservation released, retry re-reserves.
+          this.#transition(current,'failed'); current.lastErrorCode=String(result.reason ?? 'RAIL_NOT_DELIVERED').slice(0,120);
+          this.ledger.releaseInTransaction(tx, { transferId });
+          return;
+        }
         this.#transition(current,'submitted');
-        if (['settled','delivered','paid','credited','completed','received','success','succeeded'].includes(dispatchState)) {
+        if (isDeliveredStatus(dispatchState)) {
           if (typeof this.ledger.captureReservationInTransaction === 'function') this.ledger.captureReservationInTransaction(tx, { transferId, journalReference:`dispatch:${current.id}:${result.providerReference ?? result.evidence?.evidenceId ?? 'confirmed'}`, settlementAccountId:this.settlementAccountId });
           else this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`dispatch:${current.id}:confirmed` });
           current.settlementStatus = 'complete';
           this.#transition(current,'settled');
-        } else current.settlementStatus = 'submitted';
+        }
       });
       return this.get(transferId);
     } catch (err) {
@@ -200,7 +219,7 @@ export class TransferService {
       if (transfer.state === 'failed') return transfer;
     }
     if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) throw new Error('IN_PROGRESS_IN_GMM_NOT_DELIVERED');
-    if (!transfer.providerReference) { transfer.providerReference = `GMM-${transfer.id}`; return transfer; } // internal reference; no reconciliation prerequisite
+    if (!transfer.providerReference) return transfer; // no fabricated reference; nothing to reconcile
     if (!['submitted','processing','ambiguous'].includes(transfer.state)) throw new Error('TRANSFER_STATE_NOT_RECONCILABLE');
     transfer.providerRecipientReference ??= transfer.recipientVerificationReference ?? 'GMM';
     // Query only. This method never dispatches or retries a payment.

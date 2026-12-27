@@ -365,7 +365,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         if (!body.transfer_id) return response(400, { error: 'TRANSFER_ID_REQUIRED' });
         const existing = await gmm.getTransfer(body.transfer_id);
         if (existing.ownerId !== owner.ownerId) return response(404, { error: 'TRANSFER_NOT_FOUND' });
-        const transfer = await gmm.executeTransfer(body.transfer_id);
+        const transfer = await gmm.executeTransfer(body.transfer_id, { destination: (body.destination && typeof body.destination === 'object') ? body.destination : null });
         if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) {
           // Legacy in-flight record: preserved untouched, display-mapped.
           return response(202, { transfer_id: transfer.id, status: displayStatus(transfer.state),

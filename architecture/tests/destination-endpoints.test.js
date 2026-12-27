@@ -91,17 +91,18 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
     assert.equal(r.body.amount_minor, body.amount_minor);
     assert.equal(r.body.destination_kind, kind);
     assert.equal(r.body.recipient_reference, body.recipient_reference);
-    assert.match(r.body.provider_reference, new RegExp(`^GMM-DOOR-${kind.toUpperCase()}-`));
+    assert.equal(r.body.provider_reference, null, kind); // no internal stamp as provider reference
+    assert.ok(r.body.internal_reference, kind);
 
     const dup = await endpoints.handle({
       method: 'POST', path: `/v1/gmm/destinations/${kind}/deliver`,
       headers, body, rawBody,
     });
-    assert.equal(dup.body.provider_reference, r.body.provider_reference);
+    assert.equal(dup.body.internal_reference, r.body.internal_reference);
     assert.equal(dup.body.status, 'failed'); // not-delivered retry re-executes, never replays stranded failed
 
     const statusPayload = JSON.stringify({
-      provider_reference: r.body.provider_reference,
+      provider_reference: r.body.internal_reference,
       transfer_id: body.transfer_id, amount_minor: body.amount_minor,
       currency: 'USD', destination_kind: kind,
       recipient_reference: body.recipient_reference,
@@ -109,7 +110,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
     });
     const st = await endpoints.handle({
       method: 'GET',
-      path: `/v1/gmm/destinations/${kind}/status/${r.body.provider_reference}`,
+      path: `/v1/gmm/destinations/${kind}/status/${r.body.internal_reference}`,
       headers: {
         ...signed(identity, kind, statusPayload, { transferId: body.transfer_id }),
         'x-gmm-transfer-id': body.transfer_id,
@@ -117,7 +118,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
     });
     assert.equal(st.status, 200, kind);
     assert.equal(st.body.status, 'failed');
-    assert.equal(st.body.provider_reference, r.body.provider_reference);
+    assert.equal(st.body.internal_reference, r.body.internal_reference);
   }
 });
 
@@ -176,12 +177,12 @@ test('destination adapter contract round-trips against the endpoint handler', as
     });
     assert.equal(evidence.status, 'failed', kind);
     assert.equal(evidence.destinationKind, kind);
-    const status = await adapters[kind].status(evidence.providerReference, {
+    const status = await adapters[kind].status(evidence.evidenceId, {
       transferId: `rt-${kind}`, amountMinor: 500,
       recipientReference: `${kind}:••1111`,
     });
     assert.equal(status.status, 'failed', kind);
-    assert.equal(status.providerReference, evidence.providerReference);
+    assert.equal(status.providerReference, evidence.evidenceId);
   }
 });
 

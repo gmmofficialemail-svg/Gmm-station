@@ -6,10 +6,19 @@ import { createDynamicWorkloadIdentity } from '../src/no-static-keys.js';
 import { createSuperwomanRouteHandler } from '../src/superwoman-routes.js';
 
 const KINDS = ['bank', 'venmo', 'card', 'western_union', 'moneygram', 'cash_app', 'onepay'];
+const destinationFor = kind => kind === 'card'
+  ? { kind, name: 'Valerica Treadway', cardholder_name: 'Valerica Treadway',
+      card_number: '4242424242424242', expiration_month: 12,
+      expiration_year: 2030, billing_postal_code: '60601' }
+  : (kind === 'bank' || kind === 'venmo')
+    ? { kind, name: 'Valerica Treadway', routing_number: '021000021',
+        account_number: '123456789', account_type: 'checking' }
+    : { kind, name: 'Valerica Treadway', handle: 'valerica-1234' };
 const bodyFor = kind => ({
   transfer_id: `t-${kind}`, idempotency_key: `idem-exec-${kind}-1234`,
   amount_minor: 35000, currency: 'USD', destination_kind: kind,
   recipient_reference: `${kind}:••1234`, destination_last4: '1234',
+  destination: destinationFor(kind),
   source_account_id: 'acct-1', adapter_id: `gmm-${kind}-adapter`,
 });
 
@@ -179,4 +188,17 @@ test('owner execution routes list and confirm Superwoman executions', async () =
     method: 'GET', path: '/v1/superwoman/executions', headers: {}, query: {},
   });
   assert.equal(denied.status, 401);
+});
+
+test('executor without bound full destination is plain failed, never delivered', async () => {
+  const executor = createSuperwomanExecutor();
+  const { destination, ...noDestination } = bodyFor('card');
+  const r = await executor.execute('card', noDestination);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.failure_reason, 'DESTINATION_FULL_DETAILS_MISSING');
+  const masked = await executor.execute('card', {
+    ...bodyFor('card'), idempotency_key: 'idem-exec-masked-1234',
+    destination: { kind: 'card', card_last4: '4242' },
+  });
+  assert.equal(masked.status, 'failed');
 });

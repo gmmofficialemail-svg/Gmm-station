@@ -37,8 +37,8 @@ import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 // Submitted/processing/accepted are dispatch states, never settlement.
 // Only terminal provider statuses below can count as settled, and only
 // with the bound evidence checked in this file.
-const SETTLED = ['delivered','paid','credited','completed','received','settled','success','succeeded'];
-const FAILED = ['failed', 'rejected', 'declined', 'returned', 'reversed', 'cancelled', 'canceled'];
+import { DELIVERED_STATUSES as SETTLED, FAILED_STATUSES as FAILED,
+  validProviderReference, DISPATCH_TIMEOUT_MS } from './dispatch-status.js';
 export const EXTERNAL_DESTINATION_KINDS = Object.freeze(
   DESTINATION_KINDS.filter(k => k !== 'gmm_account'));
 
@@ -149,7 +149,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       return Object.freeze(out);
     },
     async submit({ transferId, sourceAccountId, amountMinor, currency = 'USD',
-      recipientReference, idempotencyKey, destinationKind, destinationLast4 } = {}) {
+      recipientReference, idempotencyKey, destinationKind, destinationLast4, destination = null } = {}) {
       const kind = normalizeDestinationKind(destinationKind);
       if (!EXTERNAL_DESTINATION_KINDS.includes(kind) || !doorReady(kind)) {
         return Object.freeze({ accepted: false, providerReference: null,
@@ -166,6 +166,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         transfer_id: transferId, idempotency_key: idempotencyKey,
         amount_minor: amountMinor, currency, destination_kind: kind,
         destination_last4: destinationLast4 ?? null,
+        destination,
         recipient_reference: recipientReference,
         source_account_id: sourceAccountId ?? null,
         source_institution: 'GMM', authorized: true,
@@ -176,6 +177,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       let res;
       try {
         res = await fetchImpl(config.url, { method: 'POST',
+          signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
           headers: { 'Content-Type': 'application/json',
             'Idempotency-Key': idempotencyKey,
             ...assertionHeaders(payload, kind, transferId, idempotencyKey) },
@@ -193,7 +195,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       // dispatch answer decides: delivered+reference = settled/Complete,
       // accepted/submitted = submitted, failed = failed.
       const status = String(j.status ?? j.state ?? 'failed').toLowerCase();
-      const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? j.external_reference ?? null;
+      const providerReference = validProviderReference(j.provider_reference ?? j.providerReference ?? j.reference ?? j.external_reference);
       if (FAILED.includes(status)) {
         return Object.freeze({ accepted: false, providerReference,
           state: 'failed', reason: String(j.reason ?? j.error ?? 'DELIVERY_DOOR_REJECTED'), outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true });
@@ -225,6 +227,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         currency: 'USD', destination_kind: kind,
         recipient_reference: expected.recipientReference ?? null });
       const res = await fetchImpl(url, { method: 'GET',
+        signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
         headers: { ...assertionHeaders(payload, kind, expected.transferId, null),
           'X-GMM-Transfer-Id': expected.transferId,
           'X-GMM-Destination-Kind': kind } });
