@@ -596,19 +596,16 @@ function hashPin(pin, salt, env) {
   return crypto.scryptSync(pepper + ':' + pin, salt, 32)
     .toString('hex');
 }
-/* Sets a card PIN (owner-authenticated route). Stores a salted
- * scrypt hash only; the PIN value is never kept or returned. */
-function setCardPin({ cards, id, body = {}, env = process.env,
+/* Generates a fresh six-digit PIN with a cryptographically secure RNG.
+ * Only the salted scrypt hash is stored; pin_once is returned once to the
+ * owner-authenticated caller and must never be logged or persisted. */
+function setCardPin({ cards, id, env = process.env,
   save = () => {} }) {
   const card = cards.find((c) => c.id === id);
   if (!card) {
     return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
   }
-  const pin = String(body.pin || '');
-  if (!/^\d{4,6}$/.test(pin)) {
-    return { http: 422, payload: { error: 'PIN_INVALID',
-      message: 'PIN is 4 to 6 digits.' } };
-  }
+  const pin = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   const salt = crypto.randomBytes(16).toString('hex');
   card.pin = { salt, hash: hashPin(pin, salt, env), tries: 0,
     locked: false, set_at: new Date().toISOString() };
@@ -616,8 +613,9 @@ function setCardPin({ cards, id, body = {}, env = process.env,
   save();
   return { http: 200, payload: { card_id: card.id,
     card_last4: card.card_last4, pin_set: true,
-    pin_stored_plaintext: false } };
+    pin_once: pin, pin_length: 6, pin_stored_plaintext: false } };
 }
+
 /*
  * Verifies a presented PIN against the card hash. Correct -> 00
  * and tries reset; wrong -> 55 and a try is counted; locked after
