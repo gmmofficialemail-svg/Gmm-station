@@ -1,12 +1,17 @@
-const GMM_CARD_ACTIVATION = {
-  environment: 'PRODUCTION',
+// Card activation remains blocked until a real sponsor/issuer program,
+// BIN assignment, production credentials, and network confirmation are
+// independently verified by a connected issuer adapter.
+const GMM_CARD_ACTIVATION = Object.freeze({
+  environment: 'PENDING_EXTERNAL_ISSUER_AUTHORIZATION',
   simulator: false,
-  issuerAuthority: 'GMM',
-  activateDebit: true,
-  activateCredit: true,
-  verifyWithIssuer: true,
-  enableAuthorizedPurchases: true,
-  recordConfirmedActivation: true,
+  issuerAuthority: 'PENDING_VERIFIED_ISSUER',
+  activateDebit: false,
+  activateCredit: false,
+  verifyWithIssuer: false,
+  issuerAdapterConnected: false,
+  enableAuthorizedPurchases: false,
+  recordConfirmedActivation: false,
   allowSimulatedApproval: false,
   allowFakeActiveStatus: false
-};
+});
+module.exports = GMM_CARD_ACTIVATION;
