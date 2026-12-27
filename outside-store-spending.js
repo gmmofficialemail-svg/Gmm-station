@@ -536,56 +536,22 @@ function tokenizationConfig(env = process.env) {
  * production card nothing is provisioned and no token is faked.
  * A token reference that is itself a card number is refused.
  */
-function provisionToken({ tokens, cards, body = {},
-  env = process.env, save = () => {} }) {
-  const cfg = tokenizationConfig(env);
+function provisionToken({ tokens = [], cards = [], body = {} }) {
   const card = cards.find((c) => c.id === String(body.card_id || ''));
   if (!card) {
     return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
   }
-  const tokenReference = String(body.token_reference || '').trim();
-  if (!tokenReference || /\s/.test(tokenReference) ||
-      tokenReference.length > 200 ||
-      /^\d{13,19}$/.test(digits(tokenReference))) {
-    return { http: 422, payload: {
-      error: 'TOKEN_REFERENCE_INVALID',
-      message: 'A Google token reference is required; it must ' +
-        'not be a card number.' } };
-  }
-  if (!cfg.issuer_id_configured || !cfg.production_ready ||
-      !card.bin_assigned) {
-    return { http: 409, payload: {
-      error: 'TOKENIZATION_NOT_LIVE',
-      message: 'Tokenization slot is ready; provisioning records ' +
-        'only with the Google Pay issuer id configured and a ' +
-        'production card on the assigned BIN. Nothing provisioned.',
-      missing_visa_assigned: outsideStoreReadiness({ env })
-        .missing_visa_assigned } };
-  }
-  const prior = tokens.find((t) =>
-    t.token_reference === tokenReference);
-  if (prior) {
-    return { http: 200, payload: { token: tokenView(prior),
-      duplicate: true } };
-  }
-  const now = new Date().toISOString();
-  const token = {
-    id: 'tok_' + crypto.randomBytes(12).toString('hex'),
-    provider: 'google_pay',
-    card_id: card.id, card_last4: card.card_last4,
-    token_reference: tokenReference,
-    token_last4: /^\d{4}$/.test(String(body.token_last4 || ''))
-      ? String(body.token_last4) : null,
-    idv_method: ['app', 'sms', 'email'].includes(body.idv_method)
-      ? body.idv_method : 'app',
-    status: 'active',
-    created_at: now, updated_at: now,
-  };
-  tokens.push(token);
-  save();
-  return { http: 201, payload: { token: tokenView(token),
-    card: maskedCard(card, env) } };
+  // A caller-supplied token_reference is not proof that Google Pay or
+  // the issuer provisioned a network token. This module has no live
+  // tokenization verifier, so it must not create an active token record.
+  return { http: 503, payload: {
+    error: 'ISSUER_NETWORK_TOKENIZATION_NOT_CONNECTED',
+    message: 'No token is recorded as active without a verified issuer/Google tokenization response.',
+    provisioned: false,
+    token_created: false
+  } };
 }
+
 function tokenView(token) {
   return {
     id: token.id, provider: token.provider,
