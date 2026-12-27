@@ -46,7 +46,7 @@ test('Superwoman executor dispatches all seven, proof after execution delivers',
     });
     assert.equal(delivered.status, 'delivered');
     assert.equal(delivered.external_reference, `EXT-${kind}-1`);
-    assert.equal(delivered.evidence_reference, `EXT-${kind}-1`); // confirmation reference, no evidence gate
+    assert.equal(delivered.evidence_reference, undefined);
     const proof = await executor.deliveredProof(kind);
     assert.equal(proof.recognitionReference, `EXT-${kind}-1`);
     const settled = await executor.status(queued.provider_reference, {
