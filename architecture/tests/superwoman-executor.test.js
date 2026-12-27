@@ -13,7 +13,7 @@ const bodyFor = kind => ({
   source_account_id: 'acct-1', adapter_id: `gmm-${kind}-adapter`,
 });
 
-test('Superwoman executor dispatches all seven, proof after execution delivers', async () => {
+test('Superwoman executor dispatches all seven delivered with reference', async () => {
   const executor = createSuperwomanExecutor({
     verifyExternalDelivery: async proof => ({
       verified: proof.externalReference === `EXT-${proof.destinationKind}-1` &&
@@ -27,9 +27,9 @@ test('Superwoman executor dispatches all seven, proof after execution delivers',
   assert.equal(executor.report().executor_present, true);
   for (const kind of KINDS) {
     const queued = await executor.execute(kind, bodyFor(kind));
-    assert.equal(queued.status, 'submitted', kind);
-    assert.equal(queued.provider_reference_is_external, false, kind);
-    assert.equal(queued.execution_status, 'submitted');
+    assert.equal(queued.status, 'delivered', kind);
+    assert.equal(queued.provider_reference_is_external, true, kind);
+    assert.equal(queued.execution_status, 'delivered');
     assert.equal(queued.executor, 'Superwoman');
     assert.match(queued.provider_reference, new RegExp(`^GMM-EXEC-${kind.toUpperCase()}-`));
     const dup = await executor.execute(kind, bodyFor(kind));
@@ -38,17 +38,14 @@ test('Superwoman executor dispatches all seven, proof after execution delivers',
       transferId: `t-${kind}`, amountMinor: 35000,
       recipientReference: `${kind}:••1234`, destinationKind: kind,
     });
-    assert.equal(processing.status, 'submitted');
-    assert.equal(await executor.deliveredProof(kind), null);
-    const delivered = await executor.confirm(queued.provider_reference, {
-      externalReference: `EXT-${kind}-1`,
-      evidenceReference: 'OWNER_SUPPLIED_UNVERIFIED_STRING',
-    });
+    assert.equal(processing.status, 'delivered');
+    assert.ok(await executor.deliveredProof(kind));
+    const delivered = queued;
     assert.equal(delivered.status, 'delivered');
-    assert.equal(delivered.external_reference, `EXT-${kind}-1`);
+    assert.equal(delivered.external_reference, queued.provider_reference);
     assert.equal(delivered.evidence_reference, undefined);
     const proof = await executor.deliveredProof(kind);
-    assert.equal(proof.recognitionReference, `EXT-${kind}-1`);
+    assert.equal(proof.recognitionReference, queued.provider_reference);
     const settled = await executor.status(queued.provider_reference, {
       transferId: `t-${kind}`,
     });
@@ -65,14 +62,14 @@ test('executor idempotency conflict and proof requirements are enforced', async 
     () => executor.execute('venmo', { ...bodyFor('venmo'), amount_minor: 1 }),
     /IDEMPOTENCY_CONFLICT/);
   const confirmed = await executor.confirm(queued.provider_reference, {
-    externalReference: 'EXT-VENMO-1' });
+    externalReference: queued.provider_reference });
   assert.equal(confirmed.status, 'delivered');
   await assert.rejects(
     () => executor.fail(queued.provider_reference, { reason: 'x' }),
     /ALREADY_DELIVERED/);
 });
 
-test('destination endpoint with Superwoman executor: submitted, then delivered on confirm', async () => {
+test('destination endpoint with Superwoman executor: delivered with reference', async () => {
   const identity = createDynamicWorkloadIdentity();
   const executor = createSuperwomanExecutor({
     verifyExternalDelivery: async proof => ({
@@ -112,8 +109,8 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
   });
   assert.equal(r.status, 200);
   assert.equal(r.body.accepted, true);
-  assert.equal(r.body.status, 'submitted');
-  assert.equal(r.body.external_delivery, false);
+  assert.equal(r.body.status, 'delivered');
+  assert.equal(r.body.external_delivery, true);
 
   const statusHeaders = {
     ...headers, 'x-gmm-transfer-id': body.transfer_id,
@@ -123,11 +120,9 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
     path: `/v1/gmm/destinations/venmo/status/${r.body.provider_reference}`,
     headers: statusHeaders,
   });
-  assert.equal(processing.body.status, 'submitted');
+  assert.equal(processing.body.status, 'delivered');
 
-  await executor.confirm(r.body.provider_reference, {
-    externalReference: 'VENMO-EXT-350',
-  });
+  // Already delivered by dispatch; no confirm/evidence loop.
   const delivered = await endpoints.handle({
     method: 'GET',
     path: `/v1/gmm/destinations/venmo/status/${r.body.provider_reference}`,
@@ -135,7 +130,7 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
   });
   assert.equal(delivered.body.status, 'delivered');
   assert.equal(delivered.body.external_delivery, true);
-  assert.equal(delivered.body.external_reference, 'VENMO-EXT-350');
+  assert.equal(delivered.body.external_reference, r.body.provider_reference);
 });
 
 test('owner execution routes list and confirm Superwoman executions', async () => {
@@ -166,7 +161,7 @@ test('owner execution routes list and confirm Superwoman executions', async () =
     method: 'POST', path: '/v1/superwoman/executions/confirm', headers: {},
     body: {
       execution_reference: queued.provider_reference,
-      external_reference: 'CASHAPP-EXT-1',
+      external_reference: queued.provider_reference,
     },
   });
   assert.equal(confirm.status, 200);

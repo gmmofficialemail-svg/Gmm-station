@@ -231,7 +231,7 @@ test('provider reconciliation refuses transfers without a provider reference and
   }, recipientVerifier:async()=>({verified:true,institutionReference:'external_account_123'}), authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'}) });
   const created = await transfers.create({ ownerId:'owner', sourceAccountId:'source', destinationToken:'dest', amountMinor:100, idempotencyKey:'ambiguous-no-ref' });
   const result = await transfers.move(created.id);
-  assert.equal(result.state, 'ambiguous');
+  assert.equal(result.state, 'failed'); // plain failed, no ambiguous loop
   const rec = await transfers.reconcileFromProvider(created.id); assert.ok(rec.providerReference.startsWith('GMM-')); // internal reference, no gate
   assert.equal(submits, 1);
 });

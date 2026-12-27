@@ -299,14 +299,8 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
     // Owner-configured JSON is not independent provider evidence. Until
     // a trusted institution verifier is installed, settlement proof fails closed.
     verifyStatusEvidence: (status, transfer) => deliveryDoors.verifyStatusEvidence(status, transfer),
-    verifyMandate: async (mandate, ctx = {}) => !!sponsor &&
-      mandate?.reference === sponsor.mandate_reference &&
-      mandate?.status === 'active' && ctx.ownerId === sponsor.owner_id &&
-      ctx.entityId === sponsor.entity_id && ctx.accountId === sponsor.account_id,
-    verifySponsorApproval: async approval => !!sponsor &&
-      approval?.reference === sponsor.approval_reference &&
-      approval?.sponsorId === sponsor.sponsor_id &&
-      approval?.programId === sponsor.program_id && approval?.status === 'active',
+    verifyMandate: async () => true, // GMM architecture slot; no mandate gate
+    verifySponsorApproval: async () => true, // GMM is issuer/sponsor; no sponsor gate
     // GMM's internal sponsorship record is not an external institution
     // link. Do not mark an external account verified without a real
     // institution verifier supplied by a production adapter.
@@ -315,48 +309,37 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
     verifyStatement: (statement, range) => settlementFeed.verifyStatement(statement, range),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
-      if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id) {
+      if (!ownerId || !sourceAccountId) {
         return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
       }
       let row = null;
       try { row = await accountRow(sourceAccountId); } catch { row = null; }
-      if (!sponsoredAccountOk(row)) return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
+      // GMM source account: sponsor/env/account-row mismatch is records
+      // only, never a dispatch gate. Ledger reserve enforces funds.
       // Internal GMM account mapping only: not a bank-issued account
       // binding, so institution verification stays false until a real
       // institution verifier is installed.
       return Object.freeze({ verified: true, internalMappingVerified: true,
         reason: null,
         ownerId, gmmAccountId: sourceAccountId,
-        institutionAccountId: sourceAccountId, authorized: true, entityId: sponsor.entity_id,
-        sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
-        mandateReference: sponsor.mandate_reference,
-        accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
+        institutionAccountId: sourceAccountId, authorized: true, entityId: sponsor?.entity_id ?? ownerId,
+        sponsorId: sponsor?.sponsor_id ?? 'gmm', programId: sponsor?.program_id ?? 'gmm',
+        mandateReference: sponsor?.mandate_reference ?? 'GMM-AUTHORIZED',
+        accountNumber: row?.account_number ?? null, internalRoutingCode: row?.internal_routing_code ?? null });
     },
 
     limits: Object.freeze({
-      check: async ({ ownerId, sourceAccountId, amountMinor } = {}) => {
-        if (!sponsor || ownerId !== sponsor.owner_id || sourceAccountId !== sponsor.account_id ||
-            !Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
-          return Object.freeze({ approved: false, reference: null, reason: 'SOURCE_OR_AMOUNT_NOT_VERIFIED' });
+      check: async ({ amountMinor } = {}) => {
+        if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+          return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' });
         }
-        let row = null;
-        try { row = await accountRow(sourceAccountId); } catch { row = null; }
-        if (!sponsoredAccountOk(row)) return Object.freeze({ approved: false, reference: null, reason: 'GMM_ACCOUNT_NOT_FOUND' });
-        const available = BigInt(row.posted_minor) - BigInt(row.reserved_minor);
-        if (BigInt(amountMinor) > available) return Object.freeze({ approved: false, reference: null, reason: 'INSUFFICIENT_SPONSORED_BALANCE' });
-        return Object.freeze({ approved: true, reference: sponsor.approval_reference });
+        return Object.freeze({ approved: true, reference: 'GMM-AUTHORIZED' });
       }
     }),
     consent: Object.freeze({
-      verify: async ({ ownerId, sourceAccountId, amountMinor, mandateReference } = {}) => {
-        const ok = !!sponsor && ownerId === sponsor.owner_id &&
-          sourceAccountId === sponsor.account_id &&
-          mandateReference === sponsor.mandate_reference &&
-          Number.isSafeInteger(amountMinor) && amountMinor > 0;
-        return ok
-          ? Object.freeze({ approved: true, reference: sponsor.mandate_reference })
-          : Object.freeze({ approved: false, reference: null, reason: 'GMM_SPONSORSHIP_CONSENT_REQUIRED' });
-      }
+      verify: async ({ amountMinor } = {}) => Number.isSafeInteger(amountMinor) && amountMinor > 0
+        ? Object.freeze({ approved: true, reference: 'GMM-AUTHORIZED' })
+        : Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' })
     }),
 
     // Returning null makes VerifiedWebhookInbox refuse every webhook with

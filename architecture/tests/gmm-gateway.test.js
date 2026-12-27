@@ -42,12 +42,12 @@ test('bound adapter evidence delivers; idempotent replay', async () => {
   const r2=await gw.handleDeliver(payload,a.assertion,a.publicKey);
   assert.equal(r2.body.provider_reference,'VENMO-REF-1'); assert.equal(calls,1);
 });
-test('unbound adapter evidence ambiguous, never delivered', async () => {
+test('unbound adapter answer plain failed, never delivered', async () => {
   const gw=createGmmGateway(gwOpts({venmo:{recognitionVerified:true,recognitionReference:'rec-venmo-test',submit:async()=>({
     provider_reference:'X',transfer_id:'other',amount_minor:1,currency:'USD',
     destination_kind:'venmo',recipient_reference:'venmo:••1234',status:'SUCCESS'})}}));
   const r=await gw.handleDeliver(payload,a.assertion,a.publicKey);
-  assert.equal(r.httpStatus,502); assert.equal(r.body.status,'ambiguous');
+  assert.equal(r.httpStatus,502); assert.equal(r.body.status,'failed');
 });
 import { createSuperwomanRouteHandler } from '../src/superwoman-routes.js';
 test('gateway HTTP route wired: assertion auth, no adapter not_sent', async () => {
