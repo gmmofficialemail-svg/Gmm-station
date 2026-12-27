@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 // / outside recognition holding GMM money and sending to the real
 // world. Welcome dispatch is configured in code; the old missing-env
 // 503 gate is gone. Rail transport env is submission transport only.
-// Every external capability routes GMM -> Welcome -> destination.
+// Every external capability routes GMM account -> destination directly;
+// Welcome is external-account record/station only, not in send path.
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)),
   '..', '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -73,7 +74,7 @@ test('v38 catalog: every external capability module present', () => {
   assert.ok(server.includes('v38CapabilityCatalog'));
   assert.ok(server.includes('v38CapabilityRoute'));
   assert.ok(server.includes(
-    'every_external_capability_routes_through_welcome_dispatch'));
+    'every_external_capability_routes_direct_from_gmm_account_welcome_not_in_path'));
   assert.ok(server.includes(
     "pathname === '/v1/superwoman/welcome-capabilities'"));
 });

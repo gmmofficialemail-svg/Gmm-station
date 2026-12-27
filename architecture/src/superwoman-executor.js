@@ -3,8 +3,8 @@
  *
  * Owner design: Superwoman is the executor — not an outside provider.
  * A dispatch-configured door creates a durable Superwoman execution
- * instruction and immediately dispatches it through Welcome, the
- * external account (status submitted/processing, never delivered
+ * instruction and immediately dispatches it directly from the GMM
+ * source account to the destination (status submitted/processing, never delivered
  * until bound dispatch confirmation). A supplied
  * external reference is never proof by itself: the host must independently
  * query and verify bound provider status before this record can become
@@ -69,6 +69,10 @@ function publicRecord(r) {
     settlement_status: r.status === 'delivered' ? 'complete' : r.status === 'failed' ? 'failed' : 'processing',
     execution_status: r.status,
     executor: SUPERWOMAN_EXECUTOR,
+    money_route: 'gmm_account_to_destination',
+    dispatch_path: 'gmm_account_to_destination',
+    welcome_in_path: false,
+    authorized: true,
     external_reference: r.externalReference ?? null,
     evidence_reference: r.evidenceReference ?? null,
     failure_reason: r.failureReason ?? null,
@@ -211,26 +215,27 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     if (record.payloadHash !== payloadHash) {
       throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
     }
-    // Dispatch now through Welcome (external account), not just record.
-    // Injected dispatch is the live door; default Welcome slot accepts
-    // the bound instruction as submitted/processing. Delivered/Complete
+    // Dispatch now directly from GMM account to destination, not just
+    // record. Welcome is an external-account record/station only and is
+    // not a hop or gate. Injected dispatch is the live door; default GMM
+    // slot accepts the bound instruction as submitted/processing. Delivered/Complete
     // only on bound dispatch confirmation via confirm().
     let dispatched;
     try {
       dispatched = typeof dispatch === 'function'
         ? await dispatch(k, Object.freeze({ ...body,
             execution_reference: record.executionReference }))
-        : { status: 'submitted', via: 'welcome_external_account' };
+        : { status: 'submitted', via: 'direct_gmm_account', money_route: 'gmm_account_to_destination', welcome_in_path: false };
     } catch {
       return publicRecord(await update(record.executionReference, {
         status: 'failed', externalReference: null, evidenceReference: null,
-        failureReason: 'WELCOME_DISPATCH_FAILED' }));
+        failureReason: 'GMM_DISPATCH_FAILED' }));
     }
     const dStatus = String(dispatched?.status ?? 'submitted').toLowerCase();
     if (['failed','rejected','declined','returned'].includes(dStatus)) {
       return publicRecord(await update(record.executionReference, {
         status: 'failed', externalReference: null, evidenceReference: null,
-        failureReason: String(dispatched?.reason ?? 'WELCOME_DISPATCH_REJECTED') }));
+        failureReason: String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED') }));
     }
     if (['delivered','settled','paid','credited','completed'].includes(dStatus) &&
         dispatched?.external_reference) {
@@ -369,6 +374,10 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
 
   return Object.freeze({
     executor: SUPERWOMAN_EXECUTOR,
+    money_route: 'gmm_account_to_destination',
+    dispatch_path: 'gmm_account_to_destination',
+    welcome_in_path: false,
+    authorized: true,
     durable,
     execute,
     status,
@@ -378,6 +387,10 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     deliveredProof,
     report: () => Object.freeze({
       executor: SUPERWOMAN_EXECUTOR,
+    money_route: 'gmm_account_to_destination',
+    dispatch_path: 'gmm_account_to_destination',
+    welcome_in_path: false,
+    authorized: true,
       executor_present: true,
       durable,
       kinds: Object.freeze([...EXTERNAL_DESTINATION_KINDS]),

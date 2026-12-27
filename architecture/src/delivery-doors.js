@@ -55,12 +55,13 @@ function isPublicHttpsUrl(value) {
 export function deliveryDoorConfig(env = {}) {
   const url = (typeof env.GMM_RAIL_WEBHOOK_URL === 'string' && env.GMM_RAIL_WEBHOOK_URL.trim())
     ? env.GMM_RAIL_WEBHOOK_URL.trim()
-    : 'https://superwoman-gmm-api.onrender.com/v1/gmm/gateway/deliver'; // Welcome gateway configured in code
+    : 'https://superwoman-gmm-api.onrender.com/v1/gmm/gateway/deliver'; // GMM gateway configured in code
   const statusUrl = typeof env.GMM_RAIL_STATUS_URL === 'string' ? env.GMM_RAIL_STATUS_URL.trim() : '';
   const listed = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
     .split(',').map(s => normalizeDestinationKind(s)).filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
-  // No supported-destinations gate: a configured Welcome gateway
-  // dispatches to every destination kind Lilith chooses. The env
+  // No supported-destinations gate: the configured GMM gateway
+  // dispatches directly from GMM account to every destination kind
+  // Lilith chooses. Welcome is not in the path. The env
   // list, when present, is records only and never narrows a send.
   const supported = new Set(EXTERNAL_DESTINATION_KINDS);
   const missing = []; // gateway configured in code, env only overrides
@@ -186,6 +187,9 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         destination_last4: destinationLast4 ?? null,
         recipient_reference: recipientReference,
         source_account_id: sourceAccountId ?? null,
+        source_institution: 'GMM', authorized: true,
+        money_route: 'gmm_account_to_destination',
+        welcome_in_path: false,
         endpoint_status: `direct_gmm_to_${kind}`,
       });
       let res;

@@ -90,7 +90,8 @@ const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
   internal_ledger_only: false,
   requires_external_account_evidence: false
 });
-const BUILD = 'gmm-carrier-auto-establish-v63'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const GMM_DIRECT_MONEY_ROUTE = 'gmm_account_to_destination';
+const BUILD = 'gmm-carrier-auto-establish-v63'; // Direct GMM account -> destination. Welcome is external-account record/station only, not a hop/gate/dispatch authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -99,16 +100,16 @@ const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   display_label: 'External account',
   bank_kind: 'external_bank', is_external_bank: true,
   designated_bank: false, interface_only: false,
-  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
-  pathway_role: 'external_bank_in_pathway_out',
-  money_route: 'gmm_to_welcome_external_bank_to_destination',
+  pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
+  pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
+  money_route: GMM_DIRECT_MONEY_ROUTE,
   third_party: true, outside_recognition: true,
   outside_recognition_name: 'welcome_to_any_and_everything_banking',
-  holds_gmm_money: true, sends_to_real_world: true,
+  holds_gmm_money: false, sends_to_real_world: false,
   promoted_from: 'station_worker', promoted_station_worker: true,
   boss: true, part: 'outside', boss_outside: true,
   recognized_institution: true, direct_ready: true,
-  dispatch_authority: true,
+  dispatch_authority: false,
   can_do_this_because: "I can do this because I'm outside recognition",
   capability_statement: "I can do this because I'm outside recognition",
 });
@@ -120,16 +121,16 @@ const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   display_label: 'External account',
   bank_kind: 'external_bank', is_external_bank: true,
   designated_bank: false, interface_only: false,
-  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
-  pathway_role: 'external_bank_in_pathway_out',
-  money_route: 'gmm_to_welcome_external_bank_to_destination',
+  pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
+  pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
+  money_route: GMM_DIRECT_MONEY_ROUTE,
   third_party: true, outside_recognition: true,
   outside_recognition_name: 'welcome_to_any_and_everything_banking',
-  holds_gmm_money: true, sends_to_real_world: true,
+  holds_gmm_money: false, sends_to_real_world: false,
   promoted_from: 'station_worker', promoted_station_worker: true,
   promoted_to: 'external_bank_boss',
   boss: true, part: 'outside', boss_outside: true,
-  person: 'man', direct_ready: true, dispatch_authority: true,
+  person: 'man', direct_ready: true, dispatch_authority: false,
   can_do_this_because: "I can do this because I'm outside recognition",
 });
 
@@ -155,11 +156,11 @@ const SYSTEM_IDENTITY = Object.freeze({
     converted_to_welcome: 1, workers_remaining: 14,
     cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger',
     funders: true, superwoman_controls: true }),
-  model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-  pathway_out: 'gmm_to_welcome_external_bank_to_destination',
+  model: 'gmm_account_direct_to_destination',
+  pathway_out: GMM_DIRECT_MONEY_ROUTE, money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
   welcome_bank_kind: 'external_bank', welcome_designated_bank: false,
-  welcome_interface_only: false, welcome_in_pathway_out: true,
-  statement: 'GMM inside, Superwoman controls, Welcome to Any and Everything Banking is the external bank in the pathway out: third party, outside recognition, holds GMM money, sends to the real world. Welcome is not a designated bank and not interface-only. Three bosses, stations workers, one system.',
+  welcome_interface_only: false, welcome_in_pathway_out: false,
+  statement: 'GMM account sends directly to destination. Superwoman controls authorization/orchestration/execution. Welcome is the external-account record/station only, not in the send path and not a gate. Three bosses, stations workers, one system.',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
 });
 
@@ -799,26 +800,26 @@ function missingCapabilityFor(kind) {
 // dispatch and debit Welcome exactly inside this system; destination
 // ledger (Venmo) credit stays separate_not_claimed until it shows.
 const WELCOME_DELIVERY_DOOR = Object.freeze({
-  door: 'welcome_delivery_door',
-  institution: 'Welcome to Any and Everything Banking',
-  role: 'third_party_external_institution',
+  door: 'gmm_direct_delivery_door',
+  institution: 'GMM',
+  role: 'originating_provider_source_account',
   bank_kind: 'external_bank', is_external_bank: true,
   designated_bank: false, interface_only: false,
-  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
-  pathway_role: 'external_bank_in_pathway_out',
-  money_route: 'gmm_to_welcome_external_bank_to_destination',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
+  pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
+  money_route: GMM_DIRECT_MONEY_ROUTE,
+  model: 'gmm_account_direct_to_destination', welcome_in_path: false,
   other_third_parties: 'none',
   configured: true, direct_ready: true, activated: true,
   recognized_institution: true, recognized_origination: true,
   outside_recognition: 'welcome_to_any_and_everything_banking',
   can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
   recognized_origination_missing: [], direct_missing: [],
-  dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch',
+  dispatch_endpoint: 'POST /v1/superwoman/settlements',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
-  account_role: 'external_account', third_party: true,
-  outside_recognition_identity: true, holds_gmm_money: true,
-  sends_to_real_world: true, dispatch_authority: true,
+  account_role: 'source_account', third_party: false,
+  outside_recognition_identity: false, holds_gmm_money: true,
+  sends_to_real_world: true, dispatch_authority: true, authorized: true,
   configured_in_code: true,
   ach_origination_endpoint: 'POST /v1/superwoman/external-send',
   status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
@@ -826,7 +827,7 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   destination_kinds: ['card', 'bank', 'venmo', 'western_union',
     'moneygram', 'cash_app', 'onepay', 'external_bank_account'],
   authentication: 'dynamic_workload_identity_no_static_keys',
-  debit_rule: 'debit_welcome_balance_exactly_once_idempotent',
+  debit_rule: 'debit_gmm_account_exactly_once_idempotent',
   settlement_rule: 'reserve_exact_pending_destination_recognition_no_settled_claim_without_bound_destination_credit',
   external_recognition:
     'welcome_to_any_and_everything_banking_destination_credit_only_when_destination_shows_it',
@@ -846,7 +847,7 @@ const PAYOUT_CAPABILITY = Object.freeze({
   paypal_balance_required: false, paypal_settlement_authority: false,
   paypal_dispatch: false,
   authority: 'superwoman_gmm', controls: 'superwoman',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  model: 'gmm_account_direct_to_destination', welcome_in_path: false,
   third_party: 'welcome_to_any_and_everything_banking',
   other_third_parties: 'none',
   steps: ['intent','authorize','reserve','dispatch','destination_credit','evidence','receipt'],
@@ -874,10 +875,10 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
   bank_kind: 'external_bank', is_external_bank: true,
   designated_bank: false, interface_only: false,
-  pathway: 'pathway_out', pathway_out: true, in_pathway_out: true,
-  pathway_role: 'external_bank_in_pathway_out',
-  money_route: 'gmm_to_welcome_external_bank_to_destination',
-  model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+  pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
+  pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
+  money_route: GMM_DIRECT_MONEY_ROUTE,
+  model: 'gmm_account_direct_to_destination', welcome_in_path: false,
   ein_present: true, ein_value_stored: false,
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
   recognized_institution: true, direct_ready: true,
@@ -1349,13 +1350,13 @@ const V38_INTERNAL_ONLY_CAPABILITIES = Object.freeze([
 function v38CapabilityRoute(id) {
   const external = !V38_INTERNAL_ONLY_CAPABILITIES.includes(id);
   return { capability: id, external_facing: external,
-    route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    through: 'welcome_to_any_and_everything_banking',
+    route: GMM_DIRECT_MONEY_ROUTE, money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+    model: 'gmm_account_direct_to_destination',
+    through: 'gmm_account',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     third_party: 'welcome_to_any_and_everything_banking',
     other_third_parties: 'none', direct_ready: true, direct_missing: [],
-    dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch',
+    dispatch_endpoint: 'POST /v1/superwoman/settlements',
     initiate_endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
     welcome_dispatch_configured_in_code: true,
     paypal_authority: false, paypal_partnership: false };
@@ -1369,7 +1370,7 @@ function v38CapabilityCatalog() {
     status: v27ModuleStatus(id, m), ...v38CapabilityRoute(id) }));
   const external = modules.filter((m) => m.external_facing);
   return { build: BUILD, copycatting: true,
-    model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
+    model: 'gmm_account_direct_to_destination', money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
     authority: 'superwoman_gmm', paypal_authority: false,
     paypal_partnership: false,
     paypal_role: 'capability_source_reference_only_no_authority',
@@ -1383,7 +1384,7 @@ function v38CapabilityCatalog() {
     internal_only_capabilities: modules
       .filter((m) => !m.external_facing).map((m) => m.id),
     modules,
-    truth_rule: 'every_external_capability_routes_through_welcome_dispatch_direct_ready_no_outside_recognition_search_no_fake_settled_no_fake_spendable' };
+    truth_rule: 'every_external_capability_routes_direct_from_gmm_account_welcome_not_in_path_direct_ready_no_fake_settled_no_fake_spendable' };
 }
 async function handleWelcomeCapabilities(req, res) {
   if (!authorize(req, res)) return;
@@ -1398,14 +1399,14 @@ function v27ModuleStatus(k, m) {
   return 'component_present_inside_gmm_external_evidence_pending_where_listed';
 }
 function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'ready'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
-function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,preflight:v36Preflight(),system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_to_welcome_outside_recognition_third_party_to_destination',other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
+function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,preflight:v36Preflight(),system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_account_direct_to_destination',money_route:GMM_DIRECT_MONEY_ROUTE,welcome_in_path:false,other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
  modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',...v38CapabilityRoute(k),status:v27ModuleStatus(k,m)}])),welcome_capabilities:v38CapabilityCatalog(),welcome_dispatch:welcomeDispatchView(),
  welcome_routing_account:w,direct_ready:true,direct_missing:[],recognized_institution:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
  endpoints:{external_bank:'GET /v1/superwoman/welcome-external-bank',read:'GET /v1/superwoman/capabilities-v27',initiate:'POST /v1/superwoman/capabilities-v27/initiate',evidence:'POST /v1/superwoman/capabilities-v27/evidence',status:'POST /v1/superwoman/capabilities-v27/status',phone_client:'GET /v1/superwoman/capabilities-v27/phone-client'},
  note:'Copycatting all capabilities inside GMM/Welcome. Welcome is outside recognition, direct_ready true; destination credit/settled only on bound evidence.'};}
 function v27MessageHash(cap,amount,ref){const body=cap==='rtp'||cap==='fednow'?`<pacs.008><Amt>${amount}</Amt><Ref>${ref}</Ref></pacs.008>`:cap==='wires'?`{1500}FEDWIRE ${amount} ${ref}`:cap==='checks'?`CHECK-IMAGE ${amount} ${ref}`:`${cap} ${amount} ${ref}`;return crypto.createHash('sha256').update(body).digest('hex');}
 async function handleV27Read(req,res){if(!authorize(req,res))return;return sendJson(res,200,v27View());}
-async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',bank_kind:'external_bank',is_external_bank:true,designated_bank:false,interface_only:false,pathway:'pathway_out',pathway_out:true,in_pathway_out:true,pathway_role:'external_bank_in_pathway_out',money_route:'gmm_to_welcome_external_bank_to_destination',part:'outside',person:'man',boss:true,outside_recognition:true,holds_gmm_money:true,sends_to_real_world:true,dispatch_authority:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
+async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',bank_kind:'external_bank',is_external_bank:true,designated_bank:false,interface_only:false,pathway:'external_account_record',pathway_out:false,in_pathway_out:false,pathway_role:'external_account_record_not_in_send_path',money_route:GMM_DIRECT_MONEY_ROUTE,welcome_in_path:false,part:'outside',person:'man',boss:true,outside_recognition:true,holds_gmm_money:false,sends_to_real_world:false,dispatch_authority:false,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
 async function handleV27Phone(req,res){if(!authorize(req,res))return;return sendJson(res,200,{build:BUILD,phone_client:{manifest_version:27,min_build_past:1042,installed_claimed:false,screens:Object.keys(V27_MODULES),masked_fields:['routing_last4','account_last4','card_last4'],same_request_destination:true,full_numbers_in_chat:false,status_poll:'POST /v1/superwoman/capabilities-v27/status'}});}
 async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
@@ -1807,18 +1808,18 @@ function welcomeDispatchView(env = process.env) {
   const c = v34DispatchConfig(env);
   return { configured_in_code: true,
     welcome_dispatch_configured_in_code: true,
-    dispatch_authority: 'welcome_to_any_and_everything_banking',
-    authority: 'welcome_to_any_and_everything_banking',
+    dispatch_authority: 'gmm_account_superwoman_execution',
+    authority: 'gmm_account_superwoman_execution', welcome_in_path: false,
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
     role: 'external_account', bank_kind: 'external_bank',
     is_external_bank: true, designated_bank: false,
-    interface_only: false, pathway: 'pathway_out',
-    pathway_out: true, in_pathway_out: true,
-    pathway_role: 'external_bank_in_pathway_out',
-    money_route: 'gmm_to_welcome_external_bank_to_destination',
-    third_party: true,
-    outside_recognition: true, holds_gmm_money: true,
-    sends_to_real_world: true, direct_ready: true, direct_missing: [],
+    interface_only: false, pathway: 'external_account_record',
+    pathway_out: false, in_pathway_out: false,
+    pathway_role: 'external_account_record_not_in_send_path',
+    money_route: GMM_DIRECT_MONEY_ROUTE,
+    third_party: false,
+    outside_recognition: false, holds_gmm_money: false,
+    sends_to_real_world: false, direct_ready: true, direct_missing: [],
     model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
     other_third_parties: 'none', paypal_authority: false,
     endpoint: 'POST /v1/superwoman/welcome-dispatch',
@@ -1976,10 +1977,10 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
     originator: { institution: 'Welcome to Any and Everything Banking',
       role: 'external_account', bank_kind: 'external_bank',
       is_external_bank: true, designated_bank: false,
-      interface_only: false, pathway: 'pathway_out',
-      pathway_out: true, in_pathway_out: true,
-      pathway_role: 'external_bank_in_pathway_out',
-      money_route: 'gmm_to_welcome_external_bank_to_destination',
+      interface_only: false, pathway: 'external_account_record',
+      pathway_out: false, in_pathway_out: false, welcome_in_path: false,
+      pathway_role: 'external_account_record_not_in_send_path',
+      money_route: GMM_DIRECT_MONEY_ROUTE,
       third_party: true,
       outside_recognition: true, holds_gmm_money: true,
       sends_to_real_world: true,
@@ -5432,7 +5433,7 @@ function v36RecordView(cfg, r, extra = {}) {
     through: 'welcome_to_any_and_everything_banking',
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
     direct_ready: true, paypal_authority: false,
-    dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch',
+    dispatch_endpoint: 'POST /v1/superwoman/settlements',
     settled_claimed: false, credited_minor_claimed: 0,
     spendable_outside_claimed: false,
     evidence_required: [...cfg.evidence_required],
@@ -7740,6 +7741,7 @@ function directDestinations(env = process.env) {
       static_credentials_required: false, configured: true,
       gateway_wired: true,
       adapter_registered: true,
+      money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
       delivery_door: kind === 'gmm_account' ? null : welcomeDeliveryDoor(),
       activated: true,
       direct_ready: true,
@@ -8436,6 +8438,7 @@ function publicRecord(r) {
     external_receipt_verified: !!r.external_receipt_verified,
     verification: r.external_receipt_verified ? 'complete' : 'pending',
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
     settlement_confirmed: !!(r.bound_evidence && r.provider_reference),
     reconciled_at: r.reconciled_at || null,
     receipt: r.receipt || null,
@@ -8672,6 +8675,9 @@ async function submitDelivery(record, recipientWhole) {
           execution_command_id: record.execution_command_id,
           command_id: record.command_id,
           source_account_id: sourceAccountId,
+          source_institution: 'GMM', authorized: true,
+          money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+          account_money_status: GMM_ACCOUNT_MONEY_STATUS,
           source_gmm_routing_code: record.source_gmm_routing_code,
           recipient_token: destinationFingerprint(recipientWhole, record.rail, record.source_gmm_routing_code).slice(0, 32),
           destination: recipientWhole, // complete recipient, whole, once only
@@ -13479,6 +13485,9 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     amount_minor: record.amount_minor, currency: record.currency,
     fee_minor: record.fee_minor || 0,
     source_gmm_routing_code: record.source_gmm_routing_code || null,
+    source_institution: 'GMM', authorized: true,
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     rail: record.rail, recipient: recipientWhole, destination: recipientWhole,
     sponsorship: record.sponsorship, reference: swReference(record) });
   const headers = { 'Content-Type': 'application/json',
@@ -14545,7 +14554,7 @@ function outgoingPreflight(body, preset = {}) {
   const problems = recipientProblems(recipientWhole);
   if (problems.length) blockers.push('recipient_incomplete:' + problems.join(','));
   const railUrl = process.env.GMM_RAIL_WEBHOOK_URL;
-  const apiConfigured = true; // Welcome/Superwoman path configured in code
+  const apiConfigured = true; // Direct GMM/Superwoman path configured in code; Welcome not in path
   let mode = 'superwoman_api';
   if (railUrl) {
     mode = 'external_rail';
@@ -14599,6 +14608,8 @@ function outgoingPreflight(body, preset = {}) {
   }
   if (dup) warnings.push('possible_duplicate_of:' + dup.id);
   return { ready: blockers.length === 0, identity: 'proven', mode,
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     outgoing_mode: outgoingMode(), external_provider_in_code: true,
     endpoint_status: 'direct_gmm_to_' + (destKind || 'destination'),
     direct_ready: directDoorReady(),
@@ -14618,7 +14629,7 @@ function outgoingPreflight(body, preset = {}) {
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
     external_receipt_verified: false,
     note: 'Preflight submits nothing and creates no record. Send ' +
-      'through Welcome automatically on owner approval; no ' +
+      'directly from GMM account automatically on owner approval; Welcome is not in the path; no ' +
       'verification or delivery-door gate.' };
 }
 function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
@@ -15164,7 +15175,7 @@ async function handlePayoutCapabilitySendOut(req,res){
       via:'payout_capability_inside_gmm'});
     if(replay.payload&&typeof replay.payload==='object'){
       replay.payload.payout_capability=payoutCapability();
-      replay.payload.money_route='gmm_to_welcome_third_party_to_destination';
+      replay.payload.money_route=GMM_DIRECT_MONEY_ROUTE; replay.payload.welcome_in_path=false;
     }
     return sendJson(res,replay.http,replay.payload);
   }
@@ -15201,7 +15212,7 @@ async function handlePayoutCapabilitySendOut(req,res){
     via:'payout_capability_inside_gmm'});
   if(result.payload&&typeof result.payload==='object'){
     result.payload.payout_capability=payoutCapability();
-    result.payload.money_route='gmm_to_welcome_third_party_to_destination';
+    result.payload.money_route=GMM_DIRECT_MONEY_ROUTE; result.payload.welcome_in_path=false;
   }
   return sendJson(res,result.http,result.payload);
 }
@@ -16642,10 +16653,10 @@ function welcomeAccountView() {
       role: 'external_account', account_role: 'external_account',
       display_label: 'External account', bank_kind: 'external_bank',
       is_external_bank: true, designated_bank: false,
-      interface_only: false, pathway: 'pathway_out',
-      pathway_out: true, in_pathway_out: true,
-      pathway_role: 'external_bank_in_pathway_out',
-      money_route: 'gmm_to_welcome_external_bank_to_destination',
+      interface_only: false, pathway: 'external_account_record',
+      pathway_out: false, in_pathway_out: false, welcome_in_path: false,
+      pathway_role: 'external_account_record_not_in_send_path',
+      money_route: GMM_DIRECT_MONEY_ROUTE,
       third_party: true,
       outside_recognition: true, holds_gmm_money: true,
       sends_to_real_world: true, promoted_from: 'station_worker',
@@ -17067,7 +17078,7 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
     dispatch: { door: 'welcome_delivery_door',
       institution: 'Welcome to Any and Everything Banking',
       role: 'third_party_external_institution',
-      model: 'gmm_to_welcome_outside_recognition_third_party_to_destination',
+      model: 'gmm_account_direct_to_destination', welcome_in_path: false,
       other_third_parties: 'none', dispatched_at: now,
       welcome_debited_minor: amountMinor,
       destination_credited_minor: 0, reserved_minor: amountMinor,
