@@ -192,7 +192,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       // Dispatch first; no settlement/evidence prerequisite. The
       // dispatch answer decides: delivered+reference = settled/Complete,
       // accepted/submitted = submitted, failed = failed.
-      const status = String(j.status ?? j.state ?? 'submitted').toLowerCase();
+      const status = String(j.status ?? j.state ?? 'failed').toLowerCase();
       const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? j.external_reference ?? null;
       if (FAILED.includes(status)) {
         return Object.freeze({ accepted: false, providerReference,

@@ -158,14 +158,15 @@ export function createDestinationEndpoints({
 
     const payloadHash = createHash('sha256').update(String(rawBody ?? '')).digest('hex');
     const existing = store.get(body.idempotency_key);
-    if (existing) {
+    if (existing && existing.status === 'delivered') {
       if (existing.payloadHash !== payloadHash) {
         return response(409, { accepted: false, error: 'DESTINATION_ENDPOINT_IDEMPOTENCY_CONFLICT', status: 'not_sent' });
       }
       return response(200, { ...boundBody(existing, existing.status),
-        reason: existing.reason, external_delivery: existing.status === 'delivered',
+        reason: existing.reason, external_delivery: true,
         duplicate: true });
     }
+    store.delete(body.idempotency_key); // not-delivered retry re-executes
 
     const record = {
       kind,
@@ -213,7 +214,7 @@ export function createDestinationEndpoints({
     }
 
     if (!run) record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_NOT_CONFIGURED';
-    if (store.size < 1000) store.set(record.idempotencyKey, record);
+    if (store.size < 1000) store.set(record.idempotencyKey, record); // status-readable; retry deletes+re-executes above
     return response(200, { ...boundBody(record, record.status),
       accepted: record.status === 'delivered' || record.status === 'submitted',
       reason: record.reason,

@@ -99,7 +99,7 @@ export function buildDestinationAdapters(env = {}, {
         const providerReference = j?.provider_reference ?? j?.providerReference ?? j?.reference ?? j?.external_reference ?? null;
         const bad=(a,b)=>a!=null&&a!==b;
         if (bad(j?.transfer_id ?? j?.transferId, transferId) || bad(j?.amount_minor ?? j?.amountMinor, amountMinor) || bad(j?.recipient_reference ?? j?.recipientReference, recipientReference)) throw new Error(`${kind.toUpperCase()}_ADAPTER_UNBOUND_CONFIRMATION`);
-        return Object.freeze({ providerReference, transferId, amountMinor, currency: 'USD', destinationKind: kind, recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference ?? transferId), status: String(j?.status ?? j?.state ?? 'submitted').toLowerCase() });
+        return Object.freeze({ providerReference, transferId, amountMinor, currency: 'USD', destinationKind: kind, recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference ?? transferId), status: String(j?.status ?? j?.state ?? 'failed').toLowerCase() });
       },
       async status(providerReference, expected = {}) {
         if (!providerReference || !expected.transferId ||
@@ -130,7 +130,7 @@ export function buildDestinationAdapters(env = {}, {
         });
         const j = await res.json().catch(() => null);
         if (!res?.ok) throw new Error(`${kind.toUpperCase()}_ADAPTER_STATUS_HTTP_${res?.status ?? 'UNKNOWN'}`);
-        return Object.freeze({ providerReference, transferId: expected.transferId, amountMinor: expected.amountMinor, currency: 'USD', destinationKind: kind, recipientReference: expected.recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference), status: String(j?.status ?? j?.state ?? 'submitted').toLowerCase() });
+        return Object.freeze({ providerReference, transferId: expected.transferId, amountMinor: expected.amountMinor, currency: 'USD', destinationKind: kind, recipientReference: expected.recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference), status: String(j?.status ?? j?.state ?? 'failed').toLowerCase() });
       },
     });
   }

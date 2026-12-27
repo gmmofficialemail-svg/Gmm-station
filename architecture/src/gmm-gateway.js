@@ -97,9 +97,10 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           !Number.isSafeInteger(j.amount_minor) || j.amount_minor <= 0 || j.currency !== 'USD') {
         return Object.freeze({ httpStatus: 400, body: { accepted: false, reason: 'GATEWAY_BINDING_INVALID' } });
       }
-      if (store.has(j.idempotency_key)) {
+      if (store.has(j.idempotency_key) && store.get(j.idempotency_key)?.status === 'delivered') {
         return Object.freeze({ httpStatus: 200, body: store.get(j.idempotency_key) });
       }
+      store.delete(j.idempotency_key); // failed answer never strands a retry
       const adapter = resolveAdapters()[kind];
       if (!recognized(kind)) {
         // Door not dispatch-configured. Nothing sent.
@@ -122,7 +123,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           accepted: false, reason: 'GATEWAY_ADAPTER_FAILED',
           status: 'failed', transfer_id: j.transfer_id } });
       }
-      const rawStatus = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
+      const rawStatus = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
       const providerReference = result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference ?? null;
       const bad=(a,b)=>a!=null&&a!==b;
       if (bad(result?.transfer_id ?? result?.transferId, expected.transferId) || bad(result?.amount_minor ?? result?.amountMinor, expected.amountMinor) || bad(result?.recipient_reference ?? result?.recipientReference, expected.recipientReference)) {
@@ -134,7 +135,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
         ...evidence, dispatch_first: true, settlement_in_front_of_dispatch: false,
         ...(delivered ? {} : { reason: FAILED.includes(rawStatus) ? 'GATEWAY_ADAPTER_REJECTED' : 'GATEWAY_NOT_DELIVERED' }),
         status: delivered ? 'delivered' : 'failed' });
-      store.set(j.idempotency_key, body);
+      if (delivered) store.set(j.idempotency_key, body);
       return Object.freeze({ httpStatus: 200, body });
     },
     async handleStatus(providerReference, expected = {}) {
@@ -145,7 +146,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           accepted: false, reason: `${kind || 'destination'}_delivery_door_not_configured` } });
       }
       const result = await adapter.status(providerReference, expected);
-      const rawStatus = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
+      const rawStatus = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
       return Object.freeze({ httpStatus: 200, body: Object.freeze({
         provider_reference: providerReference, transfer_id: expected.transferId,
         amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind,
