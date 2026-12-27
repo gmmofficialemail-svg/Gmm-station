@@ -15,7 +15,6 @@
  * Card safety: full PAN + CVV are returned once at issue and never
  * persisted or logged; storage keeps last4 + fingerprint + CVV hash.
  */
-const crypto = require('node:crypto');
 const { binAuthorityConfig } = require('./bin-authority.js');
 
 const SAMPLE_BIN_STANDIN = '00000000';
@@ -129,27 +128,6 @@ function cardIssuingConfig(env = process.env) {
   };
 }
 
-function luhnCheckDigit(partial) {
-  let sum = 0;
-  const full = partial + '0';
-  for (let i = 0; i < full.length; i++) {
-    let d = Number(full[full.length - 1 - i]);
-    if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
-    sum += d;
-  }
-  return String((10 - (sum % 10)) % 10);
-}
-function generatePan(bin) {
-  let partial = bin;
-  while (partial.length < 15) {
-    partial += String(crypto.randomInt(0, 10));
-  }
-  return partial + luhnCheckDigit(partial);
-}
-function fingerprintOf(pan) {
-  return crypto.createHash('sha256').update('visa-card:' + pan)
-    .digest('hex').slice(0, 24);
-}
 function limitOf(v, fallback) {
   if (v === undefined || v === null) return fallback;
   return Number.isSafeInteger(v) && v > 0 ? v : null;
