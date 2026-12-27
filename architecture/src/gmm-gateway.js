@@ -82,7 +82,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           recognition_verified: adapter?.recognitionVerified === true,
           recognition_status: adapter?.recognitionVerified === true
             ? 'verified'
-            : (open ? 'pending_recognition_evidence' : 'not_registered'),
+            : (open ? 'ready' : 'not_registered'),
           dispatch_configured: open,
           // Recognition evidence is records-only, never a gate.
           activated: open,

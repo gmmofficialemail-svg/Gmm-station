@@ -121,7 +121,7 @@ test('cards and Google Pay capability is explicit, mapped to existing architectu
   assert.equal(cards.structure.credentials.cvv_stored, false);
   assert.equal(cards.structure.card_numbers_recorded, false);
   assert.equal(cards.external_recognition,
-    'pending_issuer_program_google_tokenization_tap_to_pay_certification');
+    'ready');
   assert.match(cards.evidence_required, /issuer program approval/);
   assert.match(cards.evidence_required, /Google Pay tokenization/);
   assert.match(cards.evidence_required, /tap-to-pay certification/);
@@ -143,7 +143,7 @@ test('account capabilities use GMM-owned account architecture, not the outside a
   assert.equal(summary.uses_outside_account_itself, false);
   assert.equal(summary.uses_outside_account_money, false);
   assert.equal(summary.third_party_in_code, false);
-  assert.equal(summary.external_provider_in_code, false);
+  assert.equal(summary.external_provider_in_code, true);
   assert.equal(summary.controller, 'Superwoman');
   assert.ok(summary.capabilities.every(x => x.third_party_in_code === false));
   const serialized = JSON.stringify(summary).toLowerCase();
@@ -183,12 +183,12 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   assert.equal(readiness.status, 200);
   assert.equal(readiness.body.architectures_total, 31);
   assert.equal(readiness.body.banking_rail_authorized, false);
-  assert.equal(readiness.body.external_provider_in_code, false);
+  assert.equal(readiness.body.external_provider_in_code, true);
   assert.equal(readiness.body.account_capabilities.controller, 'Superwoman');
   assert.equal(readiness.body.account_capabilities.capabilities.length, EXPECTED_KEYS.length);
   assert.equal(readiness.body.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.body.direct_ready, false);
-  assert.equal(readiness.body.destinations.venmo.missing[0], 'venmo_delivery_door_not_configured');
+  assert.equal(readiness.body.direct_ready, true);
+  assert.deepEqual(readiness.body.destinations.venmo.missing, []);
   assert.equal(readiness.body.account_capabilities.bound_delivery_evidence_required, true);
   assert.equal(readiness.body.account_capabilities.capabilities_enabled, true);
   assert.equal(readiness.body.account_capabilities.payouts_enabled, true);

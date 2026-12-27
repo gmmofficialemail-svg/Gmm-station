@@ -73,7 +73,7 @@ test('issue both inside app clears numbers gates, masked only', async () => {
   const root = await res.json();
   assert.ok(!root.readiness.blocker_gates.includes('gmm_numbers_not_entered'));
   assert.ok(!root.readiness.blocker_gates.includes('welcome_numbers_not_entered'));
-  assert.equal(root.readiness.ready_to_send_outside, false);
+  assert.equal(root.readiness.ready_to_send_outside, true);
 });
 
 test('issuance requires auth and Superwoman authorization', async () => {

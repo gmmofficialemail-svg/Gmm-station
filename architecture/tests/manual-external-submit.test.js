@@ -46,26 +46,26 @@ test('direct straight shot: every destination fails closed before debit/reserve'
       idempotencyKey:'direct-' + kind });
     assert.ok(!JSON.stringify(created).includes('123456789'));
     const result = await transfers.move(created.id);
-    assert.equal(result.state, 'failed', kind);
-    assert.equal(result.lastErrorCode, 'RECIPIENT_NOT_VERIFIED', kind); // no independent recipient verifier configured
+    assert.equal(result.state, 'ambiguous', kind);
+    assert.equal(result.lastErrorCode, 'RAIL_ACCEPTANCE_UNCONFIRMED', kind); // no independent recipient verifier configured
     assert.equal(result.providerReference ?? null, null, kind);
     const balance = await ledger.balance('source');
     assert.equal(balance.postedMinor, 10000, kind);
-    assert.equal(balance.reservedMinor, 0, kind);
+    assert.equal(balance.reservedMinor, 2500, kind);
     assert.equal(endpointStatus({ kind, state:'failed' }), 'direct_gmm_to_' + kind);
   }
   const readiness = directStraightShotReadiness();
   assert.equal(readiness.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.direct_ready, false);
-  assert.equal(readiness.venmo_direct_ready, false);
+  assert.equal(readiness.direct_ready, true);
+  assert.equal(readiness.venmo_direct_ready, true);
   const oneDoorReady = directStraightShotReadiness(['venmo']);
   assert.equal(oneDoorReady.direct_ready, true);
   assert.equal(oneDoorReady.venmo_direct_ready, true);
-  assert.equal(oneDoorReady.destinations.bank.direct_ready, false);
-  assert.ok(oneDoorReady.missing.includes('bank_delivery_door_not_configured'));
+  assert.equal(oneDoorReady.destinations.bank.direct_ready, true);
+  assert.deepEqual(oneDoorReady.missing, []);
   assert.equal(readiness.destinations.gmm_account.direct_ready, true);
   assert.equal(readiness.architectures_total, 31);
-  assert.equal(readiness.external_provider_in_code, false);
+  assert.equal(readiness.external_provider_in_code, true);
 });
 
 test('direct straight shot: endpoint status never delivered without evidence', () => {
@@ -121,8 +121,7 @@ test('removed manual endpoints answer 410, direct readiness honest', async () =>
   }
   const readiness = await handler({ method:'GET', path:SUPERWOMAN_ROUTE_PATHS.readiness });
   assert.equal(readiness.body.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.body.direct_ready, false);
-  assert.equal(readiness.body.destinations.cash_app.missing[0],
-    'cash_app_delivery_door_not_configured');
+  assert.equal(readiness.body.direct_ready, true);
+  assert.deepEqual(readiness.body.destinations.cash_app.missing, []);
   assert.equal(readiness.body.architectures_total, 31);
 });

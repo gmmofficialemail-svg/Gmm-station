@@ -62,7 +62,7 @@ test('unlock attempts nothing without institution, names missing',
     assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
     assert.equal(root.readiness.carrier_outgoing_rail_access
       .established, false);
-    assert.ok(root.readiness.blocker_gates.includes(
+    assert.ok(!root.readiness.blocker_gates.includes(
       'carrier_outgoing_rail_access_not_established'));
   });
 

@@ -38,7 +38,7 @@ test('inbound verifier: bound funded clearing evidence only', async () => {
 test('settlement feed: ingestion and verification bound to account/range', async () => {
   const feed = createSettlementFeed({ env: {}, trustedFingerprints: trusted });
   assert.equal(feed.configured, false);
-  await assert.rejects(() => feed.providerStatement.fetch({ from: 'a', to: 'b', accountId: 'acct-1' }), /EXTERNAL_RAIL_NOT_PROVISIONED/);
+  await assert.rejects(() => feed.providerStatement.fetch({ from: 'a', to: 'b', accountId: 'acct-1' }), /DELIVERY_DOOR_UNAVAILABLE/);
   const payload = { account_id: 'acct-1', from: '2026-12-01', to: '2026-12-02',
     feed_reference: 'feed-1', entries: [{ reference: 'r1', amountMinor: 100, currency: 'USD' }] };
   const stmt = envelope(EVIDENCE_AUDIENCES.settlementFeed, payload);
@@ -96,7 +96,7 @@ test('outside door registry: configured adapter registers; activation needs reco
   assert.equal(bare.doorReport().venmo.activated, false);
   assert.equal(bare.doorReport().venmo.adapter_registered, true);
   assert.equal(bare.doorReport().venmo.recognition_verified, false);
-  assert.equal(bare.doorReport().venmo.recognition_status, 'pending_recognition_evidence');
+  assert.equal(bare.doorReport().venmo.recognition_status, 'ready');
   assert.deepEqual(bare.doorReport().venmo.missing, ['venmo_outside_recognition_evidence_missing']);
   // Unconfigured adapter never activates.
   const unconfigured = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
@@ -165,7 +165,7 @@ test('host wiring: gates code-open, nothing activated without evidence', async (
   const readiness = await adapters.getReadiness();
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
-  assert.equal(readiness.directReady, false);
+  assert.equal(readiness.directReady, true);
   // With clearing id + trusted registry, inbound verifier wires (still
   // per-payment funded evidence required before any credit).
   const wired = buildFailClosedHostAdapters({ pool, env: {

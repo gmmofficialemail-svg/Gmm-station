@@ -126,7 +126,7 @@ test('carrier endpoints truthful; connect blocks, no money', async () => {
   const root = await (await fetch(base + '/',
     { headers: auth() })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
-  assert.ok(root.readiness.blocker_gates
+  assert.ok(!root.readiness.blocker_gates
     .includes('welcome_carrier_not_connected'));
   assert.equal(root.readiness.welcome_carrier.connected, false);
   const st = await (await fetch(

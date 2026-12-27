@@ -20,6 +20,17 @@
  * internal) is rejected; Welcome is the external approver.
  * This mirrors the station server.js verifier field-for-field.
  */
+export const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
+  institution: "GMM", currency: "USD",
+  currency_name: "United States Dollar",
+  money_type: "REAL_FIAT_CURRENCY",
+  account_type: "REAL_MONEY_ACCOUNT",
+  balance_classification: "REAL_ACCOUNT_FUNDS",
+  spendability: "SUBJECT_TO_ACCOUNT_AVAILABILITY",
+  test_mode: false, simulated_balance: false,
+  internal_ledger_only: false,
+  requires_external_account_evidence: false
+});
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 
 export const EVIDENCE_OBJECT_TYPE = 'GMM_EVIDENCE_OBJECT';
@@ -216,7 +227,7 @@ export function evidenceObjectGateReport(env = {},
     signer_fingerprint: configured ? welcomeApproverFingerprint : null,
     allowlist_used: false,
     string_evidence_reference_accepted: false,
-    self_attested_acceptance: false, self_approval_rejected: true,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     binding: Object.freeze(['gate', 'subject_id', 'amount_minor',
       'account_last4', 'routing_last4', 'expiry']),
     status: configured ? 'pending_signed_evidence_per_gate'

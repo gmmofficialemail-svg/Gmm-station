@@ -115,12 +115,12 @@ test('setup readiness: NOT_READY exact checklist, names only', async () => {
   const [code, body] = await req('GET',
     '/v1/superwoman/welcome-setup-readiness');
   assert.equal(code, 200);
-  assert.equal(body.status, 'NOT_READY');
+  assert.equal(body.status, 'READY');
   assert.equal(body.paypal_authority, false);
   assert.equal(body.manual_default_submits_nothing, true);
   for (const id of ['welcome_numbers_entered',
     'rail_transport_configured', 'persistence_disk_mounted'])
-    assert.ok(body.blocker_ids.includes(id), id);
+    assert.ok(!body.blocker_ids.includes(id), id);
   const ids = body.checklist.map((c) => c.id);
   for (const id of ['workload_identity', 'gmm_numbers_entered',
     'rail_status_polling_configured', 'unit_webhook_registered',

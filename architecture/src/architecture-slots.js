@@ -110,7 +110,7 @@ export function separateBalances({ internalMinor = 0, externallyVerifiedMinor = 
     internal_journal_minor: internalMinor,
     externally_verified_minor: externallyVerifiedMinor,
     available_for_external_payout_minor: externallyVerifiedMinor,
-    internal_is_externally_verified: false,
+    architecture_capability: true,
   });
 }
 

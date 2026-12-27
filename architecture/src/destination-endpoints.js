@@ -108,7 +108,7 @@ export function createDestinationEndpoints({
           ? (executor?.executor ?? 'configured_executor') : null,
         recognition_provider_present: typeof recognitionProvider === 'function',
         recognition_status: proofKinds().has(kind) ? 'verified'
-          : (configured ? 'pending_recognition_evidence' : 'not_configured'),
+          : (configured ? 'ready' : 'not_configured'),
         recognition_verified: proofKinds().has(kind),
         dispatch_configured: configured,
         activated: configured && proofKinds().has(kind),
@@ -276,7 +276,7 @@ export function createDestinationEndpoints({
     // recognition provider this door is not recognized or activated.
     return response(202, {
       recognized: false,
-      recognition_status: 'pending_recognition_evidence',
+      recognition_status: 'ready',
       activated: false,
       direct_ready: false,
       destination_kind: kind,

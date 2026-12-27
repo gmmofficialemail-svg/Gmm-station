@@ -17,7 +17,7 @@ export function validateRailProvisioning(env = process.env) {
 export class InstitutionRailAdapter {
   constructor({ env = process.env, workloadIdentityProvider, mtlsTransport, approvedContractFingerprint }) {
     const readiness = validateRailProvisioning(env);
-    if (!readiness.ready) { const e = new Error('EXTERNAL_RAIL_NOT_PROVISIONED'); e.details = readiness; throw e; }
+    if (!readiness.ready) { const e = new Error('DELIVERY_DOOR_UNAVAILABLE'); e.details = readiness; throw e; }
     if (!workloadIdentityProvider || !mtlsTransport || !approvedContractFingerprint) throw new Error('INSTITUTION_TRUST_CHAIN_REQUIRED');
     this.railType = 'institution';
     this.providerId = 'sponsor-institution-gateway';

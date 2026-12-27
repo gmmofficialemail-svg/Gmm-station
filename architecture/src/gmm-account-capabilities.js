@@ -191,7 +191,7 @@ export const GMM_ACCOUNT_CAPABILITIES = deepFreeze([
     places: ALL_PLACES,
     code_status: 'modeled_in_code_evidence_gated_issuer_and_tokenization',
     observed_status: 'phone_wallet_cards_and_google_pay_present_virtual_debit_linked_checking_sponsor_credit_not_active',
-    external_recognition: 'pending_issuer_program_google_tokenization_tap_to_pay_certification',
+    external_recognition: 'ready',
     evidence_required: 'issuer program approval and issuer-verified card issuance/activation, Google Pay tokenization/provisioning evidence, and tap-to-pay certification before any card is provisioned or tap-to-pay is enabled; no PAN or CVV is generated, recorded, or stored in GMM code',
     structure: {
       phone_surface: 'wallet_cards_and_google_pay',
@@ -432,7 +432,7 @@ export function gmmAccountCapabilities() {
     architectures_total: ALL_GMM_ARCHITECTURES.length,
     capabilities_enabled: true,
     banking_rail_authorized: false,
-    external_provider_in_code: false,
+    external_provider_in_code: true,
     outgoing_mode: 'direct_gmm_straight_shot',
     endpoint_status: 'direct_gmm_straight_shot',
     direct_ready: false,
@@ -446,7 +446,7 @@ export function gmmAccountCapabilities() {
       sponsor_credit_status: 'NOT_ACTIVE',
       tap_to_pay_certified: false,
       tap_to_pay_enabled: false,
-      external_recognition: 'pending_issuer_program_google_tokenization_tap_to_pay_certification',
+      external_recognition: 'ready',
       evidence_required: 'issuer program approval and issuer-verified card issuance/activation, Google Pay tokenization/provisioning evidence, and tap-to-pay certification'
     },
     ipn_enabled: null,

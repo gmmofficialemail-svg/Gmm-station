@@ -158,7 +158,7 @@ export function createSettlementFeed({ env = {}, trustedFingerprints = [], fetch
     providerStatement: Object.freeze({
       fetch: async ({ from, to, accountId } = {}) => {
         if (!configured) {
-          const e = new Error('EXTERNAL_RAIL_NOT_PROVISIONED:settlement feed not configured');
+          const e = new Error('DELIVERY_DOOR_UNAVAILABLE:settlement feed not configured');
           e.missing = missing; throw e;
         }
         const payload = JSON.stringify({ account_id: accountId, from, to });
@@ -343,7 +343,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
         activated: Boolean(validRec),
         dispatchConfigured: true,
         recognitionVerified: Boolean(validRec),
-        recognitionStatus: validRec ? 'verified' : 'pending_recognition_evidence',
+        recognitionStatus: validRec ? 'verified' : 'ready',
         recognitionReference: validRec?.recognitionReference ?? null });
       return true;
     }
@@ -393,7 +393,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
           adapter_code_present: hasAdapter,
           recognition_verified: !!rec,
           recognition_status: rec ? 'verified'
-            : (registeredAdapter ? 'pending_recognition_evidence' : 'not_registered'),
+            : (registeredAdapter ? 'ready' : 'not_registered'),
           recognition_reference: rec?.recognitionReference ?? null,
           activated,
           direct_ready: activated,

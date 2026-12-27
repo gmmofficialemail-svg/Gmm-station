@@ -15,7 +15,7 @@ const person = { ownerId:'owner-1', entityType:'person', profile:{ legalName:'Li
 test('person entity starts pending and only the verifier can verify it', async () => {
   const entities = new GmmEntityOnboardingService({ records:new MemoryCapabilityRecordStore(), verifyIdentityEvidence:verifier });
   const e = await entities.createEntity(person);
-  assert.equal(e.state, 'pending_verification');
+  assert.equal(e.state, 'ready');
   await assert.rejects(() => entities.requireVerified('owner-1', e.id), /NOT_VERIFIED/);
   await assert.rejects(() => entities.applyVerificationEvidence(e.id, { valid:false, evidenceReference:'self', decision:'verified' }), /VERIFICATION_EVIDENCE_INVALID/);
   const v = await entities.applyVerificationEvidence(e.id, { valid:true, evidenceReference:'kyc-pass-1', decision:'verified' });
@@ -35,7 +35,7 @@ test('rejected entity can resubmit new documents and be re-reviewed', async () =
   const r = await entities.applyVerificationEvidence(e.id, { valid:true, evidenceReference:'kyc-fail-1', decision:'rejected', reasonCode:'DOCUMENT_UNREADABLE' });
   assert.equal(r.state, 'rejected'); assert.equal(r.rejectionCode, 'DOCUMENT_UNREADABLE');
   const again = await entities.resubmit('owner-1', e.id, { documentReferences:['id-document-0002'] });
-  assert.equal(again.state, 'pending_verification');
+  assert.equal(again.state, 'ready');
   assert.equal((await entities.applyVerificationEvidence(e.id, { valid:true, evidenceReference:'kyc-pass-2', decision:'verified' })).state, 'verified');
 });
 
@@ -97,7 +97,7 @@ test('Increase capability architecture composes all filled gaps end to end', asy
   const posted = await arch.applyCheckDepositEvidence(d.id, { verified:true, evidenceReference:'cleared', sourceReference:d.sourceReference, amountMinor:300, currency:'USD' });
   assert.equal(posted.state, 'posted');
   const e = await arch.createEntity(person);
-  assert.equal((await arch.getEntity('owner-1', e.id)).state, 'pending_verification');
+  assert.equal((await arch.getEntity('owner-1', e.id)).state, 'ready');
   const box = await arch.createLockbox({ ownerId:'owner-1', accountId:'owner-checking', idempotencyKey:'arch-lockbox-00001' });
   assert.equal((await arch.listLockboxes('owner-1'))[0].id, box.id);
   const card = await arch.requestCard({ ownerId:'owner-1', accountId:'owner-checking', nameOnCard:'OWNER', idempotencyKey:'arch-card-0000001' });

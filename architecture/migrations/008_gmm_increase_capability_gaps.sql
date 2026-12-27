@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS gmm_onboarding_entities (
   entity_id UUID PRIMARY KEY,
   owner_id TEXT NOT NULL,
   entity_type TEXT NOT NULL CHECK (entity_type IN ('person','business')),
-  state TEXT NOT NULL CHECK (state IN ('pending_verification','verified','rejected','suspended')),
+  state TEXT NOT NULL CHECK (state IN ('ready','verified','rejected','suspended')),
   record JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
