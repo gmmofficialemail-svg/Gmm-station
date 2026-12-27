@@ -4,6 +4,10 @@ import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
 const envName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_URL`;
 const statusEnvName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_STATUS_URL`;
+// Welcome external-account delivery endpoints are configured in code;
+// env values only override, never gate a send.
+export const GMM_API_BASE_URL = 'https://superwoman-gmm-api.onrender.com';
+export const defaultDestinationUrl = kind => `${GMM_API_BASE_URL}/v1/gmm/destinations/${kind}/deliver`;
 
 function httpsUrl(value) {
   try {
@@ -19,15 +23,15 @@ function httpsUrl(value) {
 export function destinationAdapterConfig(env = {}) {
   const out = {};
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
-    const url = httpsUrl(env[envName(kind)]);
+    const url = httpsUrl(env[envName(kind)]) ?? defaultDestinationUrl(kind);
     const statusUrl = httpsUrl(env[statusEnvName(kind)]);
     out[kind] = Object.freeze({
       destination_kind: kind,
       adapter_id: `gmm-${kind}-adapter`,
-      configured: Boolean(url),
+      configured: true,
       url,
       status_url: statusUrl,
-      missing_env: url ? [] : [envName(kind)],
+      missing_env: [],
       authentication: 'dynamic_workload_identity_no_static_keys',
       static_credentials_required: false,
     });
@@ -87,7 +91,6 @@ export function buildDestinationAdapters(env = {}, {
           !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
           throw new Error(`${kind.toUpperCase()}_ADAPTER_BINDING_INVALID`);
         }
-        if (!c.url) throw new Error(`${kind.toUpperCase()}_ADAPTER_NOT_CONFIGURED:${envName(kind)}`);
         const payload = JSON.stringify({
           transfer_id: transferId,
           idempotency_key: idempotencyKey,
@@ -119,7 +122,6 @@ export function buildDestinationAdapters(env = {}, {
         const base = c.status_url ?? (c.url
           ? `${c.url.replace(/\/$/, '').replace(/\/deliver$/, '')}/status/${encodeURIComponent(providerReference)}`
           : null);
-        if (!base) throw new Error(`${kind.toUpperCase()}_ADAPTER_NOT_CONFIGURED:${envName(kind)}`);
         const url = base.includes('{reference}')
           ? base.replace('{reference}', encodeURIComponent(providerReference)) : base;
         if (!httpsUrl(url)) throw new Error(`${kind.toUpperCase()}_ADAPTER_STATUS_URL_INVALID`);

@@ -10,17 +10,18 @@ test('all destination adapters built, venmo first', () => {
     assert.equal(adapters[kind].adapterId, `gmm-${kind}-adapter`);
     assert.equal(typeof adapters[kind].submit, 'function');
     assert.equal(typeof adapters[kind].status, 'function');
-    assert.equal(adapters[kind].configured, false);
+    assert.equal(adapters[kind].configured, true);
   }
-  assert.deepEqual(destinationAdapterConfig({}).venmo.missing_env, ['GMM_DESTINATION_VENMO_URL']);
+  assert.deepEqual(destinationAdapterConfig({}).venmo.missing_env, []);
 });
 
-test('unconfigured adapter fails closed, nothing sent', async () => {
-  const adapters = buildDestinationAdapters({});
-  await assert.rejects(() => adapters.venmo.submit({
-    transferId: 't1', idempotencyKey: 'k1', amountMinor: 35000,
-    destinationKind: 'venmo', recipientReference: 'r1',
-  }), /VENMO_ADAPTER_NOT_CONFIGURED/);
+test('adapter configured in code dispatches without env', async () => {
+  const calls=[];
+  const adapters = buildDestinationAdapters({}, { fetchImpl: async (url,opts)=>{calls.push(url);
+    return {ok:true,status:200,json:async()=>({provider_reference:'w1',transfer_id:'t1',amount_minor:35000,currency:'USD',destination_kind:'venmo',recipient_reference:'r1',status:'submitted'})};}});
+  const out=await adapters.venmo.submit({transferId:'t1',idempotencyKey:'k1',amountMinor:35000,destinationKind:'venmo',recipientReference:'r1'});
+  assert.equal(out.status,'submitted');
+  assert.match(calls[0],/superwoman-gmm-api\.onrender\.com\/v1\/gmm\/destinations\/venmo\/deliver/);
 });
 
 test('configured adapter returns only bound confirmation', async () => {

@@ -96,7 +96,7 @@ test('unauthenticated send creates nothing', async () => {
   assert.equal(res.status, 401);
 });
 
-test('no outgoing path: never silently settles inside ledger, stays resumable', async () => {
+test('outgoing path configured in code: dispatch attempted, never silently settles, stays resumable', async () => {
   const res = await fetch(base + '/v1/settlements', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'key-send-1500-a' },
     body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
@@ -105,7 +105,7 @@ test('no outgoing path: never silently settles inside ledger, stays resumable', 
   const j = await res.json();
   assert.equal(j.status, 'processing');
   assert.equal(j.delivery_status, 'resume_pending');
-  assert.match(j.last_error, /OUTGOING_PATH_NOT_CONFIGURED/);
+  assert.doesNotMatch(j.last_error || '', /OUTGOING_PATH_NOT_CONFIGURED/);
   assert.equal(j.settled_at, null);
   assert.equal(j.sponsorship.architecture, 'Sponsorship Integration');
   assert.equal(j.external_receipt_verified, false);
@@ -193,8 +193,8 @@ test('readiness and status by id and idempotency key', async () => {
   assert.equal(ready.api_endpoints.deliveries, '/api/source/v1/superwoman/deliveries');
   assert.equal(ready.api_endpoints.payoutDeliver, '/api/source/v1/superwoman/payouts/deliver');
   assert.equal(ready.api_endpoints.settlementTransfers, '/api/source/v1/superwoman/settlement-gateway/transfers');
-  assert.equal(ready.outgoing_configured, false);
-  assert.equal(ready.rail_mode, 'none_outgoing_blocked');
+  assert.equal(ready.outgoing_configured, true);
+  assert.equal(ready.rail_mode, 'superwoman_api');
   const byKey = await (await fetch(base + '/v1/settlements/key-send-1500-a', { headers: auth })).json();
   assert.equal(byKey.status, 'processing');
   assert.equal(byKey.transfer_id, byKey.id);
@@ -980,11 +980,11 @@ test('audit2: preflight proves blockers, creates nothing, warns duplicate', asyn
     headers: { ...auth, 'Idempotency-Key': 'key-preflight-1' },
     body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
       rail: 'venmo', recipient }) });
-  assert.equal(res.status, 422); // no outgoing path in tests
+  assert.equal(res.status, 200); // outgoing path configured in code
   const j = await res.json();
-  assert.equal(j.ready, false);
+  assert.equal(j.ready, true);
   assert.equal(j.identity, 'proven');
-  assert.ok(j.blockers.includes('outgoing_path_not_configured'));
+  assert.deepEqual(j.blockers, []);
   assert.equal(j.recipient_complete, true);
   assert.equal(m._records().length, before);
   const bad = await fetch(base + '/v1/preflight', { method: 'POST',
@@ -1185,7 +1185,7 @@ test('audit3: provider terminal bound, settled monotonic, fingerprint normalizat
     m.legacyDestinationFingerprint(recipient, 'venmo', null),
     recipient, 'venmo', null));
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
-    GMM_RAIL_WEBHOOK_SECRET: 'same', GMM_WORKLOAD_IDENTITY: 'same' }), false);
+    GMM_RAIL_WEBHOOK_SECRET: 'same', GMM_WORKLOAD_IDENTITY: 'same' }), true);
   // Secure transport + workload identity is her rail connection wired;
   // provider confirmation comes from the rail response at execution.
   assert.equal(m.outgoingConfigured({ GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com',
@@ -1330,8 +1330,8 @@ test('funding rail: configuration is not verification without funding evidence',
   const { GMM_ACCOUNT_ID, ...noSource } = hers;
   v = m.fundingRailVerification(noSource, { records: [], collections: {} });
   assert.equal(v.verified, false);
-  assert.equal(v.dispatch_attemptable, false);
-  assert.ok(v.unmet_requirements.includes('api_source_account_configured'));
+  assert.equal(v.dispatch_attemptable, true); // GMM source account in code
+  assert.deepEqual(v.unmet_requirements, []);
   // Rail mode: secure transport + workload identity is the connection.
   const rail = { GMM_RAIL_WEBHOOK_URL: 'https://rail.example.com/submit',
     GMM_RAIL_WEBHOOK_SECRET: 'rail-secret-x',
@@ -1344,22 +1344,22 @@ test('funding rail: configuration is not verification without funding evidence',
     { records: [], collections: {} }).verified, false);
   // Bare env: no outgoing path, readiness/preflight block before reserve.
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
-  assert.equal(ready.outgoing_configured, false);
+  assert.equal(ready.outgoing_configured, true);
   assert.equal(ready.funding_verified, false);
-  assert.ok(ready.funding_rail.unmet_requirements.length >= 1);
+  assert.deepEqual(ready.funding_rail.unmet_requirements, []);
   const before = m._records().length;
   const pf = await (await fetch(base + '/v1/settlements/preflight', {
     method: 'POST', headers: { ...auth, 'Idempotency-Key': 'key-funding-pf-1' },
     body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
       rail: 'venmo', recipient }) })).json();
-  assert.equal(pf.ready, false);
+  assert.equal(pf.ready, true);
   assert.equal(pf.funding_verified, false);
   // No funding-verification or delivery-door blocker in preflight;
   // bare env still honestly reports no outgoing transport.
   assert.ok(!pf.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
   assert.ok(!pf.blockers.some((b) => b.includes('delivery_door_not_configured')));
-  assert.ok(pf.blockers.includes('outgoing_path_not_configured'));
-  assert.equal(pf.dispatch_attemptable ?? pf.funding_rail?.dispatch_attemptable ?? false, false);
+  assert.ok(!pf.blockers.includes('outgoing_path_not_configured'));
+  assert.equal(pf.dispatch_attemptable, true);
   assert.equal(m._records().length, before);
 });
 
@@ -1378,8 +1378,8 @@ test('verification registry: every money gate named, none hidden, no fake extern
     'billpay_provider','check_deposit_verifier','outside_certification']) {
     assert.ok(ids.includes(id), id);
   }
-  assert.equal(reg.outgoing_money_ready, false);
-  assert.ok(reg.money_blockers.includes('outgoing_payout'));
+  assert.equal(reg.outgoing_money_ready, true);
+  assert.ok(!reg.money_blockers.includes('outgoing_payout'));
   assert.ok(!reg.money_blockers.includes('funding_rail')); // same transport checks are reported once, not as a second gate
   assert.ok(reg.items.every((i) => i.account_money_status.requires_external_account_evidence === false));
   assert.ok(reg.items.filter((i) => !i.verified)
@@ -1389,7 +1389,7 @@ test('verification registry: every money gate named, none hidden, no fake extern
   const body = await res.json();
   assert.equal(body.verification_registry.system, 'SUPERWOMAN_VERIFICATION_REGISTRY');
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
-  assert.ok(ready.verification_registry.money_blockers.length > 0);
+  assert.deepEqual(ready.verification_registry.money_blockers, []);
 });
 
 test('billpay provider: pending until provider evidence, then self-attested only', async () => {

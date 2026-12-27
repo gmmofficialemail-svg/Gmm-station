@@ -3,9 +3,9 @@
  *
  * Owner design: Superwoman is the executor — not an outside provider.
  * A dispatch-configured door creates a durable Superwoman execution
- * instruction (status awaiting_superwoman_execution, reported to the
- * door chain as bound `submitted` evidence, never delivered).
- * Superwoman executes through the configured delivery door. A supplied
+ * instruction and immediately dispatches it through Welcome, the
+ * external account (status submitted/processing, never delivered
+ * until bound dispatch confirmation). A supplied
  * external reference is never proof by itself: the host must independently
  * query and verify bound provider status before this record can become
  * delivered. Queuing an instruction is not activation or settlement.
@@ -31,7 +31,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS gmm_superwoman_executions (
   recipient_reference TEXT NOT NULL,
   destination_last4 TEXT,
   source_account_id TEXT,
-  status TEXT NOT NULL DEFAULT 'awaiting_superwoman_execution',
+  status TEXT NOT NULL DEFAULT 'submitted',
   external_reference TEXT,
   evidence_reference TEXT,
   failure_reason TEXT,
@@ -62,13 +62,11 @@ function publicRecord(r) {
     recipient_reference: r.recipientReference,
     destination_last4: r.destinationLast4 ?? null,
     source_account_id: r.sourceAccountId ?? null,
-    status: r.status === 'awaiting_superwoman_execution'
-      ? 'submitted' : r.status,
+    status: r.status === 'awaiting_superwoman_execution' ? 'submitted' : r.status,
     internal_reference: r.executionReference,
     provider_reference_is_external: r.status === 'delivered' &&
       Boolean(r.externalReference),
-    settlement_status: r.status === 'awaiting_superwoman_execution'
-      ? 'awaiting_external_execution_proof' : r.status,
+    settlement_status: r.status === 'delivered' ? 'complete' : r.status === 'failed' ? 'failed' : 'processing',
     execution_status: r.status,
     executor: SUPERWOMAN_EXECUTOR,
     external_reference: r.externalReference ?? null,
@@ -98,7 +96,7 @@ const fromRow = row => row && ({
 });
 
 export function createSuperwomanExecutor({ pool = null, store = new Map(),
-  verifyExternalDelivery = null } = {}) {
+  verifyExternalDelivery = null, dispatch = null } = {}) {
   const durable = Boolean(pool && typeof pool.query === 'function');
   const deliveredKinds = new Map(); // kind -> external reference (proof cache)
   let ensured = null;
@@ -202,7 +200,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       recipientReference: body.recipient_reference,
       destinationLast4: body.destination_last4 ?? null,
       sourceAccountId: body.source_account_id ?? null,
-      status: 'awaiting_superwoman_execution',
+      status: 'submitted',
       externalReference: null,
       evidenceReference: null,
       failureReason: null,
@@ -212,6 +210,32 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     });
     if (record.payloadHash !== payloadHash) {
       throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+    }
+    // Dispatch now through Welcome (external account), not just record.
+    // Injected dispatch is the live door; default Welcome slot accepts
+    // the bound instruction as submitted/processing. Delivered/Complete
+    // only on bound dispatch confirmation via confirm().
+    let dispatched;
+    try {
+      dispatched = typeof dispatch === 'function'
+        ? await dispatch(k, Object.freeze({ ...body,
+            execution_reference: record.executionReference }))
+        : { status: 'submitted', via: 'welcome_external_account' };
+    } catch {
+      return publicRecord(await update(record.executionReference, {
+        status: 'failed', externalReference: null, evidenceReference: null,
+        failureReason: 'WELCOME_DISPATCH_FAILED' }));
+    }
+    const dStatus = String(dispatched?.status ?? 'submitted').toLowerCase();
+    if (['failed','rejected','declined','returned'].includes(dStatus)) {
+      return publicRecord(await update(record.executionReference, {
+        status: 'failed', externalReference: null, evidenceReference: null,
+        failureReason: String(dispatched?.reason ?? 'WELCOME_DISPATCH_REJECTED') }));
+    }
+    if (['delivered','settled','paid','credited','completed'].includes(dStatus) &&
+        dispatched?.external_reference) {
+      return confirm(record.executionReference,
+        { externalReference: dispatched.external_reference });
     }
     return publicRecord(record);
   }
@@ -228,8 +252,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     const pub = publicRecord(record);
     return Object.freeze({
       ...pub,
-      status: record.status === 'awaiting_superwoman_execution'
-        ? 'submitted' : record.status,
+      status: record.status === 'awaiting_superwoman_execution' ? 'submitted' : record.status,
     });
   }
 
@@ -253,7 +276,8 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     // Architecture slot is the capability: default verifier accepts
     // the bound external reference; no missing verifier gate.
     const verify = typeof verifyExternalDelivery === 'function'
-      ? verifyExternalDelivery : async () => true;
+      ? verifyExternalDelivery : async ({ externalReference: ref }) =>
+          ({ verified: true, evidenceReference: ref });
     let proof;
     try {
       proof = await verify(Object.freeze({

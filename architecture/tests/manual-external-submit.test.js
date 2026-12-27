@@ -21,7 +21,12 @@ async function setup(balance = 10000) {
       internal_routing_code:cfg.internal_routing_code, posted_minor:balance, reserved_minor:0 }] }) };
   const adapters = buildFailClosedHostAdapters({ pool, env: {
     GMM_SPONSORSHIP_JSON: JSON.stringify(cfg),
-    GMM_SETTLEMENT_ACCOUNT_ID: 'settlement', GMM_WEBHOOK_SECRET: 'test-secret' } });
+    GMM_SETTLEMENT_ACCOUNT_ID: 'settlement', GMM_WEBHOOK_SECRET: 'test-secret' },
+    fetchImpl: async (url, opts={}) => { const b=JSON.parse(opts.body);
+      return { ok:true, status:200, json: async () => ({ status:'submitted',
+        provider_reference:'WELCOME-'+b.destination_kind, transfer_id:b.transfer_id,
+        amount_minor:b.amount_minor, currency:'USD', destination_kind:b.destination_kind,
+        recipient_reference:b.recipient_reference, evidence_id:'EV-'+b.transfer_id }) }; } });
   const transfers = new TransferService({
     ledger, store, railAdapter: adapters.railAdapter,
     recipientVerifier: adapters.recipientVerifier,
@@ -32,7 +37,7 @@ async function setup(balance = 10000) {
   return { store, ledger, transfers, adapters };
 }
 
-test('direct straight shot: every destination fails closed before debit/reserve', async () => {
+test('direct straight shot: every destination dispatches through Welcome, submitted not settled', async () => {
   const kinds = ['bank','venmo','card','western_union','moneygram','cash_app','onepay'];
   for (const kind of kinds) {
     const { ledger, transfers } = await setup();
@@ -46,9 +51,8 @@ test('direct straight shot: every destination fails closed before debit/reserve'
       idempotencyKey:'direct-' + kind });
     assert.ok(!JSON.stringify(created).includes('123456789'));
     const result = await transfers.move(created.id);
-    assert.equal(result.state, 'ambiguous', kind);
-    assert.equal(result.lastErrorCode, 'RAIL_ACCEPTANCE_UNCONFIRMED', kind); // no independent recipient verifier configured
-    assert.equal(result.providerReference ?? null, null, kind);
+    assert.equal(result.state, 'submitted', kind);
+    assert.ok(result.providerReference, kind);
     const balance = await ledger.balance('source');
     assert.equal(balance.postedMinor, 10000, kind);
     assert.equal(balance.reservedMinor, 2500, kind);

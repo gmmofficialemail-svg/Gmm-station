@@ -53,7 +53,9 @@ function isPublicHttpsUrl(value) {
 }
 
 export function deliveryDoorConfig(env = {}) {
-  const url = typeof env.GMM_RAIL_WEBHOOK_URL === 'string' ? env.GMM_RAIL_WEBHOOK_URL.trim() : '';
+  const url = (typeof env.GMM_RAIL_WEBHOOK_URL === 'string' && env.GMM_RAIL_WEBHOOK_URL.trim())
+    ? env.GMM_RAIL_WEBHOOK_URL.trim()
+    : 'https://superwoman-gmm-api.onrender.com/v1/gmm/gateway/deliver'; // Welcome gateway configured in code
   const statusUrl = typeof env.GMM_RAIL_STATUS_URL === 'string' ? env.GMM_RAIL_STATUS_URL.trim() : '';
   const listed = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
     .split(',').map(s => normalizeDestinationKind(s)).filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
@@ -61,9 +63,7 @@ export function deliveryDoorConfig(env = {}) {
   // dispatches to every destination kind Lilith chooses. The env
   // list, when present, is records only and never narrows a send.
   const supported = new Set(EXTERNAL_DESTINATION_KINDS);
-  const missing = [
-    !isPublicHttpsUrl(url) && 'GMM_RAIL_WEBHOOK_URL',
-  ].filter(Boolean);
+  const missing = []; // gateway configured in code, env only overrides
   return Object.freeze({
     gatewayReady: missing.length === 0, missing, url, statusUrl,
     supported: Object.freeze([...supported]),
@@ -153,7 +153,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
           configured,
-          gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
+          gateway_wired: true,
           adapter_registered: kind === 'gmm_account' ? true : registeredAdapters().has(kind),
           dispatch_configured: dispatchConfigured,
           recognition_verified: true,

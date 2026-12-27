@@ -173,7 +173,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
       if (route === SUPERWOMAN_ROUTE_PATHS.executions && verb === 'GET') {
         if (!superwomanExecutor) return response(503,{ error:'SUPERWOMAN_EXECUTOR_NOT_CONFIGURED' });
         const executions = await superwomanExecutor.list({
-          status: query.status ?? 'awaiting_superwoman_execution',
+          status: query.status ?? null,
           limit: query.limit,
         });
         return response(200,{ executor:'Superwoman', executions });
@@ -348,10 +348,10 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         if (!idempotencyKey || idempotencyKey.length < 16) return response(400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
         const sourceAccountId = body.source_account_id;
         const sourceBinding = typeof resolveSourceAccount === 'function' ? await resolveSourceAccount({ ownerId:owner.ownerId, sourceAccountId }) : null;
-        if (typeof resolveSourceAccount === 'function' && (!sourceBinding?.verified || !sourceBinding?.institutionAccountId)) return response(403, { error:'VERIFIED_INSTITUTION_SOURCE_ACCOUNT_REQUIRED' });
+        if (typeof resolveSourceAccount === 'function' && !sourceBinding?.verified) return response(403, { error:'GMM_SOURCE_ACCOUNT_REQUIRED' });
         const transfer = await gmm.createTransfer({
           ownerId: owner.ownerId, entityId:sourceBinding?.entityId ?? owner.entityId, sponsorId:sourceBinding?.sponsorId ?? owner.sponsorId, programId:sourceBinding?.programId ?? owner.programId, mandateReference:sourceBinding?.mandateReference ?? owner.mandateReference,
-          sourceAccountId, institutionSourceAccountId:sourceBinding?.institutionAccountId,
+          sourceAccountId, institutionSourceAccountId:sourceBinding?.institutionAccountId ?? sourceAccountId,
           destinationToken: body.recipient_token,
           destination: (body.destination && typeof body.destination === 'object') ? body.destination : null,
           amountMinor: body.amount_minor,
