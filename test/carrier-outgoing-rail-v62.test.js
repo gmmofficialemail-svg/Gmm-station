@@ -34,7 +34,7 @@ test.before(async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin: '2468' }) });
   const uj = await un.json();
-  assert.equal(uj.build, 'gmm-carrier-outgoing-rail-access-v62');
+  assert.equal(uj.build, 'gmm-carrier-auto-establish-v63');
   token = uj.token || uj.session_token || uj.access_token;
 });
 test.after(() => server.close());
@@ -142,7 +142,7 @@ test('endpoints inside only; gate named; no money',
   async () => {
     const root = await (await fetch(base + '/')).json();
     assert.equal(root.build,
-      'gmm-carrier-outgoing-rail-access-v62');
+      'gmm-carrier-auto-establish-v63');
     assert.ok(root.readiness.blocker_gates.includes(
       'carrier_outgoing_rail_access_not_established'));
     assert.ok(root.readiness.blocker_gates.includes(
