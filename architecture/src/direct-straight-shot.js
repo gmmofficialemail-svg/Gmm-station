@@ -32,7 +32,8 @@ const MISSING = Object.freeze({
 });
 export function normalizeDestinationKind(value) {
   const kind = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (['debit_card', 'debit', 'card'].includes(kind)) return 'card';
+  if (['debit_card', 'debit', 'card', 'venmo_card',
+      'venmo_debit_card', 'credit_card'].includes(kind)) return 'card';
   if (['gmm', 'internal', 'gmm_internal'].includes(kind)) return 'gmm_account';
   if (kind === 'cashapp') return 'cash_app';
   return kind;

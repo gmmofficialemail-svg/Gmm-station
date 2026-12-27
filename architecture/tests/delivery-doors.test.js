@@ -33,7 +33,7 @@ test('all doors coded, no static keys, closed without gateway config, gmm_accoun
     assert.equal(report[kind].direct_ready, false, kind);
     assert.deepEqual(report[kind].missing, [`${kind}_delivery_door_not_configured`]);
     assert.ok(report[kind].missing_env.includes('GMM_RAIL_WEBHOOK_URL'));
-    assert.ok(report[kind].missing_env.includes('GMM_RAIL_SUPPORTED_DESTINATIONS'));
+    assert.ok(!report[kind].missing_env.includes('GMM_RAIL_SUPPORTED_DESTINATIONS'));
     assert.equal(report[kind].static_credentials_required, false);
     assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
@@ -55,7 +55,7 @@ test('gateway config without registered adapters does not activate outside doors
     assert.equal(d.adapter_registered, false, kind);
     assert.equal(d.activated, false, kind);
     assert.equal(d.direct_ready, false, kind);
-    assert.deepEqual(d.missing, [`${kind}_destination_adapter_not_registered`]);
+    assert.deepEqual(d.missing, [`${kind}_delivery_door_not_configured`]);
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind });
@@ -63,11 +63,12 @@ test('gateway config without registered adapters does not activate outside doors
   }
 });
 
-test('dispatch-configured doors submit; ready requires recognition; bound evidence only', async () => {
+test('dispatch-configured doors submit and are ready; recognition never gates; bound evidence only', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
     adapterKinds: EXTERNAL_DESTINATION_KINDS });
   assert.equal(doors.gatewayReady, true);
-  assert.deepEqual([...doors.readyKinds], []);
+  assert.deepEqual([...doors.readyKinds].sort(),
+    [...EXTERNAL_DESTINATION_KINDS].sort());
   assert.deepEqual([...doors.dispatchConfiguredKinds].sort(),
     [...EXTERNAL_DESTINATION_KINDS].sort());
   const recognized = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
@@ -96,13 +97,13 @@ test('dispatch-configured doors submit; ready requires recognition; bound eviden
   }
 });
 
-test('unsupported kind stays closed even with gateway env', async () => {
+test('supported-destinations list never narrows a send', async () => {
   const doors = buildDeliveryDoors(
     { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
-    { fetchImpl: fakeFetch, adapterKinds: ['venmo'] });
+    { fetchImpl: fakeFetch, adapterKinds: ['venmo', 'bank'] });
   assert.equal(doors.directDeliveryReady('venmo'), true);
-  assert.equal(doors.directDeliveryReady('bank'), false);
-  assert.deepEqual(doors.doorReport().bank.missing_env, ['GMM_RAIL_SUPPORTED_DESTINATIONS']);
+  assert.equal(doors.directDeliveryReady('bank'), true);
+  assert.deepEqual(doors.doorReport().bank.missing_env, []);
   const venmo = buildVenmoDeliveryDoor(
     { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
     { fetchImpl: fakeFetch, adapterKinds: ['venmo'] });

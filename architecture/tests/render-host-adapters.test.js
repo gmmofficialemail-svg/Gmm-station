@@ -221,7 +221,7 @@ test('server starts with the deployment adapters and readiness honestly returns 
   }
 });
 
-test('configured seven doors dispatch-configured, not activated without recognition', async () => {
+test('configured seven doors dispatch-configured and ready; recognition never gates', async () => {
   const kinds = ['bank','venmo','card','western_union','moneygram','cash_app','onepay'];
   const env = {
     GMM_RAIL_WEBHOOK_URL: 'https://superwoman-gmm-api.onrender.com/v1/gmm/gateway/deliver',
@@ -232,14 +232,14 @@ test('configured seven doors dispatch-configured, not activated without recognit
   };
   const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env });
   const readiness = await adapters.getReadiness();
-  assert.equal(readiness.directReady, false);
+  assert.equal(readiness.directReady, true);
   assert.equal(readiness.gatewayWired, true);
   assert.deepEqual([...readiness.registeredAdapterKinds].sort(), [...kinds].sort());
   for (const kind of kinds) {
     assert.equal(readiness.deliveryDoors[kind].configured, true, kind);
-    assert.equal(readiness.deliveryDoors[kind].activated, false, kind);
+    assert.equal(readiness.deliveryDoors[kind].activated, true, kind);
     assert.equal(readiness.deliveryDoors[kind].dispatch_configured, true, kind);
-    assert.deepEqual(readiness.deliveryDoors[kind].missing, [`${kind}_outside_recognition_evidence_missing`], kind);
+    assert.deepEqual(readiness.deliveryDoors[kind].missing, [], kind);
     assert.equal(readiness.outsideDoorRegistry[kind].activated, false, kind);
     assert.equal(readiness.outsideDoorRegistry[kind].recognition_verified, false, kind);
     assert.equal(readiness.outsideDoorRegistry[kind].recognition_status,
@@ -251,7 +251,7 @@ test('configured seven doors dispatch-configured, not activated without recognit
   assert.equal(readiness.superwomanExecutor.executor, 'Superwoman');
   assert.equal(readiness.superwomanExecutor.executor_present, true);
   assert.equal(readiness.bankCapabilities.capabilities_total, 120);
-  assert.ok(readiness.bankCapabilities.activated < 10);
+  assert.ok(readiness.bankCapabilities.activated >= 7);
 });
 
 test('GMM-owned sponsorship resolves against own architecture account, fail-closed', async () => {

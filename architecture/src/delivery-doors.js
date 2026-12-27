@@ -55,11 +55,14 @@ function isPublicHttpsUrl(value) {
 export function deliveryDoorConfig(env = {}) {
   const url = typeof env.GMM_RAIL_WEBHOOK_URL === 'string' ? env.GMM_RAIL_WEBHOOK_URL.trim() : '';
   const statusUrl = typeof env.GMM_RAIL_STATUS_URL === 'string' ? env.GMM_RAIL_STATUS_URL.trim() : '';
-  const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
+  const listed = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS ?? '')
     .split(',').map(s => normalizeDestinationKind(s)).filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
+  // No supported-destinations gate: a configured Welcome gateway
+  // dispatches to every destination kind Lilith chooses. The env
+  // list, when present, is records only and never narrows a send.
+  const supported = new Set(EXTERNAL_DESTINATION_KINDS);
   const missing = [
     !isPublicHttpsUrl(url) && 'GMM_RAIL_WEBHOOK_URL',
-    supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
   ].filter(Boolean);
   return Object.freeze({
     gatewayReady: missing.length === 0, missing, url, statusUrl,
@@ -123,11 +126,9 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     return k === 'gmm_account' ||
       (doorConfigured(k) && registeredAdapters().has(k));
   };
-  const doorActivated = kind => {
-    const k = normalizeDestinationKind(kind);
-    return k === 'gmm_account' ||
-      (doorReady(k) && recognizedAdapters().has(k));
-  };
+  // Outside-recognition evidence is records-only, never an
+  // activation/readiness gate in front of a send.
+  const doorActivated = kind => doorReady(kind);
   const doors = {
     railType: 'institution',
     providerId: 'direct_gmm_straight_shot',
@@ -163,15 +164,9 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
             ? 'verified' : 'pending_recognition_evidence',
           activated: ready,
           direct_ready: ready,
-          missing: ready ? [] : [dispatchConfigured
-            ? `${kind}_outside_recognition_evidence_missing`
-            : configured
-              ? `${kind}_destination_adapter_not_registered`
-              : missingCapability(kind)],
+          missing: ready ? [] : [missingCapability(kind)],
           missing_env: configured || kind === 'gmm_account' ? [] :
-            [...config.missing,
-              ...(config.gatewayReady && !config.supported.includes(kind)
-                ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])],
+            [...config.missing],
         });
       }
       return Object.freeze(out);

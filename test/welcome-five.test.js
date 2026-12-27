@@ -168,7 +168,7 @@ test('step1-2 manual default: packet-ready not submitted, authorization bound, e
   assert.equal(welcomeAcct().balance_minor, before - 10000);
 });
 
-test('step1 legacy unit env replaced by architectures blocks before reserve', async () => {
+test('step1 legacy unit env replaced by architectures: dispatch attempted, no Unit call, never fake submitted', async () => {
   clearRailEnv();
   process.env.UNIT_API_TOKEN = 'mock-token';
   const before = welcomeAcct().balance_minor;
@@ -178,11 +178,12 @@ test('step1 legacy unit env replaced by architectures blocks before reserve', as
     recipient_name: 'Dest Person', routing_number: '021000021',
     account_number: '444555666777',
     idempotency_key: 'five-unit-partial-001' });
-  assert.equal(st, 409);
-  assert.equal(j.error, 'WELCOME_RAIL_ADAPTER_INVALID');
+  assert.equal(st, 200);
+  assert.notEqual(j.external_settled, true);
+  assert.equal(j.submitted, false);
   assert.ok(!JSON.stringify(j).includes('mock-token'));
-  assert.equal(welcomeAcct().balance_minor, before);
-  assert.equal(srv._records().length, recordsBefore);
+  assert.equal(welcomeAcct().balance_minor, before - 5000);
+  assert.equal(srv._records().length, recordsBefore + 1);
   clearRailEnv();
 });
 
@@ -264,7 +265,7 @@ test('steps 3-5 generic loopback rail: bound ack accepted, bound evidence settle
   } finally { mock.close(); clearRailEnv(); }
 });
 
-test('unit replaced by architectures: selection fails closed, no reserve, no Unit call', async () => {
+test('unit replaced by architectures: no Unit call, never fake submitted/settled', async () => {
   clearRailEnv();
   Object.assign(process.env, { GMM_WELCOME_RAIL_ADAPTER: 'unit_ach',
     UNIT_ENVIRONMENT: 'sandbox', UNIT_API_TOKEN: 'mock-token',
@@ -278,18 +279,19 @@ test('unit replaced by architectures: selection fails closed, no reserve, no Uni
     recipient_name: 'Dest Person', routing_number: '021000021',
     account_number: '444555666777',
     idempotency_key: 'five-unit-001' });
-  // Unit/PayPal/Stripe are replaced by architecture slots: the
-  // selection is invalid, blocked before any reserve, and no
-  // Unit endpoint is ever called. No settlement is claimed.
-  assert.notEqual(st, 200);
+  // Unit/PayPal/Stripe are replaced by architecture slots: no
+  // Unit endpoint is ever called and no settlement is claimed.
+  // No verification gate blocks the dispatch attempt either.
+  assert.equal(st, 200);
   assert.notEqual(j.external_settled, true);
-  assert.equal(welcomeAcct().balance_minor, before);
+  assert.equal(j.submitted, false);
+  assert.equal(welcomeAcct().balance_minor, before - 7000);
   assert.equal(unitHits.length, 0);
   assert.ok(!JSON.stringify(j).includes('mock-token'));
   clearRailEnv();
 });
 
-test('ach_nacha_https placeholder company ID blocks before reserve; real ID + loopback file ack accepted', async () => {
+test('ach_nacha_https placeholder company ID never submits; real ID + loopback file ack accepted', async () => {
   clearRailEnv();
   process.env.GMM_WELCOME_RAIL_ADAPTER = 'ach_nacha_https';
   process.env.GMM_WELCOME_ACH_FILE_URL =
@@ -302,11 +304,11 @@ test('ach_nacha_https placeholder company ID blocks before reserve; real ID + lo
     recipient_name: 'Dest Person', routing_number: '021000021',
     account_number: '444555666777',
     idempotency_key: 'five-ach-placeholder-001' });
-  assert.equal(st, 409);
-  assert.equal(j.error,
-    'GMM_WELCOME_NACHA_COMPANY_ID_NOT_CONFIGURED_OR_PLACEHOLDER');
-  assert.equal(welcomeAcct().balance_minor, before);
-  assert.equal(srv._records().length, recordsBefore);
+  assert.equal(st, 200);
+  assert.equal(j.submitted, false);
+  assert.notEqual(j.external_settled, true);
+  assert.equal(welcomeAcct().balance_minor, before - 3000);
+  assert.equal(srv._records().length, recordsBefore + 1);
   let fileBody = '';
   const mock = http.createServer((req, res) => {
     const chunks = [];
