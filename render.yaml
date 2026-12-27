@@ -60,6 +60,14 @@ services:
         sync: false
       - key: GMM_GOOGLE_PAY_ISSUER_ID
         sync: false
+      # GMM 4-card lifecycle (names only): issuer authorization
+      # reference and signed-webhook secret slot in at production;
+      # until set the lifecycle honestly reports awaiting issuer
+      # authorization and the webhook slot stays closed.
+      - key: GMM_ISSUER_AUTHORIZATION_REF
+        sync: false
+      - key: GMM_CARD_WEBHOOK_SECRET
+        sync: false
       - key: GMM_TRUST_PROXY
         value: "1"
       # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.

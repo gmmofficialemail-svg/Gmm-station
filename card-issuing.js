@@ -95,6 +95,13 @@ function cardIssuingConfig(env = process.env) {
       google_pay_provision:
         'POST /v1/cards/virtual/:id/google-pay/provision',
       authorize: 'POST /v1/cards/authorize',
+      four_card_lifecycle: 'GET /v1/cards/program',
+      provision_program_card: 'POST /v1/cards/program/provision',
+      program_wallet_enrollment:
+        'POST /v1/cards/program/slots/:slot/wallet-enrollment',
+      program_live_spend_test:
+        'POST /v1/cards/program/live-spend-test',
+      program_webhooks: 'POST /v1/cards/program/webhooks',
       visa_callbacks: [
         'POST /visa/authorizations', 'POST /visa/purchases',
         'POST /visa/completions', 'POST /visa/returns',
@@ -206,6 +213,9 @@ function issueVirtualCard({ store, body = {}, env = process.env,
     // Returned once, never persisted: she puts these in Google Pay /
     // the rent portal herself.
     pan_once: pan, cvv_once: cvv,
+    expiration_date: maskedCard(card, env).expiry,
+    expiry_month: card.expiry_month,
+    expiry_year: card.expiry_year,
     bin_assigned: cfg.bin_assigned,
     spendable_on_network: cfg.spendable_on_network &&
       card.bin_assigned,
