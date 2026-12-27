@@ -16,10 +16,12 @@
  * persisted or logged; storage keeps last4 + fingerprint + CVV hash.
  */
 const crypto = require('node:crypto');
+const { binAuthorityConfig } = require('./bin-authority.js');
 
 const SAMPLE_BIN_STANDIN = '00000000';
 const PRODUCTION_SWAP_ENV = Object.freeze([
-  'GMM_CARD_BIN', 'GMM_VISA_BID', 'GMM_VISA_PROJECT_ID',
+  'GMM_CARD_BIN', 'GMM_BIN_ASSIGNMENT_REF',
+  'GMM_BIN_EFFECTIVE_DATE', 'GMM_VISA_BID', 'GMM_VISA_PROJECT_ID',
   'GMM_VISA_MLE_KEY_ID', 'GMM_VISA_MLE_CLIENT_CERT_PEM',
   'GMM_VISA_MLE_PRIVATE_KEY_PEM', 'GMM_VISA_MLE_SERVER_CERT_PEM',
   'GMM_VISA_TWO_WAY_SSL_CERT_PEM', 'GMM_VISA_TWO_WAY_SSL_KEY_PEM',
@@ -32,36 +34,35 @@ function has(env, name) {
 function digits(v) { return String(v || '').replace(/\D/g, ''); }
 
 function binState(env = process.env) {
-  const assigned = digits(env.GMM_CARD_BIN);
-  if (/^\d{6,8}$/.test(assigned) && !/^0+$/.test(assigned)) {
-    return { bin: assigned, bin_assigned: true,
-      bin_source: 'environment_production' };
-  }
-  const standin = digits(env.GMM_CARD_BIN_STANDIN);
-  return {
-    bin: /^\d{6,8}$/.test(standin) ? standin : SAMPLE_BIN_STANDIN,
-    bin_assigned: false, bin_source: 'stand_in_sample',
-  };
+  const authority = binAuthorityConfig(env);
+  return { bin: authority.active_bin,
+    bin_assigned: authority.bin_assigned,
+    bin_source: authority.active_bin_kind };
 }
 
 function cardIssuingConfig(env = process.env) {
+  const authority = binAuthorityConfig(env);
   const bin = binState(env);
   const credentials = {
-    visa_bid_configured: has(env, 'GMM_VISA_BID'),
-    visa_project_id_configured: has(env, 'GMM_VISA_PROJECT_ID'),
-    mle_key_id_configured: has(env, 'GMM_VISA_MLE_KEY_ID'),
-    mle_client_cert_configured: has(env, 'GMM_VISA_MLE_CLIENT_CERT_PEM'),
-    mle_private_key_configured: has(env, 'GMM_VISA_MLE_PRIVATE_KEY_PEM'),
-    mle_server_cert_configured: has(env, 'GMM_VISA_MLE_SERVER_CERT_PEM'),
-    two_way_ssl_cert_configured: has(env, 'GMM_VISA_TWO_WAY_SSL_CERT_PEM'),
-    two_way_ssl_key_configured: has(env, 'GMM_VISA_TWO_WAY_SSL_KEY_PEM'),
+    visa_bid_configured:
+      authority.credentials_stand_in.slots.visa_bid_configured,
+    visa_project_id_configured:
+      authority.credentials_stand_in.slots.visa_project_id_configured,
+    mle_key_id_configured:
+      authority.credentials_stand_in.slots.mle_key_id_configured,
+    mle_client_cert_configured:
+      authority.credentials_stand_in.slots.mle_client_cert_configured,
+    mle_private_key_configured:
+      authority.credentials_stand_in.slots.mle_private_key_configured,
+    mle_server_cert_configured:
+      authority.credentials_stand_in.slots.mle_server_cert_configured,
+    two_way_ssl_cert_configured:
+      authority.credentials_stand_in.slots.two_way_ssl_cert_configured,
+    two_way_ssl_key_configured:
+      authority.credentials_stand_in.slots.two_way_ssl_key_configured,
   };
-  const credentialsComplete = credentials.visa_bid_configured &&
-    credentials.mle_key_id_configured &&
-    credentials.mle_private_key_configured &&
-    credentials.two_way_ssl_cert_configured &&
-    credentials.two_way_ssl_key_configured;
-  const networkReady = bin.bin_assigned && credentialsComplete;
+  const credentialsComplete = authority.credentials_stand_in.complete;
+  const networkReady = authority.production_readiness.ready;
   return {
     issuer: 'GMM',
     authorization_engine: 'superwoman',
@@ -73,6 +74,8 @@ function cardIssuingConfig(env = process.env) {
     bin: bin.bin,
     bin_assigned: bin.bin_assigned,
     bin_source: bin.bin_source,
+    bin_authority: authority,
+    production_readiness: authority.production_readiness,
     credentials,
     credentials_complete: credentialsComplete,
     google_pay: {
@@ -82,6 +85,8 @@ function cardIssuingConfig(env = process.env) {
     },
     integration_entry: {
       readiness: 'GET /v1/cards/readiness',
+      bin_authority_readiness: 'GET /v1/cards/bin-authority',
+      bin_validate: 'POST /v1/cards/bin/validate',
       issue_virtual_card: 'POST /v1/cards/virtual',
       list_virtual_cards: 'GET /v1/cards/virtual',
       freeze: 'POST /v1/cards/virtual/:id/freeze',

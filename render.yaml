@@ -45,6 +45,13 @@ services:
       # never claimed as assigned.
       - key: GMM_CARD_BIN
         sync: false
+      # Production BIN Authority Infrastructure: Visa assignment
+      # reference/effective date slot in with the assigned BIN for
+      # the seamless swap; names only, values set in Render env.
+      - key: GMM_BIN_ASSIGNMENT_REF
+        sync: false
+      - key: GMM_BIN_EFFECTIVE_DATE
+        sync: false
       - key: GMM_CARD_BIN_STANDIN
         sync: false
       - key: GMM_VISA_BID

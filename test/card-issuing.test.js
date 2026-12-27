@@ -30,7 +30,9 @@ test('stand-in BIN is sample, never claimed assigned', () => {
 
 test('production swap is config only', () => {
   const cfg = cardIssuingConfig({
-    GMM_CARD_BIN: '41234567', GMM_VISA_BID: 'bid',
+    GMM_CARD_BIN: '41234567',
+    GMM_BIN_ASSIGNMENT_REF: 'visa-assignment-ref',
+    GMM_VISA_BID: 'bid',
     GMM_VISA_MLE_KEY_ID: 'k', GMM_VISA_MLE_PRIVATE_KEY_PEM: 'p',
     GMM_VISA_TWO_WAY_SSL_CERT_PEM: 'c',
     GMM_VISA_TWO_WAY_SSL_KEY_PEM: 'k2',
