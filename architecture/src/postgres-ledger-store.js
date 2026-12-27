@@ -56,7 +56,7 @@ export class PostgresLedgerStore {
 
   async #flush(client, tx) {
     for (const a of tx.accounts.values()) {
-      await client.query(`UPDATE gmm_accounts SET posted_minor=$2,reserved_minor=$3,updated_at=$4 WHERE account_id=$1`, [a.id,a.balanceMinor,a.reservedMinor,this.clock()]);
+      await client.query(`INSERT INTO gmm_accounts (account_id,owner_id,posted_minor,reserved_minor,account_kind,status,currency) VALUES ($1,$5,$2,$3,$6,'active','USD') ON CONFLICT (account_id) DO UPDATE SET posted_minor=EXCLUDED.posted_minor,reserved_minor=EXCLUDED.reserved_minor,updated_at=$4`, [a.id,a.balanceMinor,a.reservedMinor,this.clock(),a.ownerId ?? 'system',a.accountKind ?? 'customer']);
     }
     for (const j of tx.journals.values()) { if (!j || !j.debitAccountId || !j.creditAccountId || j.debitAccountId === j.creditAccountId) continue;
       await client.query(`INSERT INTO gmm_ledger_journals (journal_id,journal_reference,journal_kind,debit_account_id,credit_account_id,amount_minor,currency,transfer_id,evidence_reference,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (journal_reference) DO NOTHING`, [j.id ?? randomUUID(),j.reference,j.kind,j.debitAccountId,j.creditAccountId,j.amountMinor,j.currency ?? 'USD',j.transferId ?? null,j.evidenceReference ?? null,j.createdAt]);

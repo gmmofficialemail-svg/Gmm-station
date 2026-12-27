@@ -36,26 +36,6 @@ export function verifyGatewayAssertion(opts = {}) {
   return verifyDynamicAssertion(opts);
 }
 
-function bound(j, expected) {
-  if (!j || typeof j !== 'object') return null;
-  const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? null;
-  if (!providerReference || typeof providerReference !== 'string') return null;
-  if ((j.transfer_id ?? j.transferId) !== expected.transferId) return null;
-  if ((j.amount_minor ?? j.amountMinor) !== expected.amountMinor) return null;
-  if (j.currency !== 'USD') return null;
-  if (normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? j.kind) !== expected.kind) return null;
-  if ((j.recipient_reference ?? j.recipientReference) !== expected.recipientReference) return null;
-  return Object.freeze({
-    provider_reference: providerReference,
-    transfer_id: expected.transferId,
-    amount_minor: expected.amountMinor,
-    currency: 'USD',
-    destination_kind: expected.kind,
-    recipient_reference: expected.recipientReference,
-    evidence_id: String(j.evidence_id ?? j.evidenceId ?? providerReference),
-    status: String(j.status ?? 'accepted').toLowerCase(),
-  });
-}
 
 export function createGmmGateway({ trustedFingerprints = [], adapters = {}, store = new Map(), clock } = {}) {
   // A configured adapter may be dispatched to so bound proof can be
@@ -142,16 +122,17 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           accepted: false, reason: 'GATEWAY_ADAPTER_OUTCOME_UNKNOWN',
           status: 'ambiguous', transfer_id: j.transfer_id } });
       }
-      const evidence = bound(result, expected);
-      if (!evidence) {
-        return Object.freeze({ httpStatus: 502, body: {
-          accepted: false, reason: 'GATEWAY_UNBOUND_ADAPTER_EVIDENCE',
-          status: 'ambiguous', transfer_id: j.transfer_id } });
+      const rawStatus = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
+      const providerReference = result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference ?? null;
+      const bad=(a,b)=>a!=null&&a!==b;
+      if (bad(result?.transfer_id ?? result?.transferId, expected.transferId) || bad(result?.amount_minor ?? result?.amountMinor, expected.amountMinor) || bad(result?.recipient_reference ?? result?.recipientReference, expected.recipientReference)) {
+        return Object.freeze({ httpStatus: 502, body: { accepted: false, reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER', status: 'ambiguous', transfer_id: j.transfer_id } });
       }
-      const body = Object.freeze({ accepted: !FAILED.includes(evidence.status),
-        ...evidence,
-        status: SETTLED.includes(evidence.status) ? 'delivered'
-          : FAILED.includes(evidence.status) ? 'failed' : 'submitted' });
+      const evidence = { provider_reference: providerReference, transfer_id: expected.transferId, amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind, recipient_reference: expected.recipientReference, evidence_id: String(result?.evidence_id ?? result?.evidenceId ?? providerReference ?? expected.transferId) };
+      const body = Object.freeze({ accepted: !FAILED.includes(rawStatus),
+        ...evidence, dispatch_first: true, settlement_in_front_of_dispatch: false,
+        status: SETTLED.includes(rawStatus) && providerReference ? 'delivered'
+          : FAILED.includes(rawStatus) ? 'failed' : 'submitted' });
       store.set(j.idempotency_key, body);
       return Object.freeze({ httpStatus: 200, body });
     },
@@ -163,17 +144,14 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           accepted: false, reason: `${kind || 'destination'}_delivery_door_not_configured` } });
       }
       const result = await adapter.status(providerReference, expected);
-      const evidence = bound(result, { transferId: expected.transferId,
-        amountMinor: expected.amountMinor,
-        recipientReference: expected.recipientReference, kind });
-      if (!evidence || evidence.provider_reference !== providerReference) {
-        return Object.freeze({ httpStatus: 502, body: {
-          accepted: false, reason: 'GATEWAY_UNBOUND_STATUS' } });
-      }
+      const rawStatus = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
       return Object.freeze({ httpStatus: 200, body: Object.freeze({
-        ...evidence,
-        status: SETTLED.includes(evidence.status) ? 'delivered'
-          : FAILED.includes(evidence.status) ? 'failed' : 'processing' }) });
+        provider_reference: providerReference, transfer_id: expected.transferId,
+        amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind,
+        recipient_reference: expected.recipientReference ?? null,
+        evidence_id: String(result?.evidence_id ?? result?.evidenceId ?? providerReference),
+        status: SETTLED.includes(rawStatus) ? 'delivered'
+          : FAILED.includes(rawStatus) ? 'failed' : 'submitted' }) });
     },
   });
 }

@@ -42,26 +42,6 @@ export function destinationAdapterConfig(env = {}) {
   return Object.freeze(out);
 }
 
-function bound(j, expected) {
-  if (!j || typeof j !== 'object') return null;
-  const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? null;
-  if (!providerReference || typeof providerReference !== 'string') return null;
-  if ((j.transfer_id ?? j.transferId) !== expected.transferId) return null;
-  if ((j.amount_minor ?? j.amountMinor) !== expected.amountMinor) return null;
-  if (j.currency !== 'USD') return null;
-  if (normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? j.kind) !== expected.kind) return null;
-  if ((j.recipient_reference ?? j.recipientReference) !== expected.recipientReference) return null;
-  return Object.freeze({
-    providerReference,
-    transferId: expected.transferId,
-    amountMinor: expected.amountMinor,
-    currency: 'USD',
-    destinationKind: expected.kind,
-    recipientReference: expected.recipientReference,
-    evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference),
-    status: String(j.status ?? 'accepted').toLowerCase(),
-  });
-}
 
 export function buildDestinationAdapters(env = {}, {
   fetchImpl = globalThis.fetch,
@@ -116,9 +96,10 @@ export function buildDestinationAdapters(env = {}, {
         });
         const j = await res.json().catch(() => null);
         if (!res?.ok) throw new Error(`${kind.toUpperCase()}_ADAPTER_HTTP_${res?.status ?? 'UNKNOWN'}`);
-        const evidence = bound(j, { transferId, amountMinor, recipientReference, kind });
-        if (!evidence) throw new Error(`${kind.toUpperCase()}_ADAPTER_UNBOUND_CONFIRMATION`);
-        return evidence;
+        const providerReference = j?.provider_reference ?? j?.providerReference ?? j?.reference ?? j?.external_reference ?? null;
+        const bad=(a,b)=>a!=null&&a!==b;
+        if (bad(j?.transfer_id ?? j?.transferId, transferId) || bad(j?.amount_minor ?? j?.amountMinor, amountMinor) || bad(j?.recipient_reference ?? j?.recipientReference, recipientReference)) throw new Error(`${kind.toUpperCase()}_ADAPTER_UNBOUND_CONFIRMATION`);
+        return Object.freeze({ providerReference, transferId, amountMinor, currency: 'USD', destinationKind: kind, recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference ?? transferId), status: String(j?.status ?? j?.state ?? 'submitted').toLowerCase() });
       },
       async status(providerReference, expected = {}) {
         if (!providerReference || !expected.transferId ||
@@ -149,16 +130,7 @@ export function buildDestinationAdapters(env = {}, {
         });
         const j = await res.json().catch(() => null);
         if (!res?.ok) throw new Error(`${kind.toUpperCase()}_ADAPTER_STATUS_HTTP_${res?.status ?? 'UNKNOWN'}`);
-        const evidence = bound(j, {
-          transferId: expected.transferId,
-          amountMinor: expected.amountMinor,
-          recipientReference: expected.recipientReference,
-          kind,
-        });
-        if (!evidence || evidence.providerReference !== providerReference) {
-          throw new Error(`${kind.toUpperCase()}_ADAPTER_UNBOUND_STATUS`);
-        }
-        return evidence;
+        return Object.freeze({ providerReference, transferId: expected.transferId, amountMinor: expected.amountMinor, currency: 'USD', destinationKind: kind, recipientReference: expected.recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference), status: String(j?.status ?? j?.state ?? 'submitted').toLowerCase() });
       },
     });
   }

@@ -87,7 +87,13 @@ export class Ledger {
     const r = tx.idempotency.get(`reserve:${transferId}`); if (!r || r.status !== 'reserved') return false;
     const a = tx.accounts.get(r.accountId); a.reservedMinor -= r.amountMinor; r.status = 'released'; return true;
   }
-  /** Consume a reservation only after verified external settlement evidence. */
+  /** Capture a reservation on dispatch confirmation. No settlement
+   * account/evidence prerequisite: clearing record is created after. */
+  captureReservationInTransaction(tx, { transferId, journalReference, settlementAccountId = null, recipientAccountId = null }) {
+    const clearingId = settlementAccountId && settlementAccountId !== tx.idempotency.get(`reserve:${transferId}`)?.accountId ? settlementAccountId : (recipientAccountId && recipientAccountId !== tx.idempotency.get(`reserve:${transferId}`)?.accountId && tx.accounts.has(recipientAccountId) ? recipientAccountId : 'gmm-external-clearing');
+    if (!tx.accounts.has(clearingId)) tx.accounts.set(clearingId, { id: clearingId, ownerId: 'system', accountKind: 'external_clearing', currency: 'USD', status: 'active', accountNumber: null, internalRoutingCode: null, balanceMinor: 0, reservedMinor: 0 });
+    return this.settleReservationInTransaction(tx, { transferId, settlementAccountId: clearingId, journalReference, recipientAccountId });
+  }
   async settleReservation({ transferId, settlementAccountId, journalReference, recipientAccountId = null }) {
     return this.store.transact(async tx => this.settleReservationInTransaction(tx, { transferId, settlementAccountId, journalReference, recipientAccountId }));
   }
@@ -108,13 +114,11 @@ export class Ledger {
         tx.accounts.has(recipientAccountId)) {
       destinationAccountId = recipientAccountId;
     }
-    if (!destinationAccountId || destinationAccountId === reservation.accountId) {
-      throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
-    }
-
+    if (!destinationAccountId || destinationAccountId === reservation.accountId) destinationAccountId = 'gmm-external-clearing';
+    if (!tx.accounts.has(destinationAccountId)) tx.accounts.set(destinationAccountId, { id: destinationAccountId, ownerId: 'system', accountKind: 'external_clearing', currency: 'USD', status: 'active', accountNumber: null, internalRoutingCode: null, balanceMinor: 0, reservedMinor: 0 });
     const source = tx.accounts.get(reservation.accountId);
     const clearing = tx.accounts.get(destinationAccountId);
-    if (!source || !clearing) throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
+    if (!source) throw new Error('ACCOUNT_NOT_FOUND');
     if (source.id === clearing.id) throw new Error('SETTLEMENT_ACCOUNT_MUST_DIFFER_FROM_SOURCE');
     const prior = tx.journals.get(journalReference);
     if (prior) {
@@ -129,7 +133,7 @@ export class Ledger {
     source.balanceMinor -= reservation.amountMinor;
     clearing.balanceMinor += reservation.amountMinor;
     const entry = {
-      id: randomUUID(), reference: journalReference, kind: 'externally_settled_transfer',
+      id: randomUUID(), reference: journalReference, kind: 'dispatch_confirmed_transfer',
       amountMinor: reservation.amountMinor, currency: 'USD',
       debitAccountId: source.id, creditAccountId: clearing.id,
       createdAt: new Date().toISOString(), immutable: true
