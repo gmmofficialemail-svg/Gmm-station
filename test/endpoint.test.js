@@ -211,8 +211,11 @@ test('card recipient missing complete information is refused', async () => {
       recipient: { name: 'Test', kind: 'card', card_number: '4111110000056403' } }) });
   assert.equal(res.status, 422);
   const j = await res.json();
-  assert.ok(j.missing.includes('street_address'));
+  // Regular-app form: street/phone/email are not required to send;
+  // the card's own full details (expiry, billing ZIP) still are.
+  assert.ok(!j.missing.includes('street_address'));
   assert.ok(j.missing.includes('card_expiry'));
+  assert.ok(j.missing.includes('billing_postal_code'));
 });
 
 test('http rail webhook is refused, https gate', async () => {
@@ -907,8 +910,14 @@ test('audit: recipient validation, last4 sanitize, allowlist', () => {
     .includes('card_expiry'));
   assert.ok(m.recipientProblems({ ...recipient, kind: 'merchant' })
     .includes('destination_kind'));
-  assert.ok(m.recipientProblems({ ...recipient, handle: '@x' })
+  // Extra fields are ignored, never a mismatch gate.
+  assert.ok(!m.recipientProblems({ ...recipient, handle: '@x' })
     .includes('destination_kind_fields_mismatch'));
+  // Venmo-card kind + regular-app fields only: complete.
+  assert.deepEqual(m.recipientProblems({ name: 'Test Person',
+    kind: 'venmo_card', card_number: '4111110000056403',
+    card_expiry: '12/28', cardholder_name: 'Test Person',
+    billing_zip: '60601' }), []);
   const clean = m.sanitizeCollectionRecord({ id: 'x', card_number: '4111110000056403',
     card_last4: '12345', password: 'no', name: 'A' });
   assert.equal(clean.card_number, undefined);
@@ -1345,7 +1354,11 @@ test('funding rail: configuration is not verification without funding evidence',
       rail: 'venmo', recipient }) })).json();
   assert.equal(pf.ready, false);
   assert.equal(pf.funding_verified, false);
-  assert.ok(pf.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
+  // No funding-verification or delivery-door blocker in preflight;
+  // bare env still honestly reports no outgoing transport.
+  assert.ok(!pf.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
+  assert.ok(!pf.blockers.some((b) => b.includes('delivery_door_not_configured')));
+  assert.ok(pf.blockers.includes('outgoing_path_not_configured'));
   assert.equal(pf.dispatch_attemptable ?? pf.funding_rail?.dispatch_attemptable ?? false, false);
   assert.equal(m._records().length, before);
 });
@@ -2066,8 +2079,8 @@ test('blocker removal: evidence blockers are genuine, never scanned away',
       x.startsWith('outbound/')));
     assert.equal(integrated.external_execution_verified, false);
     const registry = m.verificationRegistry(hers);
-    assert.deepEqual(registry.money_blockers, ['outgoing_payout']);
-    assert.equal(registry.outgoing_money_ready, false);
+    assert.deepEqual(registry.money_blockers, []);
+    assert.equal(registry.outgoing_money_ready, true);
     const fo = m.functionOperationReport(hers,
       m.functionOperationEvidence(hers, []));
     assert.equal(fo.current_blocker, 'her_connected_source_provider_path');
@@ -2201,7 +2214,7 @@ test('builder transparency in readiness and verification registry', async () => 
     GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
     GMM_ACCOUNT_ID: 'acct', GMM_WORKLOAD_IDENTITY: 'identity',
   };
-  assert.deepEqual(m.verificationRegistry(hers).money_blockers, ['outgoing_payout']);
+  assert.deepEqual(m.verificationRegistry(hers).money_blockers, []);
   const res = await fetch(base + '/v1/readiness', { headers: auth });
   assert.equal(res.status, 200);
   const ready = await res.json();
@@ -2296,7 +2309,7 @@ test('whole-machine architecture report: represented is not activated', () => {
   assert.equal(r.activated_internal, 0);
   assert.equal(r.exercised, 0);
   assert.equal(r.funding_verified, false);
-  assert.deepEqual(r.money_blockers, ['outgoing_payout']);
+  assert.deepEqual(r.money_blockers, []);
   assert.equal(r.credit_status, 'NOT_ACTIVE');
   assert.equal(r.credit_next_required_gate, 'sponsor_credit_approved');
   assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
@@ -2534,7 +2547,8 @@ test('direct straight shot: legacy in-flight display-mapped, manual endpoints 41
   assert.equal(res.status, 410);
   let j = await res.json();
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(j.destinations.venmo.missing[0], 'venmo_full_direct_deposit_account_required_use_external_bank_account');
+  assert.deepEqual(j.destinations.venmo.missing, []);
+  assert.equal(j.destinations.venmo.direct_ready, true);
   assert.equal(j.architectures_total, 31);
 
   // Status display-maps the legacy record; stored state untouched.
@@ -2589,11 +2603,12 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
   assert.equal(j.endpoint_status, 'direct_gmm_straight_shot');
   assert.equal(j.direct_ready, true); // v32 Welcome IS outside recognition
-  assert.equal(j.venmo_direct_ready, false);
+  assert.equal(j.venmo_direct_ready, true);
   for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
     assert.equal(j.destinations[kind].endpoint_status, 'direct_gmm_to_' + kind, kind);
-    assert.equal(j.destinations[kind].direct_ready, false, kind);
-    assert.equal(j.destinations[kind].missing[0], kind === 'venmo' ? 'venmo_full_direct_deposit_account_required_use_external_bank_account' : kind + '_delivery_door_not_configured', kind);
+    // Welcome door configured in code for every kind: no door gate.
+    assert.equal(j.destinations[kind].direct_ready, true, kind);
+    assert.deepEqual(j.destinations[kind].missing, [], kind);
   }
   assert.equal(j.destinations.gmm_account.direct_ready, true);
   assert.equal(j.destinations.external_bank_account.direct_ready, true);
@@ -2601,14 +2616,17 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   assert.equal(j.external_provider_in_code, false);
   assert.equal(j.architectures_total, 31);
   assert.ok(!JSON.stringify(j).includes('manual_external_submit'));
-  // Preflight names the exact missing door and creates nothing.
+  // Preflight: complete Venmo-card recipient, no delivery-door or
+  // funding-verification blocker (bare test env has no transport,
+  // reported honestly), and creates nothing.
   const pf = await fetch(base + '/v1/preflight', { method: 'POST', headers: auth,
     body: JSON.stringify({ amount_minor: 100, currency: 'USD',
       idempotency_key: 'key-direct-preflight', recipient }) });
-  assert.equal(pf.status, 422);
   const pj = await pf.json();
   assert.equal(pj.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.ok(pj.blockers.includes('card_delivery_door_not_configured'));
+  assert.equal(pj.recipient_complete, true);
+  assert.ok(!pj.blockers.some((b) => b.includes('delivery_door_not_configured')));
+  assert.ok(!pj.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
 });
 
 test('owner send page: no stale prefill, NOT READY preflight, token never stored', async () => {
@@ -5355,4 +5373,39 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   assert.ok(sendHtml.includes('External account'));
   assert.ok(sendHtml.includes('/v1/superwoman/welcome-dispatch'));
   assert.ok(!sendHtml.includes('#0070e0'));
+});
+
+test('no verification gates: complete Venmo-card preflight ready, dispatch automatic', async () => {
+  const m = require('../server.js');
+  // Every destination kind direct-ready through Welcome, no door gate.
+  for (const kind of ['card','bank','venmo','western_union','moneygram',
+      'cash_app','onepay','external_bank_account']) {
+    assert.equal(m.missingCapabilityFor(kind), null, kind);
+  }
+  assert.equal(m.welcomeRailPreflightBlocker({}), null);
+  const saved = { ...process.env };
+  Object.assign(process.env, { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
+    GMM_ACCOUNT_ID: 'acct-1' });
+  delete process.env.GMM_RAIL_WEBHOOK_URL;
+  try {
+    const before = m._records().length;
+    const res = await fetch(base + '/v1/settlements/preflight', {
+      method: 'POST', headers: { ...auth, 'Idempotency-Key': 'key-gatefix-pf-1' },
+      body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
+        recipient: { name: 'Test Person', kind: 'venmo_card',
+          card_number: '4111110000056403', card_expiry: '12/28',
+          cardholder_name: 'Test Person', billing_zip: '60601' } }) });
+    const j = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(j.ready, true);
+    assert.deepEqual(j.blockers, []);
+    assert.equal(j.recipient_complete, true);
+    assert.equal(j.dispatch_attemptable, true);
+    assert.equal(m._records().length, before); // preflight creates nothing
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!(k in saved)) delete process.env[k];
+    }
+    Object.assign(process.env, saved);
+  }
 });

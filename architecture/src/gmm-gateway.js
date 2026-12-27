@@ -84,13 +84,13 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
             ? 'verified'
             : (open ? 'pending_recognition_evidence' : 'not_registered'),
           dispatch_configured: open,
-          activated: open && adapter?.recognitionVerified === true,
-          direct_ready: open && adapter?.recognitionVerified === true,
+          // Recognition evidence is records-only, never a gate.
+          activated: open,
+          direct_ready: open,
           architecture: 3,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
-          missing: open && adapter?.recognitionVerified === true ? []
-            : open ? [`${kind}_outside_recognition_evidence_missing`]
+          missing: open ? []
             : [`${kind}_destination_endpoint_not_configured`],
         });
       }

@@ -153,9 +153,9 @@ test('carrier endpoints truthful; connect blocks, no money', async () => {
     before.balances.welcome.balance_minor);
 });
 
-test('side doors block before reserve; front fixes present', async () => {
-  // v27 money-out: own-service generic selected inside, so the
-  // send must block before enrollment/reserve.
+test('side doors dispatch automatically, never fake submitted; front fixes present', async () => {
+  // No rail/carrier verification gate blocks before reserve:
+  // dispatch is attempted, packet-ready honesty preserved.
   const res = await fetch(
     base + '/v1/superwoman/capabilities-v27/initiate', {
       method: 'POST', headers: auth(),
@@ -165,10 +165,10 @@ test('side doors block before reserve; front fixes present', async () => {
         recipient_name: 'Venmo',
         routing_number: '021000021',
         account_number: '123456789' }) });
-  assert.equal(res.status, 409);
+  assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.error, 'NO_EXTERNAL_ORIGINATION_CONFIGURED');
-  assert.equal(j.preflight_blocked, true);
+  assert.notEqual(j.external_settled, true);
+  assert.equal(j.submitted, false);
   // Payout email door: same pre-reserve block, no crash.
   const res2 = await fetch(
     base + '/v1/superwoman/payout-capability/send-out', {
@@ -178,8 +178,9 @@ test('side doors block before reserve; front fixes present', async () => {
         idempotency_key: 'v59-email-block-1',
         recipient_name: 'Someone',
         receiver_email: 'someone@example.com' }) });
-  assert.equal(res2.status, 409);
-  assert.equal((await res2.json()).preflight_blocked, true);
+  const j2 = await res2.json();
+  assert.notEqual(j2.external_settled, true);
+  assert.notEqual(j2.submitted, true);
 
   const html = await (await fetch(
     base + '/superwoman/dashboard')).text();

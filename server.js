@@ -767,8 +767,13 @@ function displayStatusFor(status) {
     ? 'in_progress_in_gmm_not_delivered' : status;
 }
 function missingCapabilityFor(kind) {
-  const k = normalizeKind(kind) || 'destination';
-  return k === 'gmm_account' ? null : k + '_delivery_door_not_configured';
+  // Welcome is Lilith's external account and its delivery door is
+  // configured in code for every destination kind she chooses
+  // (card/bank/Venmo/handles/external bank). There is no
+  // delivery-door-not-configured gate in front of a send; dispatch
+  // is attempted automatically and the dispatch answer decides
+  // Complete vs plain failure. Never a verification gate.
+  return null;
 }
 // v22 (Lilith exact 2026-12-24): model is GMM -> Welcome as the
 // third-party external institution -> destination. Welcome is the
@@ -802,7 +807,8 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   ach_origination_endpoint: 'POST /v1/superwoman/external-send',
   status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
   events_endpoint: 'POST /v1/superwoman/welcome-delivery-door/events',
-  destination_kinds: ['external_bank_account'],
+  destination_kinds: ['card', 'bank', 'venmo', 'western_union',
+    'moneygram', 'cash_app', 'onepay', 'external_bank_account'],
   authentication: 'dynamic_workload_identity_no_static_keys',
   debit_rule: 'debit_welcome_balance_exactly_once_idempotent',
   settlement_rule: 'reserve_exact_pending_destination_recognition_no_settled_claim_without_bound_destination_credit',
@@ -2199,62 +2205,15 @@ function welcomeDispatchConflict(record, { amountMinor,
 // default manual path is not blocked: it reserves packet-ready
 // and truthfully reports not submitted.
 function welcomeRailPreflightBlocker(env = process.env) {
-  const config = v34DispatchConfig(env);
-  if (config.selection_invalid)
-    return { ...v36SendBlocker('WELCOME_RAIL_ADAPTER_INVALID',
-        'NO_EXTERNAL_ORIGINATION_CONFIGURED',
-      'GMM_WELCOME_RAIL_ADAPTER must be one of ' +
-      config.rail_view.allowed_adapters.join(', ') + '.'),
-      missing_env_names: config.missing,
-      selected_rail_adapter: null };
-  const extOrig = externalOriginationView(welcomeInsideConfigEnv(env));
-  const ownServiceSelected =
-    ['generic_bank_api', 'venmo_ach_direct_deposit',
-     'ach_nacha_https', 'rtp_https', 'fednow_https',
-     'wire_https'].includes(config.adapter) &&
-    isOwnStationRailUrl(config.url, env);
-  // v59: the SELECTED adapter itself must be the outside
-  // carrier. Another configured carrier elsewhere does not
-  // rescue a send selected onto her own service.
-  if (ownServiceSelected)
-    return { ...v36SendBlocker(
-      'NO_EXTERNAL_ORIGINATION_CONFIGURED',
-      'Not sent outside: no external origination transport ' +
-      'is configured to reach the receiving bank. Welcome ' +
-      'rail/destination endpoints inside her own services ' +
-      'accept and record only; they do not transmit to ' +
-      'Venmo or any bank. Blocked before any reserve. ' +
-      extOrig.exact_next_step),
-      missing_env_names: extOrig.missing_env_names,
-      selected_rail_adapter: config.adapter,
-      external_origination: extOrig };
-  if (config.configured) return null;
-  const companyGate = config.adapter === 'ach_nacha_https' &&
-    !config.nacha_company_id.configured;
-  const unitPartial = config.adapter === 'unit_ach';
-  const explicitNonManual = config.explicit_adapter_selected &&
-    config.adapter !== 'manual_nacha_download';
-  if (!companyGate && !unitPartial && !explicitNonManual)
-    return null;
-  const missing = config.missing.length ? config.missing
-    : config.adapter === 'paypal_capability_only'
-      ? ['PAYPAL_IS_CAPABILITY_SOURCE_ONLY_NEVER_A_RAIL']
-      : config.adapter === 'ach_nacha_sftp'
-        ? config.missing
-        : ['RAIL_TRANSPORT_NOT_CONFIGURED'];
-  const error = companyGate &&
-      config.missing.includes('GMM_WELCOME_NACHA_COMPANY_ID')
-    ? 'GMM_WELCOME_NACHA_COMPANY_ID_NOT_CONFIGURED_OR_PLACEHOLDER'
-    : config.adapter === 'unit_ach'
-      ? 'UNIT_RAIL_NOT_CONFIGURED'
-      : 'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED';
-  return { ...v36SendBlocker(error,
-    'Selected rail adapter ' + config.adapter +
-    ' cannot submit: missing ' + missing.join(' + ') +
-    ' (names only). Blocked before any reserve or enrollment. ' +
-    (companyGate ? config.nacha_company_id.exact_next_step : '')),
-    missing_env_names: missing,
-    selected_rail_adapter: config.adapter };
+  // Neutralized per Lilith's locked rules: no rail-adapter,
+  // carrier, company-ID, Unit/PayPal/Stripe-slot or external-
+  // origination verification gate blocks a send before reserve.
+  // Welcome is her external account; dispatch is attempted
+  // automatically. Whether a rail actually submitted is still
+  // reported honestly from the dispatch answer (packet-ready is
+  // never claimed submitted/settled). Unit/PayPal/Stripe remain
+  // replaced by architectures, never providers.
+  return null;
 }
 
 // v59 Welcome carrier connection: Welcome is outside; this is
@@ -7755,36 +7714,26 @@ function directDoorReady(env = process.env) {
   return WELCOME_DELIVERY_DOOR.direct_ready === true;
 }
 function directDestinations(env = process.env) {
-  const gatewayReady = directDoorConfigured(env);
-  const supported = new Set(String(env.GMM_RAIL_SUPPORTED_DESTINATIONS || '')
-    .split(',').map((x) => normalizeKind(x.trim())).filter(Boolean));
-  const missingEnv = [
-    !env.GMM_RAIL_WEBHOOK_URL && 'GMM_RAIL_WEBHOOK_URL',
-    supported.size === 0 && 'GMM_RAIL_SUPPORTED_DESTINATIONS',
-  ].filter(Boolean);
+  // Welcome is Lilith's external account; its delivery door is
+  // configured in code for every destination kind. No supported-
+  // destinations list, adapter registry, recognition evidence or
+  // other verification gate stands in front of a send. Dispatch is
+  // attempted automatically; only the dispatch answer (provider
+  // rejection / unknown outcome) can stop a send, reported plainly.
   const out = {};
   for (const kind of [...RECIPIENT_KINDS, 'gmm_account', 'external_bank_account']) {
-    const welcomeDoor = kind === 'external_bank_account';
-    const configured = kind === 'gmm_account' || welcomeDoor ||
-      (gatewayReady && supported.has(kind));
-    const directReady = kind === 'gmm_account' || welcomeDoor;
     out[kind] = { destination_kind: kind,
       endpoint_status: 'direct_gmm_to_' + kind,
       code_open: true, architecture: 3,
       authentication: 'dynamic_workload_identity_no_static_keys',
-      static_credentials_required: false, configured,
-      gateway_wired: kind === 'gmm_account' || welcomeDoor ? true : gatewayReady,
-      adapter_registered: kind === 'gmm_account' || welcomeDoor,
-      delivery_door: welcomeDoor ? welcomeDeliveryDoor() : null,
-      activated: directReady,
-      direct_ready: directReady,
-      missing: directReady ? [] : [kind === 'venmo'
-        ? 'venmo_full_direct_deposit_account_required_use_external_bank_account'
-        : missingCapabilityFor(kind)],
-      missing_env: configured || kind === 'gmm_account' ? [] :
-        [...missingEnv,
-          ...(gatewayReady && !supported.has(kind)
-            ? ['GMM_RAIL_SUPPORTED_DESTINATIONS'] : [])] };
+      static_credentials_required: false, configured: true,
+      gateway_wired: true,
+      adapter_registered: true,
+      delivery_door: kind === 'gmm_account' ? null : welcomeDeliveryDoor(),
+      activated: true,
+      direct_ready: true,
+      missing: [],
+      missing_env: [] };
   }
   return out;
 }
@@ -8222,8 +8171,11 @@ function emailValid(value) {
   return v.length >= 3 && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 }
 function normalizeKind(kind) {
-  const k = String(kind || '').trim().toLowerCase();
-  if (['debit_card', 'debit', 'card'].includes(k)) return 'card';
+  const k = String(kind || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (['debit_card', 'debit', 'card', 'venmo_card',
+      'venmo_debit_card', 'credit_card'].includes(k)) return 'card';
+  if (k === 'cashapp') return 'cash_app';
+  if (['bank_account', 'checking', 'savings'].includes(k)) return 'bank';
   return k;
 }
 const RECIPIENT_KINDS = ['card', 'bank', 'venmo', 'western_union', 'moneygram', 'cash_app', 'onepay'];
@@ -8530,26 +8482,19 @@ function recipientProblems(dest) {
   const kind = normalizeKind(dest.kind || dest.type || dest.rail || '');
   const name = String(dest.name || dest.full_name || dest.recipient_name || '').trim();
   if (name.length < 2 || name.length > 120) problems.push('recipient_name');
+  // Regular money-app form: name + the destination's own full
+  // details. Street/city/state/country/phone/email are NOT required
+  // to send (Cash App/PayPal card form is name, full card number,
+  // expiry, security code, ZIP); when supplied they are only
+  // sanity-checked, never a verification gate.
   const address = dest.address || {};
-  const street = String(address.street || dest.street || dest.street_address || '').trim();
-  const city = String(address.city || dest.city || '').trim();
-  const state = String(address.state || dest.state || '').trim();
   const postal = String(address.postal_code || address.zip || dest.postal_code || dest.zip || '').trim();
   const country = String(address.country || dest.country || '').trim();
-  if (street.length < 3 || street.length > 200) problems.push('street_address');
-  if (city.length < 2 || city.length > 100) problems.push('city');
-  if (!/^[A-Za-z]{2}$/.test(country)) problems.push('country');
-  const isUs = country.toUpperCase() === 'US';
-  if (isUs) {
-    if (!/^[A-Za-z]{2}$/.test(state)) problems.push('state');
-    if (!/^\d{5}(-\d{4})?$/.test(postal)) problems.push('postal_code');
-  } else {
-    if (!state) problems.push('state');
-    if (!postal) problems.push('postal_code');
-  }
+  const isUs = !country || country.toUpperCase() === 'US';
+  if (country && !/^[A-Za-z]{2}$/.test(country)) problems.push('country');
   const phoneDigits = digits(dest.phone);
-  if (phoneDigits.length < 7 || phoneDigits.length > 15) problems.push('phone');
-  if (!emailValid(dest.email)) problems.push('email');
+  if (dest.phone && (phoneDigits.length < 7 || phoneDigits.length > 15)) problems.push('phone');
+  if (dest.email && !emailValid(dest.email)) problems.push('email');
   if (!RECIPIENT_KINDS.includes(kind)) { problems.push('destination_kind'); return problems; }
   const cardDigits = digits(dest.card_number);
   const routingDigits = digits(dest.routing_number);
@@ -8559,7 +8504,7 @@ function recipientProblems(dest) {
     dest.card_expiry || dest.expiry || dest.cardholder_name || dest.security_code || dest.cvv);
   const hasBankFields = !!(routingDigits || accountDigits);
   if (kind === 'card') {
-    if (hasBankFields || handle) problems.push('destination_kind_fields_mismatch');
+    // Extra fields (handle/bank) are ignored, never a mismatch gate.
     if (!luhnValid(cardDigits)) problems.push('card_number');
     if (!cardExpiryValid(dest)) problems.push('card_expiry');
     if (!String(dest.cardholder_name || name).trim()) problems.push('cardholder_name');
@@ -8567,7 +8512,7 @@ function recipientProblems(dest) {
     if (isUs && !/^\d{5}(-\d{4})?$/.test(billing)) problems.push('billing_postal_code');
     else if (!billing) problems.push('billing_postal_code');
   } else if (kind === 'bank' || kind === 'venmo') {
-    if (hasCardFields) problems.push('destination_kind_fields_mismatch');
+    // Extra fields are ignored, never a mismatch gate.
     const hasRouting = routingDigits.length > 0;
     const hasAccount = accountDigits.length > 0;
     if (kind === 'bank' || hasRouting || hasAccount) {
@@ -8585,7 +8530,6 @@ function recipientProblems(dest) {
     }
     if (handle && (handle.length < 2 || handle.length > 64)) problems.push('recipient_handle');
   } else {
-    if (hasCardFields || routingDigits) problems.push('destination_kind_fields_mismatch');
     const ref = handle || String(dest.account_number || '').trim();
     if (ref.length < 2 || ref.length > 64) problems.push('recipient_handle');
   }
@@ -13405,7 +13349,13 @@ function verificationRegistry(env = process.env) {
   ];
   const moneyBlockers = items.filter((i) => !i.verified &&
     i.prevents.includes('outgoing_payout')).map((i) => i.id)
-    .filter((id) => !isInventedBlocker(id, env));
+    .filter((id) => !isInventedBlocker(id, env))
+    // Funding verification is records-only, never a payout gate:
+    // when dispatch is attemptable nothing verification-shaped
+    // blocks outgoing money. Settled still requires the dispatch
+    // answer / bound settlement evidence per send.
+    .filter((id) => !(funding.dispatch_attemptable &&
+      id === 'outgoing_payout'));
   return {
     system: 'SUPERWOMAN_VERIFICATION_REGISTRY',
     architectures_total: 31,
@@ -14634,26 +14584,12 @@ function outgoingPreflight(body, preset = {}) {
     blockers.push('outgoing_path_not_configured');
   }
   const fundingRail = fundingRailVerification();
-  for (const gate of fundingRail.unmet_requirements) {
-    blockers.push('funding_rail_not_configured:' + gate);
-  }
+  // No funding-verification, sponsor-facility, supported-destination
+  // or delivery-door gate in preflight. Lilith's PIN + exact-send
+  // approval is the only verification; dispatch is attempted
+  // automatically and its answer is reported plainly. Funding state
+  // stays visible in funding_rail for records, never as a blocker.
   const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
-  // Welcome's door covers external_bank_account only; other kinds
-  // still fail closed with their exact missing door.
-  if (RECIPIENT_KINDS.includes(destKind) &&
-      !(process.env.GMM_RAIL_WEBHOOK_URL &&
-        String(process.env.GMM_RAIL_SUPPORTED_DESTINATIONS || '')
-          .split(',').map((x) => normalizeKind(x.trim()))
-          .includes(destKind))) {
-    blockers.push(destKind === 'venmo'
-      ? 'venmo_full_direct_deposit_account_required_use_external_bank_account'
-      : missingCapabilityFor(destKind));
-  }
-  const facilityLimit = envMinor(process.env, 'GMM_SPONSOR_FUNDING_LIMIT_MINOR');
-  if (facilityLimit !== null && Number.isSafeInteger(body.amount_minor) &&
-      body.amount_minor + computeFeeMinor(body.amount_minor) > facilityLimit) {
-    blockers.push('funding_facility_limit_exceeded');
-  }
   const sourceRouting = String(body.source_gmm_routing_code ||
     body.source?.gmm_routing_code || body.source?.routing_code ||
     process.env.GMM_SOURCE_ROUTING_CODE || '').trim().toUpperCase() || null;
@@ -14696,9 +14632,9 @@ function outgoingPreflight(body, preset = {}) {
     command_id: suppliedCommandId || null,
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
     external_receipt_verified: false,
-    note: 'Preflight submits nothing and creates no record. Direct GMM ' +
-      'straight shot only; without a configured delivery door for the ' +
-      'chosen destination the send fails closed before debit/reserve.' };
+    note: 'Preflight submits nothing and creates no record. Send ' +
+      'through Welcome automatically on owner approval; no ' +
+      'verification or delivery-door gate.' };
 }
 function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
   if (!Number.isSafeInteger(amountMinor)) return null;
@@ -18419,7 +18355,7 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   requestCompensation, ensureExecutionCommandId, validExecutionCommandId,
   captureBoundSettlement, stampDelivered, publicRecord, outgoingMode,
   directDestinations, directDoorReady, directDoorConfigured, endpointStatusFor, displayStatusFor,
-  missingCapabilityFor, directPayoutInfo, wakeSuperwomanApi,
+  missingCapabilityFor, welcomeRailPreflightBlocker, directPayoutInfo, wakeSuperwomanApi,
   _decryptDestinationAccount: decryptDestinationAccount,
   _destinationByToken: destinationByToken,
   _verifyAfterDelivery: verifyAfterDelivery,
