@@ -33,7 +33,7 @@ test.before(async () => {
     body: JSON.stringify({ pin: '2468' }) });
   const uj = await un.json();
   assert.equal(uj.build,
-    'gmm-architecture-carrier-settlement-v60');
+    'gmm-carrier-outgoing-rail-access-v62');
   token = uj.session_token;
 });
 test.after(() => server.close());
