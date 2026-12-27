@@ -220,7 +220,7 @@ test('tokenization refuses caller-supplied token references without issuer proof
 });
 
 test('PIN slot stores only a hash and locks after repeated failures', () => {
-  const cards = [{ id: 'card-1', card_last4: '1234' }];
+  const cards = [{ id: 'card-1', card_last4: '9876' }];
   const id = 'card-1';
   assert.strictEqual(verifyCardPin({ cards,
     body: { card_id: id, pin: '1234' }, env: {} }).http, 409);
