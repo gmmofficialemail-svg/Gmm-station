@@ -113,19 +113,24 @@ function binAuthorityConfig(env = process.env) {
   const validation = validateBin(assignedRaw);
   const assignmentRefConfigured = has(env, 'GMM_BIN_ASSIGNMENT_REF');
   const effectiveDateConfigured = has(env, 'GMM_BIN_EFFECTIVE_DATE');
-  const binAssigned = validation.assignable && assignmentRefConfigured;
+  const assignmentConfigured = validation.assignable && assignmentRefConfigured;
+  // An environment string is not external Visa evidence. This repo has no
+  // verifier wired to validate a Visa BIN assignment, so never mark it live.
+  const binAssigned = false;
   const credentials = credentialsState(env);
-  const productionReady = binAssigned && credentials.complete;
+  const productionReady = false;
 
   const missing = [];
   if (!validation.assignable) missing.push('visa_assigned_bin');
   if (!assignmentRefConfigured) {
     missing.push('GMM_BIN_ASSIGNMENT_REF');
   }
+  if (assignmentConfigured) missing.push('bound_visa_bin_assignment_evidence');
+  else if (!validation.assignable || !assignmentRefConfigured) missing.push('bound_visa_bin_assignment_evidence');
   missing.push(...credentials.missing);
 
-  const status = binAssigned
-    ? 'visa_assignment_configured'
+  const status = assignmentConfigured
+    ? 'assignment_configured_unverified'
     : assignedRaw
       ? 'assignment_incomplete_or_invalid'
       : 'stand_in_until_visa_assignment';
@@ -145,8 +150,9 @@ function binAuthorityConfig(env = process.env) {
       // Reference value itself is not echoed back.
       assignment_reference_echoed: false,
     },
-    active_bin: binAssigned ? validation.bin : standinBin(env),
-    active_bin_kind: binAssigned ? 'visa_assigned' : 'stand_in_sample',
+    active_bin: standinBin(env),
+    active_bin_kind: 'stand_in_sample',
+    assignment_candidate_configured: assignmentConfigured,
     bin_assigned: binAssigned,
     bin_validation: assignedRaw
       ? validation
