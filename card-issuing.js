@@ -165,63 +165,21 @@ function maskedCard(card, env = process.env) {
   };
 }
 
-function issueVirtualCard({ store, body = {}, env = process.env,
-  save = () => {} }) {
-  const name = String(body.cardholder_name || body.name || '')
-    .trim().slice(0, 80);
-  if (!name) {
-    return { http: 422, payload: { error: 'CARDHOLDER_NAME_REQUIRED' } };
+function issueVirtualCard({ store, body = {} }) {
+  // A locally generated PAN/CVV is not an issued Visa card. Until a real
+  // issuer adapter confirms card creation, fail closed and create no record.
+  if (!Array.isArray(store)) {
+    return { http: 503, payload: { error: 'CARD_STORE_UNAVAILABLE' } };
   }
-  const perTxn = limitOf(body.per_transaction_limit_minor, 15000000);
-  const daily = limitOf(body.daily_limit_minor, 15000000);
-  if (perTxn === null || daily === null) {
-    return { http: 422, payload: { error: 'LIMIT_INVALID',
-      message: 'Limits are positive minor units.' } };
-  }
-  const cfg = cardIssuingConfig(env);
-  let pan = generatePan(cfg.bin);
-  while (store.some((c) => c.card_fingerprint === fingerprintOf(pan))) {
-    pan = generatePan(cfg.bin);
-  }
-  const cvv = String(crypto.randomInt(100, 1000));
-  const now = new Date();
-  const card = {
-    id: 'card_' + crypto.randomBytes(12).toString('hex'),
-    kind: 'virtual', network: 'Visa', issuer: 'GMM',
-    cardholder_name: name,
-    account_id: String(body.account_id || 'checking').trim() ||
-      'checking',
-    bin: cfg.bin, bin_assigned: cfg.bin_assigned,
-    card_last4: pan.slice(-4),
-    card_fingerprint: fingerprintOf(pan),
-    cvv_hash: crypto.createHash('sha256')
-      .update('gmm-cvv:' + pan + ':' + cvv).digest('hex'),
-    expiry_month: now.getUTCMonth() + 1,
-    expiry_year: now.getUTCFullYear() + 3,
-    status: 'active',
-    limits: { per_transaction_minor: perTxn, daily_minor: daily },
-    google_pay: {
-      tokenization_slot: 'ready',
-      status: cfg.google_pay.issuer_id_configured
-        ? 'ready_to_provision' : 'slot_ready_issuer_id_pending',
-      token_reference: null,
-    },
-    created_at: now.toISOString(), updated_at: now.toISOString(),
-  };
-  store.push(card);
-  save();
-  return { http: 201, payload: {
-    card: maskedCard(card, env),
-    // Returned once, never persisted: she puts these in Google Pay /
-    // the rent portal herself.
-    pan_once: pan, cvv_once: cvv,
-    expiration_date: maskedCard(card, env).expiry,
-    expiry_month: card.expiry_month,
-    expiry_year: card.expiry_year,
-    bin_assigned: cfg.bin_assigned,
-    spendable_on_network: cfg.spendable_on_network &&
-      card.bin_assigned,
-    mode: cfg.mode,
+  return { http: 503, payload: {
+    error: 'REAL_CARD_ISSUER_NOT_CONNECTED',
+    status: 'blocked_pending_issuer_integration',
+    card_created: false,
+    card_usable: false,
+    pan_returned: false,
+    cvv_returned: false,
+    records_created: 0,
+    message: 'No card number, CVV, active status, or spendability is generated locally. An authorized issuer must create and confirm the card.'
   } };
 }
 
@@ -232,11 +190,24 @@ function setCardStatus({ store, id, status, env = process.env,
   save = () => {} }) {
   const card = findCard(store, id);
   if (!card) return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
+  // Local state must never activate/unfreeze a network card. Freeze remains
+  // a safe local restriction; activation requires an issuer-confirmed reply.
+  if (status === 'active' || status === 'unfrozen') {
+    return { http: 409, payload: {
+      error: 'ISSUER_ACTIVATION_CONFIRMATION_REQUIRED',
+      status: card.status,
+      card_usable: false
+    } };
+  }
+  if (!['frozen', 'blocked', 'closed'].includes(status)) {
+    return { http: 422, payload: { error: 'CARD_STATUS_INVALID' } };
+  }
   card.status = status;
   card.updated_at = new Date().toISOString();
   save();
   return { http: 200, payload: { card: maskedCard(card, env) } };
 }
+
 function setCardLimits({ store, id, body = {}, env = process.env,
   save = () => {} }) {
   const card = findCard(store, id);
@@ -254,131 +225,35 @@ function setCardLimits({ store, id, body = {}, env = process.env,
   return { http: 200, payload: { card: maskedCard(card, env) } };
 }
 
-function googlePayProvision({ store, id, env = process.env,
-  save = () => {} }) {
+function googlePayProvision({ store, id }) {
   const card = findCard(store, id);
   if (!card) return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
-  const cfg = cardIssuingConfig(env);
-  card.google_pay.status = cfg.google_pay.issuer_id_configured
-    ? 'ready_to_provision' : 'slot_ready_issuer_id_pending';
-  card.updated_at = new Date().toISOString();
-  save();
-  return { http: 200, payload: {
-    card_id: card.id, card_last4: card.card_last4,
-    network: 'Visa', issuer: 'GMM',
+  return { http: 503, payload: {
+    error: 'ISSUER_NETWORK_TOKENIZATION_NOT_CONNECTED',
+    card_id: card.id,
+    card_last4: card.card_last4 ?? null,
     google_pay: {
-      tokenization_slot: 'ready',
-      status: card.google_pay.status,
-      issuer_id_configured: cfg.google_pay.issuer_id_configured,
-      // No fake token: a real device token comes from Google Pay
-      // tokenization once the production issuer id is configured.
-      token_reference: null, provisioned: false,
-      next: cfg.google_pay.issuer_id_configured
-        ? 'provision_in_google_pay_with_pan_once'
-        : 'set GMM_GOOGLE_PAY_ISSUER_ID at production swap',
-    },
+      status: 'blocked_pending_issuer_tokenization',
+      token_reference: null,
+      provisioned: false
+    }
   } };
 }
 
-/*
- * Superwoman authorization over GMM Checking for an issued card.
- * Approve bound amount + card, debit ledger once (idempotent by
- * reference), decline plain: frozen 62, limit 61, insufficient 51.
- */
-function authorizeCard({ cards, authorizations, checking, clearing,
-  body = {}, env = process.env, save = () => {} }) {
-  const reference = String(body.reference || body.transaction_id || '')
-    .trim();
-  if (!reference || /\s/.test(reference) || reference.length > 200) {
-    return { http: 422, payload: {
-      error: 'TRANSACTION_REFERENCE_REQUIRED' } };
-  }
-  const prior = authorizations.find((a) => a.reference === reference);
-  if (prior) {
-    return { http: 200, payload: { ...prior.response, duplicate: true } };
-  }
-  const amountMinor = body.amount_minor;
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
-    return { http: 422, payload: { error: 'AMOUNT_NOT_BOUND' } };
-  }
-  let card = body.card_id ? findCard(cards, String(body.card_id)) : null;
-  if (!card && /^\d{4}$/.test(String(body.card_last4 || ''))) {
-    const matches = cards.filter(
-      (c) => c.card_last4 === String(body.card_last4));
-    if (matches.length === 1) card = matches[0];
-  }
-  if (!card) {
-    return { http: 404, payload: { error: 'CARD_NOT_FOUND',
-      message: 'No issued GMM card bound. Nothing debited.' } };
-  }
-  if (!checking || !Number.isSafeInteger(checking.balance_minor)) {
-    return { http: 409, payload: {
-      error: 'GMM_BALANCE_NOT_IN_LEDGER' } };
-  }
-  if (!Number.isSafeInteger(clearing.balance_minor)) {
-    clearing.balance_minor = 0;
-  }
-  const now = new Date().toISOString();
-  const base = { reference, card_id: card.id,
-    card_last4: card.card_last4, issuer: 'GMM',
-    authorization_engine: 'superwoman', account: 'GMM Checking',
-    currency: 'USD', amount_minor: amountMinor,
-    channel: String(body.channel || 'card').slice(0, 40) };
-  const decline = (code, reason) => {
-    const response = { ...base, approved: false,
-      response_code: code, status: 'declined',
-      decline_reason: reason, debited_minor: 0,
-      balance_minor: checking.balance_minor };
-    authorizations.push({ ...base, direction: 'debit', response,
-      at: now });
-    save();
-    return { http: 200, payload: response };
-  };
-  if (card.status !== 'active') return decline('62', 'card_frozen');
-  if (amountMinor > card.limits.per_transaction_minor) {
-    return decline('61', 'per_transaction_limit');
-  }
-  const day = now.slice(0, 10);
-  const spentToday = authorizations
-    .filter((a) => a.card_id === card.id && a.response &&
-      a.response.approved && String(a.at).startsWith(day))
-    .reduce((s, a) => s + a.amount_minor, 0);
-  if (spentToday + amountMinor > card.limits.daily_minor) {
-    return decline('61', 'daily_limit');
-  }
-  if (checking.balance_minor < amountMinor) {
-    return decline('51', 'insufficient_funds');
-  }
-  checking.balance_minor -= amountMinor;
-  clearing.balance_minor += amountMinor;
-  const journal = [
-    { account_id: checking.id, debit_minor: amountMinor,
-      credit_minor: 0 },
-    { account_id: clearing.id, debit_minor: 0,
-      credit_minor: amountMinor },
-  ];
-  const response = { ...base, approved: true, response_code: '00',
-    status: 'approved',
-    authorization_code: crypto.createHash('sha256')
-      .update('gmm-card-auth:' + reference).digest('hex')
-      .slice(0, 6).toUpperCase(),
-    debited_minor: amountMinor,
-    balance_minor: checking.balance_minor,
-    balance_after_minor: checking.balance_minor,
-    bin_assigned: card.bin_assigned,
-    spendable_on_network: cardIssuingConfig(env)
-      .spendable_on_network && card.bin_assigned };
-  authorizations.push({ ...base, direction: 'debit', journal,
-    response, at: now });
-  save();
-  return { http: 200, payload: response };
+/* Card authorization is denied until the issuer/network authorization
+ * adapter is connected and verifies the live request. Local balances,
+ * generated references, and internal records cannot authorize a purchase. */
+function authorizeCard() {
+  return { http: 503, payload: {
+    error: 'LIVE_CARD_NETWORK_AUTHORIZATION_NOT_CONNECTED',
+    approved: false,
+    status: 'declined',
+    hold_placed: false,
+    debited_minor: 0,
+    message: 'No local ledger debit or approval is permitted without a verified live issuer/network authorization.'
+  } };
 }
 
-/*
- * Gate for Visa callbacks: if the bound card is an issued GMM card
- * that is frozen or over its per-transaction limit, decline plain.
- * Unknown/sandbox cards keep the existing callback behavior.
- */
 function visaCardGate(cards, binding, amountMinor) {
   if (!binding) return null;
   const card = cards.find((c) =>
