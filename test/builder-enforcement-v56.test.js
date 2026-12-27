@@ -94,7 +94,7 @@ test('v56 pipeline build is gated by the enforcer', () => {
   assert.equal(pkg.scripts['enforce:pipeline'],
     'python3 gmm_enforcer.py --verify-only --pipeline');
   assert.ok(read('server.js').includes(
-    "const BUILD = 'gmm-external-origination-v58'"));
+    "const BUILD = 'gmm-architecture-carrier-settlement-v60'"));
 });
 
 test('v56 check-config passes on the real configuration', () => {

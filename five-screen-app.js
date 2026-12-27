@@ -200,7 +200,7 @@ function fiveScreenAppHtml() {
           <span>Deposits &amp; transfers</span><span><small id="acct-count">2 accounts</small>›</span>
         </button>
         <button class="list-row" id="row-limits">
-          <span>Limits</span><span><small>$2.5k/day</small>›</span>
+          <span>Limits</span><span><small>$1M/send</small>›</span>
         </button>
         <button class="list-row" id="row-linked">
           <span>Linked banks</span><span><small id="linked-bank-label">Welcome</small>›</span>
@@ -293,7 +293,7 @@ var TITLES={banking:'Banking',card:'Cash Card',keypad:'Pay',
 var THEMES=['Obsidian Glow','Chrome Silver','Sparkle Black'];
 var state={token:'',dash:null,people:[],amount:'',recipient:'',
   theme:0,frozen:false,limit:1000,seg:'collecting',filter:'all',
-  pin:'',payKey:''};
+  pin:'',payKey:'',payFingerprint:''};
 function el(id){return document.getElementById(id);}
 function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,
   function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;',
@@ -535,6 +535,11 @@ function pinSheet(message){
 }
 function freshKey(){return 'gmm-send-'+Date.now()+'-'+
   Math.random().toString(36).slice(2,10);}
+function payFingerprint(amount,name,routing,account){
+  var raw=amount+'|'+name.toLowerCase()+'|'+routing+'|'+account;
+  var h=0;for(var i=0;i<raw.length;i++){h=((h<<5)-h+raw.charCodeAt(i))|0;}
+  return 'fp'+(h>>>0).toString(36)+'-'+raw.length;
+}
 function paySheet(){
   if(!state.token){pinSheet('');return;}
   if(!state.payKey)state.payKey=freshKey();
@@ -566,6 +571,13 @@ function paySheet(){
     if(!name){sheetStatus('Enter who it goes to.');return;}
     if(!routing||!account){
       sheetStatus('Routing and account go in here, same page.');return;}
+    var fingerprint=payFingerprint(amount,name,routing,account);
+    if(state.payFingerprint&&state.payFingerprint!==fingerprint)
+      state.payKey=freshKey();
+    if(!state.payKey)state.payKey=freshKey();
+    state.payFingerprint=fingerprint;
+    var destKind=(/venmo/i.test(name)||name.charAt(0)==='@')
+      ?'venmo_direct_deposit':'external_bank_account';
     sheetStatus('Sending…');
     try{
       if(el('pay-save').checked){
@@ -579,6 +591,7 @@ function paySheet(){
         body:JSON.stringify({superwoman_authorized:true,
           amount_minor:amount,recipient_name:name,
           routing_number:routing,account_number:account,
+          destination_kind:destKind,account_type:'checking',
           note:el('pay-note').value||'',
           idempotency_key:state.payKey})});
       var j=await r.json().catch(function(){return {};});
@@ -589,7 +602,9 @@ function paySheet(){
       if(j.reference)line+=' · '+j.reference;
       sheetStatus(landed?line:line+
         ' — not landed outside until the destination credits it.');
-      if(r.ok){state.payKey='';await loadAll().catch(function(){});}
+      var terminal=landed||/failed|released|returned|canceled|cancelled/.test(String(j.status||''));
+      if(terminal){state.payKey='';state.payFingerprint='';}
+      if(r.ok)await loadAll().catch(function(){});
     }catch(err){
       el('pay-account').value='';
       sheetStatus('Send failed: '+err.message);
@@ -646,8 +661,8 @@ el('row-deposits').onclick=function(){
     maskedNumbers(gmmNumbers())+'</span></p>');
 };
 el('row-limits').onclick=function(){
-  infoSheet('Limits','<p class="muted">$2,500 daily send / '+
-    '$5,000 weekly cash out.</p>');
+  infoSheet('Limits','<p class="muted">$1,000,000 per send, '+
+    'up to your Welcome balance.</p>');
 };
 el('row-linked').onclick=function(){
   infoSheet('Linked banks','<p>Welcome '+
