@@ -16,7 +16,7 @@ test.before(async () => {
 test.after(() => server.close());
 test('v44 sparkle chrome, saved people, PIN not sign-in', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-carrier-outgoing-rail-access-v62');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   for (const page of ['/superwoman/dashboard', '/superwoman/send']) {
     const html = await (await fetch(base + page)).text();
     assert.match(html, /chromeshine/);

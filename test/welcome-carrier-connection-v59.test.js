@@ -32,7 +32,7 @@ test.before(async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin: '2468' }) });
   const uj = await un.json();
-  assert.equal(uj.build, 'gmm-carrier-outgoing-rail-access-v62');
+  assert.equal(uj.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(uj.welcome_carrier.connected, false);
   token = uj.session_token;
 });
@@ -124,7 +124,7 @@ test('unit and sftp carrier checks bind to issued ids/host', async () => {
 
 test('carrier endpoints truthful; connect blocks, no money', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-carrier-outgoing-rail-access-v62');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.ok(root.readiness.blocker_gates
     .includes('welcome_carrier_not_connected'));
   assert.equal(root.readiness.welcome_carrier.connected, false);

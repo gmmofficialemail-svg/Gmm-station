@@ -13,7 +13,7 @@ const fiveScreen = fs.readFileSync(
   path.join(root, 'five-screen-app.js'), 'utf8');
 
 test('v36 build, pages, and blueprint routes are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-carrier-outgoing-rail-access-v62'"));
+  assert.ok(server.includes("const BUILD = 'gmm-carrier-auto-establish-v63'"));
   for (const route of ['/superwoman/request', '/superwoman/activity',
       '/superwoman/wallet', '/superwoman/blueprint',
       '/v1/superwoman/blueprint-v36', '/v1/superwoman/blueprint/'])

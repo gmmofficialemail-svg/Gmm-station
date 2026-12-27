@@ -118,7 +118,7 @@ test('live walk: PIN unlock, signed submit/status/events',
       body: JSON.stringify({ pin: '2468' }) });
     assert.equal(unlock.status, 200);
     const ub = await unlock.json();
-    assert.equal(ub.build, 'gmm-carrier-outgoing-rail-access-v62');
+    assert.equal(ub.build, 'gmm-carrier-auto-establish-v63');
     const slot = ub.evidence_values.architecture_slots.rail;
     assert.equal(slot.rail_created_inside_app, true);
     assert.equal(slot.bank_api_url, WELCOME_RAIL_SUBMIT_URL);
@@ -189,7 +189,7 @@ test('live walk: PIN unlock, signed submit/status/events',
     assert.equal(evj.settled_claimed, false);
 
     const root = await (await fetch(base + '/')).json();
-    assert.equal(root.build, 'gmm-carrier-outgoing-rail-access-v62');
+    assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
     const dash = await (await fetch(
       base + '/superwoman/dashboard')).text();
     assert.match(dash, /Enter PIN|Dashboard PIN/);

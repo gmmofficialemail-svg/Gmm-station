@@ -228,7 +228,18 @@ async function establishOutgoingRail({ entries, institution,
       throw fail('IDEMPOTENCY_KEY_CONFLICT',
         'Idempotency key already used for a different ' +
         'institution or endpoint', 409);
-    return { record: byKey, duplicate: true };
+    // A failed attempt never established anything, so the same
+    // key may retry the sequence on the same record once the
+    // institution side is fixed. Established / in-flight
+    // records stay replay-safe duplicates.
+    if (byKey.status !== OUTGOING_STATUS.FAILED)
+      return { record: byKey, duplicate: true };
+    byKey.status = OUTGOING_STATUS.NOT_ESTABLISHED;
+    byKey.failure_code = null;
+    byKey.steps = [];
+    byKey.updated_at = new Date().toISOString();
+    return runEstablish(byKey, name, endpoint, credentials,
+      connector);
   }
   const existing = entries.find((r) => r &&
     r.status === OUTGOING_STATUS.ESTABLISHED &&
@@ -250,6 +261,12 @@ async function establishOutgoingRail({ entries, institution,
     updated_at: now,
   };
   entries.push(record);
+  return runEstablish(record, name, endpoint, credentials,
+    connector);
+}
+
+async function runEstablish(record, name, endpoint,
+    credentials, connector) {
   try {
     const result = await GMMCarrierOutgoingRail.establish({
       institution: name, endpoint, credentials, connector,

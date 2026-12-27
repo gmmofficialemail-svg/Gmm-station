@@ -74,7 +74,7 @@ const { outgoingRailEntries, outgoingRailView,
   outgoingRailReadiness, establishOutgoingRail } =
   require('./gmm-carrier-outgoing-rail.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-carrier-outgoing-rail-access-v62'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-carrier-auto-establish-v63'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -2659,6 +2659,125 @@ function carrierOutgoingRailConnector() {
     },
   };
 }
+// v63 auto-establish: Lilith said establish it, so the
+// station runs the sequence itself -- on PIN unlock and in
+// the background worker -- the moment an institution has
+// issued an endpoint + credentials in Render env. Until
+// then it attempts nothing, claims nothing, and names the
+// exact missing env names. Failed attempts cool down for
+// an hour so the institution is never hammered; a manual
+// establish call always goes through. No payment, ever.
+let carrierOutgoingRailInFlight = null;
+function carrierOutgoingRailMissing() {
+  const endpoint = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL || '').trim();
+  const missing = [];
+  if (!endpoint || isOwnServiceUrl(endpoint, process.env))
+    missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
+  if (!String(process.env
+      .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim() &&
+      !String(process.env
+      .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim())
+    missing.push('GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN',
+      'GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY');
+  if (!String(process.env
+      .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim())
+    missing.push('GMM_CARRIER_OUTGOING_RAIL_INSTITUTION');
+  return missing;
+}
+async function attemptCarrierOutgoingRailEstablish(source) {
+  if (carrierOutgoingRailInFlight)
+    return carrierOutgoingRailInFlight;
+  const run = (async () => {
+    const readiness = carrierOutgoingRailReadiness();
+    if (readiness.established)
+      return { attempted: false, already_established: true,
+        outgoing_rail_access: readiness,
+        payment_initiated: false, money_moved: false };
+    const missing = carrierOutgoingRailMissing();
+    const connector = carrierOutgoingRailConnector();
+    if (!connector || missing.length)
+      return { attempted: false,
+        error: 'NO_AUTHORIZED_INSTITUTION_CONNECTOR',
+        missing_env_names: missing,
+        outgoing_rail_access: readiness,
+        outgoing_access_claimed: false,
+        payment_initiated: false, money_moved: false,
+        settled_claimed: false };
+    const entries = outgoingRailEntries(collections);
+    const latest = [...entries].sort((a, b) =>
+      String(b.updated_at || '').localeCompare(
+        String(a.updated_at || '')))[0];
+    if (source !== 'manual' && latest &&
+        latest.status === 'establishment_failed' &&
+        Date.now() - Date.parse(latest.updated_at || 0) <
+          60 * 60 * 1000)
+      return { attempted: false, cooldown: true,
+        outgoing_rail_access: readiness,
+        payment_initiated: false, money_moved: false };
+    const institution = String(process.env
+      .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim();
+    const endpoint = String(process.env
+      .GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL || '').trim();
+    let host = '';
+    try { host = new URL(endpoint).hostname.toLowerCase(); }
+    catch { host = ''; }
+    const key = 'auto-establish-' + crypto
+      .createHash('sha256')
+      .update(institution + '|' + host).digest('hex')
+      .slice(0, 32);
+    try {
+      const { record, duplicate } = await establishOutgoingRail({
+        entries, institution, endpoint,
+        credentials: { env_issued: true },
+        connector: {
+          authenticate: () =>
+            connector.authenticate({ institution }),
+          getPermissions: connector.getPermissions,
+          activateOutgoingRail:
+            connector.activateOutgoingRail,
+          sendActivationNotice:
+            connector.sendActivationNotice },
+        idempotencyKey: key });
+      saveRecords();
+      return { attempted: true, duplicate: !!duplicate,
+        record: outgoingRailView(record),
+        outgoing_rail_access: carrierOutgoingRailReadiness(),
+        payment_initiated: false, money_moved: false,
+        settled_claimed: false };
+    } catch (e) {
+      saveRecords();
+      return { attempted: true,
+        error: e.code || 'OUTGOING_RAIL_ESTABLISH_FAILED',
+        message: String(e.message || e).slice(0, 240),
+        record: e.record ? outgoingRailView(e.record) : null,
+        outgoing_rail_access: carrierOutgoingRailReadiness(),
+        outgoing_access_claimed: false,
+        payment_initiated: false, money_moved: false,
+        settled_claimed: false };
+    }
+  })();
+  carrierOutgoingRailInFlight = run;
+  try { return await run; }
+  finally { carrierOutgoingRailInFlight = null; }
+}
+// The destination request package + institution letter are
+// prepared inside automatically once an institution is
+// named in env, so approval is the only outside step left.
+async function ensureCarrierDestinationPackage() {
+  const institution = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim();
+  if (!institution) return null;
+  const existing = carrierDestinationEntries().find((r) => r &&
+    r.destination && r.destination.institutionName ===
+      institution);
+  if (existing) return existing;
+  const { request } = await carrierDestinationAccess()
+    .submitConnectionRequest(
+      { institutionName: institution, country: 'US' });
+  saveRecords();
+  return request;
+}
 async function handleCarrierOutgoingRail(req, res, rawPath) {
   if (!authorize(req, res)) return;
   const rest = rawPath.slice(
@@ -2759,6 +2878,7 @@ function startWelcomeCarrierWorker() {
       const view = welcomeCarrierView();
       if (view.selected_is_external_carrier && !view.connected)
         await connectWelcomeCarrier();
+      await attemptCarrierOutgoingRailEstablish('worker');
       await reconcileWelcomeDispatches(25);
     })().catch(() => {});
   }, ms);
@@ -7981,11 +8101,19 @@ async function handlePinUnlock(req, res) {
     if (carrier.selected_is_external_carrier && !carrier.connected)
       connectWelcomeCarrier().catch(() => {});
   } catch { carrier = null; }
+  let outgoingRail = null;
+  try {
+    await ensureCarrierDestinationPackage();
+    outgoingRail =
+      await attemptCarrierOutgoingRailEstablish('pin_unlock');
+  } catch { outgoingRail = null; }
   return sendJson(res, 200, { unlocked: true, ...issuePinSession(),
     build: BUILD, number_issuance: issuance,
     welcome_evidence_approver: welcomeApprover,
     evidence_values: evidenceValues,
     welcome_carrier: carrier,
+    carrier_outgoing_rail: outgoingRail,
+    carrier_destination_access: carrierDestinationReadiness(),
     welcome_holds_money: welcomeHolds });
 }
 const authFailures = new Map();
@@ -18192,4 +18320,8 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   _decryptDestinationAccount: decryptDestinationAccount,
   _destinationByToken: destinationByToken,
   _verifyAfterDelivery: verifyAfterDelivery,
-  _accountIdentity: () => accountIdentityRegistry };
+  _accountIdentity: () => accountIdentityRegistry,
+  _attemptCarrierOutgoingRailEstablish:
+    attemptCarrierOutgoingRailEstablish,
+  _ensureCarrierDestinationPackage:
+    ensureCarrierDestinationPackage };
