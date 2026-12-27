@@ -62,6 +62,8 @@ const { createInsideEvidenceValues, fillArchitectureSlots,
   require('./welcome-evidence-values.js');
 const welcomeRail = require('./welcome-rail.js');
 const { fiveScreenAppHtml } = require('./five-screen-app.js');
+const { VISA_EVENTS, visaConfig, handleVisaCallback } =
+  require('./visa-callbacks.js');
 const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
@@ -7792,7 +7794,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests','visa_callbacks']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -7804,7 +7806,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [], visa_callbacks: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -15325,6 +15327,29 @@ function internalProcessorRecord(record) {
     source_balance_after_minor: record.source_balance_after_minor ?? null,
     recipient_balance_after_minor: record.recipient_balance_after_minor ?? null };
 }
+
+// VisaNet Connect - Issuing outbound callbacks: Superwoman
+// authorization engine over GMM Checking. See visa-callbacks.js.
+async function handleVisaCallbackRoute(req, res, event) {
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (!Array.isArray(collections.visa_callbacks)) {
+    collections.visa_callbacks = [];
+  }
+  const result = handleVisaCallback(event, body, req.headers, {
+    checking: () => {
+      const ensured = ensureGmmCheckingBalance('checking');
+      return ensured ? ensured.account : null;
+    },
+    clearing: () => gmmNamedAccount('visa-clearing',
+      'Visa Issuing Clearing', 'visa_clearing'),
+    store: collections.visa_callbacks,
+    save: saveRecords,
+    env: process.env,
+  });
+  return sendJson(res, result.http, result.payload);
+}
 async function handleInternalProcessorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const ensured = ensureGmmCheckingBalance('checking');
@@ -17633,6 +17658,15 @@ const server = http.createServer(async (req, res) => {
     }
     // Identity probe: proves the app's identity before any money is held.
 
+        if (req.method === 'POST' && pathname.startsWith('/visa/') &&
+        VISA_EVENTS.includes(pathname.slice('/visa/'.length))) {
+      return await handleVisaCallbackRoute(req, res,
+        pathname.slice('/visa/'.length));
+    }
+    if (req.method === 'GET' && pathname === '/visa/readiness') {
+      if (!authorize(req, res)) return;
+      return sendJson(res, 200, { build: BUILD, visa: visaConfig() });
+    }
     if (req.method === 'GET' && pathname === '/v1/internal-processor/readiness') {
       return await handleInternalProcessorReadiness(req, res);
     }

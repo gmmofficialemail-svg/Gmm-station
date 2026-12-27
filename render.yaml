@@ -23,6 +23,22 @@ services:
       # encrypted state sync below, verified by round trip.
       - key: GMM_WORKLOAD_IDENTITY
         sync: false
+      # VisaNet Connect - Issuing (project Gmm): MLE / two-way SSL
+      # config slots, names only, secret values set in Render env.
+      - key: GMM_VISA_MLE_KEY_ID
+        sync: false
+      - key: GMM_VISA_MLE_CLIENT_CERT_PEM
+        sync: false
+      - key: GMM_VISA_MLE_PRIVATE_KEY_PEM
+        sync: false
+      - key: GMM_VISA_MLE_SERVER_CERT_PEM
+        sync: false
+      - key: GMM_VISA_TWO_WAY_SSL_CERT_PEM
+        sync: false
+      - key: GMM_VISA_TWO_WAY_SSL_KEY_PEM
+        sync: false
+      - key: GMM_VISA_CALLBACK_SECRET
+        sync: false
       - key: GMM_TRUST_PROXY
         value: "1"
       # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.
