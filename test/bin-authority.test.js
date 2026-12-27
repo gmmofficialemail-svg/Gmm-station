@@ -74,35 +74,32 @@ test('invalid assignment falls back to stand-in', () => {
     .includes('BIN_VISA_PREFIX_REQUIRED'));
 });
 
-test('seamless Visa assignment swap is config only', () => {
+test('configured Visa assignment references remain unverified until external proof exists', () => {
   const cfg = binAuthorityConfig(PRODUCTION_ENV);
-  assert.strictEqual(cfg.slot.status, 'visa_assignment_configured');
-  assert.strictEqual(cfg.active_bin, '41234567');
-  assert.strictEqual(cfg.active_bin_kind, 'visa_assigned');
-  assert.strictEqual(cfg.bin_assigned, true);
-  assert.strictEqual(cfg.production_readiness.ready, true);
-  assert.strictEqual(
-    cfg.production_readiness.spendable_on_network, true);
-  assert.deepStrictEqual(cfg.production_readiness.missing, []);
+  assert.strictEqual(cfg.slot.status, 'assignment_configured_unverified');
+  assert.strictEqual(cfg.active_bin, '00000000');
+  assert.strictEqual(cfg.active_bin_kind, 'stand_in_sample');
+  assert.strictEqual(cfg.bin_assigned, false);
+  assert.strictEqual(cfg.production_readiness.ready, false);
+  assert.strictEqual(cfg.production_readiness.spendable_on_network, false);
+  assert.ok(cfg.production_readiness.missing.includes('bound_visa_bin_assignment_evidence'));
   assert.strictEqual(cfg.slot.assignment_reference_echoed, false);
   assert.ok(!JSON.stringify(cfg).includes('visa-assignment-ref'));
 
   const issuing = cardIssuingConfig(PRODUCTION_ENV);
-  assert.strictEqual(issuing.mode, 'production_configured');
-  assert.strictEqual(issuing.bin, '41234567');
-  assert.strictEqual(issuing.bin_authority.bin_assigned, true);
-  assert.ok(issuing.production_swap.set_environment
-    .includes('GMM_BIN_ASSIGNMENT_REF'));
+  assert.strictEqual(issuing.mode, 'stand_in_until_production');
+  assert.strictEqual(issuing.bin, '00000000');
+  assert.strictEqual(issuing.bin_authority.bin_assigned, false);
+  assert.strictEqual(issuing.spendable_on_network, false);
+  assert.strictEqual(issuing.issuer_adapter_connected, false);
 
   const store = [];
   const issued = issueVirtualCard({ store, env: PRODUCTION_ENV,
-    body: { cardholder_name: 'Valerica Treadway' } });
-  assert.strictEqual(issued.http, 201);
-  assert.ok(issued.payload.pan_once.startsWith('41234567'));
-  assert.strictEqual(issued.payload.bin_assigned, true);
-  assert.strictEqual(issued.payload.spendable_on_network, true);
+    body: { cardholder_name: 'GMM Cardholder' } });
+  assert.strictEqual(issued.http, 503);
+  assert.strictEqual(store.length, 0);
+  assert.strictEqual(issued.payload.pan_returned, false);
 });
-
 test('assigned BIN with credentials pending is not ready', () => {
   const cfg = binAuthorityConfig({
     GMM_CARD_BIN: '41234567',
