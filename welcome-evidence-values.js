@@ -48,6 +48,18 @@ const ARCHITECTURE_SLOT_MAP = Object.freeze({
   sync: Object.freeze(['18', '21', '24']),
   rail_acknowledgement: Object.freeze(
     ['01', '04', '13', '23', '27']),
+  // v60: Lilith -- don't you know architectures for that?
+  // Carrier credentials: 03 dynamic identity/no static keys,
+  // 05 ownership, 10 outbound execution, 13 endpoint security,
+  // 20 security defense, 27 completion fit, 30 connect/wire/
+  // activate, 31 implementation. Settlement: 05 ownership,
+  // 06 account numbering, 07 double-entry ledger, 09 holds,
+  // 12 reconciliation, 23 continuity, 29 delivery assurance,
+  // 30/31 activation under evidence.
+  carrier_credentials: Object.freeze(
+    ['03', '05', '10', '13', '20', '27', '30', '31']),
+  settlement: Object.freeze(
+    ['05', '06', '07', '09', '12', '23', '29', '30', '31']),
 });
 
 // Architecture-issued Nacha company ID, inside the app: 10 digits,
@@ -59,12 +71,31 @@ function issueCompanyId() {
   return '99' + String(crypto.randomInt(0, 100000000))
     .padStart(8, '0');
 }
+function issueCarrierCredentials() {
+  return {
+    client_id: 'welcome-carrier-' +
+      crypto.randomBytes(9).toString('base64url'),
+    signing_key: crypto.randomBytes(32).toString('base64url'),
+    bearer_token: crypto.randomBytes(32).toString('base64url'),
+  };
+}
+function issueSettlementAccount() {
+  // Architecture-issued Welcome settlement subaccount reference:
+  // 12 digits, 99 unassigned prefix (same convention as inside
+  // routing/company ID). It is Welcome's settlement slot inside
+  // the app, funded per-send by exact hold from Welcome balance;
+  // it is NOT a carrier-held account and claims no outside
+  // funding until the carrier itself reports a balance.
+  return '99' + String(crypto.randomInt(0, 10000000000))
+    .padStart(10, '0');
+}
 function issueCardProgramId() {
   return 'welcome-card-program-' +
     crypto.randomBytes(9).toString('base64url');
 }
 
-function architectureSlotsView({ companyId, cardProgramId }) {
+function architectureSlotsView({ companyId, cardProgramId,
+    carrierCredentials, settlementAccount }) {
   return {
     rule: 'missing_piece_use_architecture_fill_slot_inside_app',
     filled_inside_app: true,
@@ -167,6 +198,52 @@ function architectureSlotsView({ companyId, cardProgramId }) {
       missing_external: [
         'bound_destination_credit_evidence_per_send'],
     },
+    carrier_credentials: {
+      filled: true,
+      architectures: [...ARCHITECTURE_SLOT_MAP.carrier_credentials],
+      issued_inside_app: true,
+      source: 'architecture_issued_inside_app',
+      client_id_masked: carrierCredentials
+        ? 'welcome-carrier-****' +
+          carrierCredentials.client_id.slice(-4) : null,
+      client_id_fingerprint: carrierCredentials
+        ? fingerprint(carrierCredentials.client_id) : null,
+      signing_key_fingerprint: carrierCredentials
+        ? fingerprint(carrierCredentials.signing_key) : null,
+      bearer_token_fingerprint: carrierCredentials
+        ? fingerprint(carrierCredentials.bearer_token) : null,
+      dynamic_identity: true,
+      static_keys: false,
+      wired_to: ['carrier_probe_signature_and_bearer',
+        'ach_bank_api_rtp_fednow_wire_auth_when_carrier_url_set'],
+      carrier_issued: false,
+      carrier_acceptance_claimed: false,
+      connected_claimed: false,
+      missing_external: [
+        'carrier_enrollment_or_acceptance_of_architecture_' +
+          'issued_credentials',
+        'bound_carrier_handshake'],
+    },
+    settlement: {
+      filled: true,
+      architectures: [...ARCHITECTURE_SLOT_MAP.settlement],
+      issued_inside_app: true,
+      source: 'architecture_issued_inside_app',
+      settlement_account_masked: settlementAccount
+        ? '********' + settlementAccount.slice(-4) : null,
+      settlement_account_last4: settlementAccount
+        ? settlementAccount.slice(-4) : null,
+      settlement_account_fingerprint: settlementAccount
+        ? fingerprint(settlementAccount) : null,
+      funding_model:
+        'exact_hold_from_welcome_balance_per_send_no_double_count',
+      internal_funding_source: 'welcome_balance',
+      carrier_held_account: false,
+      external_funding_claimed: false,
+      missing_external: [
+        'carrier_reported_settlement_balance_or_funded_' +
+          'carrier_settlement_account'],
+    },
     sync: {
       filled: true,
       architectures: [...ARCHITECTURE_SLOT_MAP.sync],
@@ -195,15 +272,26 @@ function fillArchitectureSlots(secrets, view) {
   const companyId = existing.company_id || issueCompanyId();
   const cardProgramId = existing.card_program_id ||
     issueCardProgramId();
-  if (!existing.company_id || !existing.card_program_id) {
+  const carrierCredentials = existing.carrier_credentials ||
+    issueCarrierCredentials();
+  const settlementAccount = existing.settlement_account ||
+    issueSettlementAccount();
+  if (!existing.company_id || !existing.card_program_id ||
+      !existing.carrier_credentials ||
+      !existing.settlement_account) {
     nextSecrets.architecture_slots = {
-      company_id: companyId, card_program_id: cardProgramId };
+      company_id: companyId, card_program_id: cardProgramId,
+      carrier_credentials: carrierCredentials,
+      settlement_account: settlementAccount };
     changed = true;
   }
   if (!view.architecture_slots ||
-      !view.architecture_slots.rail_acknowledgement) {
+      !view.architecture_slots.rail_acknowledgement ||
+      !view.architecture_slots.carrier_credentials ||
+      !view.architecture_slots.settlement) {
     nextView.architecture_slots = architectureSlotsView(
-      { companyId, cardProgramId });
+      { companyId, cardProgramId, carrierCredentials,
+        settlementAccount });
     changed = true;
   }
   // The company ID slot is architecture-filled now; it is no
@@ -253,7 +341,8 @@ function fillArchitectureSlots(secrets, view) {
       !(nextView.architecture_slots.rail || {})
         .rail_created_inside_app) {
     nextView.architecture_slots = architectureSlotsView(
-      { companyId, cardProgramId });
+      { companyId, cardProgramId, carrierCredentials,
+        settlementAccount });
     changed = true;
   }
   return { secrets: nextSecrets, view: nextView, changed };
@@ -292,7 +381,9 @@ function createInsideEvidenceValues(now = new Date()) {
     cards: cards.map((c) => ({ slot: c.slot, bin: c.bin,
       token_reference: c.token_reference })),
     architecture_slots: { company_id: issueCompanyId(),
-      card_program_id: issueCardProgramId() },
+      card_program_id: issueCardProgramId(),
+      carrier_credentials: issueCarrierCredentials(),
+      settlement_account: issueSettlementAccount() },
   };
   const view = {
     created_inside_app: true,
@@ -327,7 +418,11 @@ function createInsideEvidenceValues(now = new Date()) {
     cards: cards.map(({ token_reference, bin, ...rest }) => rest),
     architecture_slots: architectureSlotsView({
       companyId: secrets.architecture_slots.company_id,
-      cardProgramId: secrets.architecture_slots.card_program_id }),
+      cardProgramId: secrets.architecture_slots.card_program_id,
+      carrierCredentials:
+        secrets.architecture_slots.carrier_credentials,
+      settlementAccount:
+        secrets.architecture_slots.settlement_account }),
     external_only_never_invented: [
       'odfi_acceptance_of_architecture_issued_company_id',
       'rail_acknowledgement', 'card_network_bin_assignment',
@@ -340,6 +435,7 @@ function createInsideEvidenceValues(now = new Date()) {
 }
 module.exports = { createInsideEvidenceValues, fingerprint,
   ARCHITECTURE_SLOT_MAP, issueCompanyId, issueCardProgramId,
+  issueCarrierCredentials, issueSettlementAccount,
   architectureSlotsView, fillArchitectureSlots,
   OWN_API, OWN_STATION, RAIL_ACK_STATUS_URL_TEMPLATE,
   RAIL_ACK_WEBHOOK_PATH, WELCOME_RAIL_SUBMIT_URL,

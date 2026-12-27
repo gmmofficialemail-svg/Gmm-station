@@ -15,7 +15,7 @@ const railAdapters = fs.readFileSync(
   path.join(root, 'welcome-rail-adapters.js'), 'utf8');
 
 test('v34 build and model are in code', () => {
-  assert.ok(server.includes("const BUILD = 'gmm-external-origination-v58'"));
+  assert.ok(server.includes("const BUILD = 'gmm-architecture-carrier-settlement-v60'"));
   assert.ok(server.includes(
     'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
   assert.ok(server.includes('paypal_authority: false'));
@@ -41,10 +41,11 @@ test('v34 dispatch: env names only, signed, ack-only submitted', () => {
   assert.ok(railAdapters.includes('X-GMM-Dispatch-Signature'));
 });
 
-test('v34 persistence: render.yaml disk + paid gate + backup/import', () => {
-  assert.ok(renderYaml.includes('mountPath: /var/data'));
-  assert.ok(renderYaml.includes('GMM_STATION_DATA_FILE'));
-  assert.ok(renderYaml.includes('/var/data/gmm-station-data.json'));
+test('v34 persistence: render.yaml free no disk + backup/import', () => {
+  assert.ok(renderYaml.includes('plan: free'));
+  assert.ok(!renderYaml.includes('plan: starter'));
+  assert.ok(!renderYaml.includes('mountPath: /var/data'));
+  assert.ok(renderYaml.includes('GMM_STATE_SYNC_URL'));
   assert.ok(renderYaml.includes('sync: false'));
   assert.ok(server.includes('BACKUP_HASH_MISMATCH'));
   assert.ok(server.includes('paid instance'));

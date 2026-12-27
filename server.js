@@ -61,8 +61,12 @@ const { createInsideEvidenceValues, fillArchitectureSlots,
   require('./welcome-evidence-values.js');
 const welcomeRail = require('./welcome-rail.js');
 const { fiveScreenAppHtml } = require('./five-screen-app.js');
+const { carrierConnectionView, carrierConfigFingerprint,
+  selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
+  probeUnitCarrier, probeSftpCarrier } =
+  require('./welcome-carrier-connection.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-external-origination-v58'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-architecture-carrier-settlement-v60'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -381,6 +385,38 @@ function welcomeInsideConfigEnv(env = process.env) {
   fill('GMM_CARD_ISSUER_PROGRAM_ID', slots.card_program_id);
   fill('GMM_CARD_ISSUER_API_BASE_URL',
     'https://gmm-station.onrender.com');
+  // v60: architectures fill carrier credentials + settlement.
+  // Credential material is presented to a carrier only when a
+  // real carrier URL is already configured in env; it never
+  // creates a carrier URL and never replaces issued values.
+  const carrierCreds = slots.carrier_credentials || null;
+  if (carrierCreds) {
+    fill('GMM_WELCOME_CARRIER_CLIENT_ID', carrierCreds.client_id);
+    const urlAuth = [
+      ['GMM_WELCOME_ACH_FILE_URL',
+        'GMM_WELCOME_ACH_SIGNING_KEY',
+        'GMM_WELCOME_ACH_BEARER_TOKEN'],
+      ['GMM_WELCOME_BANK_API_URL',
+        'GMM_WELCOME_BANK_API_SIGNING_KEY',
+        'GMM_WELCOME_BANK_API_BEARER_TOKEN'],
+      ['GMM_WELCOME_RTP_URL', 'GMM_WELCOME_RTP_SIGNING_KEY',
+        'GMM_WELCOME_RTP_BEARER_TOKEN'],
+      ['GMM_WELCOME_FEDNOW_URL',
+        'GMM_WELCOME_FEDNOW_SIGNING_KEY',
+        'GMM_WELCOME_FEDNOW_BEARER_TOKEN'],
+      ['GMM_WELCOME_WIRE_URL', 'GMM_WELCOME_WIRE_SIGNING_KEY',
+        'GMM_WELCOME_WIRE_BEARER_TOKEN']];
+    for (const [urlName, signName, bearerName] of urlAuth) {
+      if (String(env[urlName] || '').trim()) {
+        fill(signName, carrierCreds.signing_key);
+        fill(bearerName, carrierCreds.bearer_token);
+        out._gmm_carrier_credentials_architecture_issued = 'true';
+      }
+    }
+  }
+  if (slots.settlement_account)
+    fill('GMM_WELCOME_SETTLEMENT_ACCOUNT_REF',
+      slots.settlement_account);
   if (secrets.sync) {
     fill('GMM_STATE_SYNC_URL', secrets.sync.url);
     fill('GMM_STATE_SYNC_TOKEN', secrets.sync.token);
@@ -400,6 +436,8 @@ function welcomeInsideConfigEnv(env = process.env) {
     !['GMM_WELCOME_EVIDENCE_APPROVER_URL',
       'GMM_WELCOME_RAIL_TIMEOUT_MS',
       'GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST',
+      'GMM_WELCOME_CARRIER_CLIENT_ID',
+      'GMM_WELCOME_SETTLEMENT_ACCOUNT_REF',
       'GMM_WELCOME_RAIL_STATUS_URL'].includes(n));
   if (!railEnvPresent && secrets.rail) {
     out.GMM_WELCOME_RAIL_ADAPTER = 'generic_bank_api';
@@ -1349,6 +1387,7 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
  const id='gmm_'+crypto.createHash('sha256').update('v27:'+cap+':'+key).digest('hex').slice(0,32);
  const existing=records.find(r=>r.id===id);if(existing)return sendJson(res,200,v27RecordView(existing));
  if(mod.money_out&&!routing)return sendJson(res,422,{error:'DESTINATION_REQUIRED',message:'Nothing moved.'});
+ if(mod.money_out){const railBlocker=welcomeRailPreflightBlocker();if(railBlocker)return sendJson(res,409,{error:railBlocker.error,blockers:[railBlocker],preflight_blocked:true,settled_claimed:false,credited_minor_claimed:0,message:'Preflight blocked before any enrollment or reserve. Nothing moved.'});}
  let enrolled=null;if(routing){enrolled=enrollDestinationInRequest({kind:'external_bank_account',recipientName:String(body.recipient_name||'').slice(0,120),routingNumber:routing,accountNumber:account,accountType:'checking'});if(!enrolled)return sendJson(res,503,{error:'DESTINATION_ENCRYPTION_NOT_CONFIGURED'});}
  const welcome=welcomeAccount();if(mod.money_out&&welcome.balance_minor<amount)return sendJson(res,409,{error:'WELCOME_BALANCE_INSUFFICIENT',welcome_balance_minor:welcome.balance_minor,amount_minor:amount,message:'Nothing moved.'});
  const clearing=gmmNamedAccount('welcome-destination-clearing','Welcome destination external-account clearing','external_clearing');const now=new Date().toISOString();const ref='V27-'+cap.toUpperCase().replace(/_/g,'-')+'-'+id.slice(4,16).toUpperCase();
@@ -2162,10 +2201,14 @@ function welcomeRailPreflightBlocker(env = process.env) {
       selected_rail_adapter: null };
   const extOrig = externalOriginationView(welcomeInsideConfigEnv(env));
   const ownServiceSelected =
-    ['generic_bank_api', 'venmo_ach_direct_deposit']
-      .includes(config.adapter) &&
-    extOrig.selected_url_is_own_station_rail;
-  if (!extOrig.configured && ownServiceSelected)
+    ['generic_bank_api', 'venmo_ach_direct_deposit',
+     'ach_nacha_https', 'rtp_https', 'fednow_https',
+     'wire_https'].includes(config.adapter) &&
+    isOwnStationRailUrl(config.url, env);
+  // v59: the SELECTED adapter itself must be the outside
+  // carrier. Another configured carrier elsewhere does not
+  // rescue a send selected onto her own service.
+  if (ownServiceSelected)
     return { ...v36SendBlocker(
       'NO_EXTERNAL_ORIGINATION_CONFIGURED',
       'Not sent outside: no external origination transport ' +
@@ -2204,6 +2247,181 @@ function welcomeRailPreflightBlocker(env = process.env) {
     (companyGate ? config.nacha_company_id.exact_next_step : '')),
     missing_env_names: missing,
     selected_rail_adapter: config.adapter };
+}
+
+// v59 Welcome carrier connection: Welcome is outside; this is
+// the connection from Welcome to the outside carrier that
+// transmits to the receiving bank. Connected only on a bound
+// handshake from the carrier itself (HTTPS signed probe, Unit
+// customer+deposit fetch, pinned SFTP listing). Her own
+// services and inside-created values are never a carrier.
+// Handshake moves no money, claims no credit. Auto-connects on
+// PIN unlock and in the background worker when issued carrier
+// values exist; otherwise it reports the exact missing names.
+function welcomeCarrierState() {
+  const acct = welcomeAccount();
+  return acct.carrier_connection || null;
+}
+function welcomeCarrierView(env = process.env) {
+  const view = carrierConnectionView(welcomeInsideConfigEnv(env),
+    welcomeCarrierState());
+  // v60: show the architecture-filled slots beside the carrier
+  // state. Filled inside is not carrier acceptance: connected
+  // still requires the bound handshake, external settlement
+  // funding still requires the carrier's own reported balance.
+  try {
+    const slots = welcomeArchitectureSlotsView();
+    if (slots.filled_inside_app && slots.carrier_credentials) {
+      view.architecture_fill = {
+        carrier_credentials: slots.carrier_credentials,
+        settlement: { ...slots.settlement,
+          internal_settlement_available_minor:
+            welcomeAccount().balance_minor,
+          internal_funding_is_external_funding: false },
+        carrier_acceptance_claimed: false,
+        connected_claimed: view.connected };
+    } else {
+      view.architecture_fill = { filled_inside_app: false,
+        status: 'pending_owner_pin_unlock' };
+    }
+  } catch {}
+  return view;
+}
+let welcomeCarrierConnectInFlight = null;
+async function connectWelcomeCarrier({ force = false } = {}) {
+  if (welcomeCarrierConnectInFlight)
+    return welcomeCarrierConnectInFlight;
+  const run = (async () => {
+    const env = welcomeInsideConfigEnv();
+    const view = welcomeCarrierView();
+    if (view.connected && !force)
+      return { http: 200, connected: true, duplicate: true,
+        carrier: view,
+        message: 'Welcome carrier already connected; ' +
+          'handshake is fresh and bound to this carrier.' };
+    const sel = selectedCarrier(env);
+    const now = new Date().toISOString();
+    const acct = welcomeAccount();
+    if (!sel.external) {
+      acct.carrier_connection = {
+        state: 'not_connected', adapter: view.selected_adapter,
+        config_fingerprint: carrierConfigFingerprint(env),
+        last_probe_at: now,
+        last_probe_error: sel.reason,
+        money_moved: false };
+      saveRecords();
+      return { http: 409, connected: false,
+        error: 'NO_EXTERNAL_CARRIER_CONNECTED',
+        carrier: welcomeCarrierView(),
+        message: 'Not connected: no outside carrier is ' +
+          'configured and selected. Nothing was sent to her ' +
+          'own station as a substitute, no money moved. ' +
+          view.exact_next_step };
+    }
+    let result;
+    try {
+      if (sel.config.id === 'unit_ach') {
+        result = await probeUnitCarrier(process.env,
+          fetchKeepAlive);
+      } else if (sel.config.id === 'ach_nacha_sftp') {
+        result = await probeSftpCarrier(env);
+      } else {
+        const probe = buildCarrierProbe(env, {});
+        if (!probe.loopback_local_test_only)
+          await assertPublicHttpsUrl(probe.url);
+        const resp = await fetchKeepAlive(probe.url, {
+          method: 'POST', headers: probe.headers,
+          body: probe.body, timeoutMs: probe.timeout_ms });
+        let json = null;
+        try { json = JSON.parse(await resp.text() || '{}'); }
+        catch { json = null; }
+        result = !resp.ok
+          ? { ok: false, reason: 'CARRIER_PROBE_HTTP_' + resp.status }
+          : validateCarrierHandshake(json, {
+              probe_reference: probe.probe_reference,
+              adapter: probe.adapter });
+      }
+    } catch (e) {
+      result = { ok: false, reason: String((e && e.code) ||
+        (e && e.message) || 'CARRIER_PROBE_FAILED')
+        .slice(0, 80) };
+    }
+    if (!result.ok) {
+      acct.carrier_connection = {
+        state: 'configured_handshake_failed',
+        adapter: sel.config.id,
+        config_fingerprint: carrierConfigFingerprint(env),
+        last_probe_at: now, last_probe_error: result.reason,
+        money_moved: false };
+      saveRecords();
+      return { http: 502, connected: false,
+        error: result.reason, carrier: welcomeCarrierView(),
+        message: 'Carrier handshake did not verify (' +
+          result.reason + '). Not connected, no money moved, ' +
+          'nothing claimed.' };
+    }
+    acct.carrier_connection = {
+      state: 'connected', adapter: sel.config.id,
+      config_fingerprint: carrierConfigFingerprint(env),
+      carrier_reference: result.carrier_reference || null,
+      settlement_account_last4:
+        result.settlement_account_last4 || null,
+      settlement_available_minor:
+        Number.isSafeInteger(result.settlement_available_minor)
+          ? result.settlement_available_minor : null,
+      capabilities: result.capabilities || [],
+      connected_at: now, last_probe_at: now,
+      last_probe_error: null, money_moved: false };
+    saveRecords();
+    return { http: 200, connected: true,
+      carrier: welcomeCarrierView(),
+      message: 'Welcome is connected to the outside carrier; ' +
+        'handshake verified bound to this carrier. No money ' +
+        'moved by the handshake. Landing still requires ' +
+        'destination credit plus Welcome-signed bound evidence.' };
+  })();
+  welcomeCarrierConnectInFlight = run;
+  try { return await run; }
+  finally { welcomeCarrierConnectInFlight = null; }
+}
+async function handleWelcomeCarrier(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, { build: BUILD,
+    carrier: welcomeCarrierView() });
+}
+async function handleWelcomeCarrierConnect(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true)
+    return sendJson(res, 422,
+      { error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  const result = await connectWelcomeCarrier(
+    { force: body.force === true });
+  return sendJson(res, result.http, { build: BUILD, ...result });
+}
+// Background carrier worker: reconnect when the handshake goes
+// stale and poll submitted dispatches so status advances
+// without Lilith tapping anything. Polls never repost and
+// never settle; credit stays bound signed evidence. Free:
+// one unref interval in the same process, no paid worker.
+let welcomeCarrierWorker = null;
+function startWelcomeCarrierWorker() {
+  if (welcomeCarrierWorker) return welcomeCarrierWorker;
+  if (String(process.env.GMM_WELCOME_CARRIER_WORKER || '') === '0')
+    return null;
+  const ms = Math.min(3600000, Math.max(30000,
+    Number(process.env.GMM_WELCOME_CARRIER_POLL_MS) || 300000));
+  welcomeCarrierWorker = setInterval(() => {
+    (async () => {
+      const view = welcomeCarrierView();
+      if (view.selected_is_external_carrier && !view.connected)
+        await connectWelcomeCarrier();
+      await reconcileWelcomeDispatches(25);
+    })().catch(() => {});
+  }, ms);
+  if (welcomeCarrierWorker.unref) welcomeCarrierWorker.unref();
+  return welcomeCarrierWorker;
 }
 function welcomeClearingAccount(record) {
   return gmmNamedAccount(
@@ -4273,6 +4491,12 @@ function v35PendingGates(status) {
     exact_next_step: extOrigGate.exact_next_step,
     missing_env_names: extOrigGate.missing_env_names,
     endpoint: 'POST /v1/superwoman/welcome-send-out' });
+  const carrierGate = welcomeCarrierView();
+  if (!carrierGate.connected) gates.push({
+    gate: 'welcome_carrier_not_connected', status: 'pending',
+    exact_next_step: carrierGate.exact_next_step,
+    missing_env_names: carrierGate.missing_env_names,
+    endpoint: 'POST /v1/superwoman/welcome-carrier/connect' });
   if (!status.persistence.survives_deploy_restart) gates.push({
     gate: 'persistence_disk_not_mounted', status: 'pending',
     exact_next_step: 'Free persistence: ' +
@@ -4341,6 +4565,7 @@ function v36Preflight(status, pendingGates, activity) {
   const sendGateIds = ['gmm_numbers_not_entered',
     'welcome_numbers_not_entered', 'rail_transport_not_configured',
     'external_origination_not_configured',
+    'welcome_carrier_not_connected',
     'persistence_disk_not_mounted',
     'welcome_evidence_approver_url_not_configured',
     'destination_credit_pending_bound_evidence'];
@@ -4357,7 +4582,8 @@ function v36Preflight(status, pendingGates, activity) {
     if (gate === 'welcome_numbers_not_entered')
       return 'Add your Welcome bank account';
     if (gate === 'rail_transport_not_configured' ||
-        gate === 'external_origination_not_configured')
+        gate === 'external_origination_not_configured' ||
+        gate === 'welcome_carrier_not_connected')
       return 'Transfer setup needed';
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
@@ -7389,10 +7615,17 @@ async function handlePinUnlock(req, res) {
   let evidenceValues = null;
   try { evidenceValues = ensureWelcomeEvidenceValues(); }
   catch { evidenceValues = welcomeEvidenceValuesView(); }
+  let carrier = null;
+  try {
+    carrier = welcomeCarrierView();
+    if (carrier.selected_is_external_carrier && !carrier.connected)
+      connectWelcomeCarrier().catch(() => {});
+  } catch { carrier = null; }
   return sendJson(res, 200, { unlocked: true, ...issuePinSession(),
     build: BUILD, number_issuance: issuance,
     welcome_evidence_approver: welcomeApprover,
     evidence_values: evidenceValues,
+    welcome_carrier: carrier,
     welcome_holds_money: welcomeHolds });
 }
 const authFailures = new Map();
@@ -14327,11 +14560,11 @@ function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
       !v34DecryptedNumbers('welcome'))
     preBlockers.push(v36SendBlocker('WELCOME_NUMBERS_NOT_ENTERED',
       'Bind real Welcome routing + full account same-request first; blocked before any GMM-to-Welcome move or reserve.'));
-  if(preBlockers.length)return sendJson(res,409,{
+  if(preBlockers.length)return {http:409,payload:{
     error:preBlockers[0].error,blockers:preBlockers,
     preflight:v36Preflight(),preflight_blocked:true,
     settled_claimed:false,credited_minor_claimed:0,
-    message:'Preflight blocked this send before any move, reserve, or enrollment. Nothing moved.'});
+    message:'Preflight blocked this send before any move, reserve, or enrollment. Nothing moved.'}};
   const moved=moveGmmToWelcomeForPayout(amountMinor,idempotencyKey);
   if(moved.http)return moved;
   const welcome=moved.welcome;
@@ -14446,6 +14679,12 @@ async function handlePayoutCapabilitySendOut(req,res){
       idempotencyKey});
     return sendJson(res,result.http,result.payload);
   }
+  const railBlocker=welcomeRailPreflightBlocker();
+  if(railBlocker)return sendJson(res,409,{error:railBlocker.error,
+    blockers:[railBlocker],preflight:v36Preflight(),
+    preflight_blocked:true,settled_claimed:false,
+    credited_minor_claimed:0,
+    message:'Preflight blocked before any GMM-to-Welcome move, reserve, or enrollment. Nothing moved.'});
   const moved=moveGmmToWelcomeForPayout(amountMinor,idempotencyKey);
   if(moved.http)return sendJson(res,moved.http,moved.payload);
   const venmo=validateVenmoHandle(body.venmo_handle||'');
@@ -16842,6 +17081,12 @@ const server = http.createServer(async (req, res) => {
             ready_to_send_outside: pf.ready_to_send_outside,
             ready_to_spend_cards: pf.ready_to_spend_cards,
             blocker_gates: pf.blocker_gates,
+            welcome_carrier: (() => { const c =
+              welcomeCarrierView(); return { state: c.state,
+                connected: c.connected,
+                selected_adapter: c.selected_adapter,
+                selected_is_external_carrier:
+                  c.selected_is_external_carrier }; })(),
             preflight_endpoint:
               'GET /v1/superwoman/blueprint-v36/send' }; })(),
         dashboard: { page: 'GET /superwoman/dashboard',
@@ -17015,6 +17260,8 @@ const server = http.createServer(async (req, res) => {
         decodeURIComponent(rawPath.slice(
           '/v1/welcome/rail/status/'.length)));
     }
+    if (req.method === 'GET' && (pathname === '/v1/superwoman/welcome-carrier' || pathname === '/v1/welcome/carrier')) { return await handleWelcomeCarrier(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-carrier/connect') { return await handleWelcomeCarrierConnect(req, res); }
     if (req.method === 'GET' && pathname === '/v1/welcome/rail') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { build: BUILD, ...welcomeRailReadiness() });
@@ -17478,6 +17725,7 @@ server.timeout = 30000;
 if (require.main === module) {
   restoreStateSyncIfLocalEmpty().finally(() => {
   server.listen(PORT, () => {
+    startWelcomeCarrierWorker();
     console.log(`${SERVICE_NAME} listening on ${PORT}`);
     if (!process.env.GMM_WORKLOAD_IDENTITY) {
       console.log('WARNING: GMM_WORKLOAD_IDENTITY is not set; settlement routes fail closed (503).');
@@ -17502,6 +17750,8 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   welcomeFiveStepView, v34DispatchConfig,
   welcomeSetupReadiness, reconcileWelcomeDispatches,
   applyWelcomeRailAcknowledgement, welcomeInsideConfigEnv,
+  welcomeCarrierView, connectWelcomeCarrier,
+  startWelcomeCarrierWorker,
   queryGenericRailStatusForRecord,
   _records: () => records, _collections: () => collections,
   _setExternalPathwayForTest, validateVenmoHandle,

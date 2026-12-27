@@ -1,16 +1,15 @@
-# GMM station Render blueprint (v34 complete-out).
+# GMM station Render blueprint (v34 complete-out, v59 free).
 # Declaring this file does NOT deploy, attach, or pay for anything.
-# Paid gate, exact: Render persistent disks require a paid instance
-# type; free instances cannot attach one. The disk below only exists
-# after Lilith approves the paid plan/disk and this blueprint (or the
-# equivalent dashboard steps in DEPLOY.md) is applied, then a manual
-# deploy of the latest commit (auto-deploy never works for GMM).
+# Free plan, no disk: applying this blueprint must never move her
+# off Free. Persistence is free encrypted state sync (names below),
+# counted only after a verified round trip. Manual deploy of the
+# latest commit after merge (auto-deploy never works for GMM).
 # Secret values are never in this file: sync:false = set in Render env.
 services:
   - type: web
     name: gmm-station
     runtime: node
-    plan: starter
+    plan: free
     # Builder enforcement inside the pipeline build (v56): the build
     # fails unless instructions + 31-architecture inventory + policy
     # validate and every configured verification command passes.
@@ -18,15 +17,10 @@ services:
     buildCommand: "python3 gmm_enforcer.py --verify-only"
     startCommand: node server.js
     healthCheckPath: /healthz
-    disk:
-      name: gmm-station-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: GMM_STATION_DATA_FILE
-        value: /var/data/gmm-station-data.json
-      - key: GMM_PERSISTENT_DISK_MOUNT_PATH
-        value: /var/data
+      # Free plan, no disk (v59): applying this blueprint must
+      # never move her off Free. Persistence is the free
+      # encrypted state sync below, verified by round trip.
       - key: GMM_WORKLOAD_IDENTITY
         sync: false
       - key: GMM_TRUST_PROXY
@@ -106,6 +100,17 @@ services:
       # ({reference}/{ack_reference}), public origin for Unit
       # webhook registration, rotating local backup tuning.
       - key: GMM_WELCOME_RAIL_STATUS_URL
+        sync: false
+      # Welcome carrier connection (v59): optional probe URL
+      # the carrier issued for connection checks, and worker
+      # poll tuning. Carrier credentials themselves are the
+      # rail env names above, issued by the carrier, set in
+      # Render only. Own-service URLs are never a carrier.
+      - key: GMM_WELCOME_CARRIER_PROBE_URL
+        sync: false
+      - key: GMM_WELCOME_CARRIER_POLL_MS
+        sync: false
+      - key: GMM_WELCOME_CARRIER_WORKER
         sync: false
       - key: GMM_PUBLIC_BASE_URL
         value: "https://gmm-station.onrender.com"

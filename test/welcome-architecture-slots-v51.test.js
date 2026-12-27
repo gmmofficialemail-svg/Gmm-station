@@ -73,7 +73,7 @@ test('before unlock slots pending and rail gate present', () => {
 test('PIN unlock fills every slot inside, wired, masked', async () => {
   const [status, body] = await unlock();
   assert.equal(status, 200);
-  assert.equal(body.build, 'gmm-external-origination-v58');
+  assert.equal(body.build, 'gmm-architecture-carrier-settlement-v60');
   const slots = body.evidence_values.architecture_slots;
   assert.equal(slots.filled_inside_app, true);
   assert.equal(slots.company_id.filled, true);
