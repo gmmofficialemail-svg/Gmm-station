@@ -136,8 +136,9 @@ function cardProgramLifecycle({ program, cards = [],
     s.wallet_enrollment &&
     s.wallet_enrollment.status === 'enrolled' &&
     s.wallet_enrollment.token_reference);
-  const issuerComplete = has(env, 'GMM_ISSUER_AUTHORIZATION_REF') ||
-    authority.bin_assigned;
+  // A configured reference is not an issuer approval. No independent
+  // Visa/sponsor evidence verifier is wired into this lifecycle yet.
+  const issuerComplete = false;
   const binComplete = authority.bin_assigned;
   const credentialsComplete =
     authority.credentials_stand_in.complete;
