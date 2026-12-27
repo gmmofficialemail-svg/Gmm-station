@@ -596,7 +596,7 @@ function hashPin(pin, salt, env) {
   return crypto.scryptSync(pepper + ':' + pin, salt, 32)
     .toString('hex');
 }
-/* Generates a fresh six-digit PIN with a cryptographically secure RNG.
+/* Generates a fresh four-digit PIN with a cryptographically secure RNG.
  * Only the salted scrypt hash is stored; pin_once is returned once to the
  * owner-authenticated caller and must never be logged or persisted. */
 function setCardPin({ cards, id, env = process.env,
@@ -605,7 +605,7 @@ function setCardPin({ cards, id, env = process.env,
   if (!card) {
     return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
   }
-  const pin = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const pin = String(crypto.randomInt(0, 10000)).padStart(4, '0');
   const salt = crypto.randomBytes(16).toString('hex');
   card.pin = { salt, hash: hashPin(pin, salt, env), tries: 0,
     locked: false, set_at: new Date().toISOString() };
@@ -613,7 +613,7 @@ function setCardPin({ cards, id, env = process.env,
   save();
   return { http: 200, payload: { card_id: card.id,
     card_last4: card.card_last4, pin_set: true,
-    pin_once: pin, pin_length: 6, pin_stored_plaintext: false } };
+    pin_once: pin, pin_length: 4, pin_stored_plaintext: false } };
 }
 
 /*
