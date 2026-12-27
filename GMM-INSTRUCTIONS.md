@@ -22,8 +22,9 @@ below is removed, the enforcement gate blocks.
 - Route: GMM inside -> Welcome to Any and Everything Banking outside ->
   destination.
 - Three big bosses: GMM inside, Superwoman controls everything, Welcome
-  outside. Welcome was one station worker promoted to external bank;
-  14 station workers remain. Stations/arms use the passive-income
+  outside. All 15 station-to-ledger mappings are preserved
+  (map slot 15): 14 working station arms remain and 1 mapping is
+  Welcome. Stations/arms use the passive-income
   architecture: grab money 90 minutes, rest 90, collect to the
   ledger/account, which holds/records until Superwoman sends/chooses.
   Stations are funders; GMM processes after they give it.
@@ -47,6 +48,9 @@ below is removed, the enforcement gate blocks.
 - Inventory: `gmm-architectures.json` (exactly the counted 31, from
   `architecture/src/architecture-manifest.js`). Supplemental components
   are not counted architectures.
+- Unit, PayPal and Stripe are replaced by GMM architecture
+  slots; they are not providers, processors or rails in this
+  build. PayPal/Venmo may only be recipient destinations.
 - No payment processor and no standard/static keys. GMM processes
   inside with dynamic identity. PayPal, Increase, banks, and card
   networks are capability sources to copycat, not partners, not her

@@ -140,7 +140,8 @@ test('records replay-safe; readiness only on established',
 
 test('endpoints inside only; gate named; no money',
   async () => {
-    const root = await (await fetch(base + '/')).json();
+    const root = await (await fetch(base + '/',
+      { headers: auth() })).json();
     assert.equal(root.build,
       'gmm-carrier-auto-establish-v63');
     assert.ok(root.readiness.blocker_gates.includes(

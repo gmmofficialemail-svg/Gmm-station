@@ -27,7 +27,9 @@
 // body and its wiring to brain and heart. One architecture may also
 // serve in several places (spaces); primary place is where it sits.
 const BODY_ARCHITECTURES = Object.freeze([
-  ['01', 'Increase Superwoman architecture', 'organs', 'capability intake'],
+  ['01', 'Increase Superwoman architecture', 'organs',
+    'GMM banking/provider capability (Increase is a legacy ' +
+    'registry label only, not a provider)'],
   ['02', 'No payment processor', 'organs', 'GMM processes inside'],
   ['03', 'No static keys', 'organs', 'dynamic identity'],
   ['04', 'Sponsorship integration', 'organs', 'outside connection slot'],
@@ -67,8 +69,9 @@ const BODY_ARCHITECTURES = Object.freeze([
   under: 'Superwoman',
 })));
 
-// Arms: the station workers. 15 original, 1 converted to Welcome
-// (outside, in the pathway out), 14 remain working. Catalog names
+// Arms: the station workers. Map slot 15 preserves all 15
+// station-to-ledger mappings; 1 mapping is Welcome (outside, in
+// the pathway out) and 14 arms remain working. Catalog names
 // are preserved from her original source; which named station was
 // converted is not recorded, so no name is invented as removed.
 const STATION_CATALOG_NAMES = Object.freeze([
@@ -116,6 +119,7 @@ function armsView(at = new Date()) {
   return {
     role: 'arms_station_workers',
     stations_original: 15,
+    station_mappings_preserved: 15,
     converted_to_welcome: 1,
     workers_remaining: WORKERS_REMAINING,
     catalog_names_preserved: [...STATION_CATALOG_NAMES],

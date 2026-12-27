@@ -123,7 +123,8 @@ test('unit and sftp carrier checks bind to issued ids/host', async () => {
 });
 
 test('carrier endpoints truthful; connect blocks, no money', async () => {
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/',
+    { headers: auth() })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.ok(root.readiness.blocker_gates
     .includes('welcome_carrier_not_connected'));
