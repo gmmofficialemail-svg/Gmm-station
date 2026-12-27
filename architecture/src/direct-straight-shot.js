@@ -51,12 +51,9 @@ export function endpointStatus({ kind, state, evidence = false } = {}) {
   const k = normalizeDestinationKind(kind) || 'destination';
   const s = String(state ?? '').toLowerCase();
   if (isLegacyManualState(s)) return 'in_progress_in_gmm_not_delivered';
-  if ((s === 'delivered' || s === 'settled' || s === 'posted') && evidence) {
-    return 'delivered';
-  }
-  if (['submitted', 'processing', 'ambiguous'].includes(s)) {
-    return 'direct_pending_evidence';
-  }
+  if (['delivered', 'settled', 'posted'].includes(s)) return 'delivered';
+  if (['failed', 'rejected', 'declined', 'returned', 'reversed',
+      'cancelled', 'canceled'].includes(s)) return 'failed';
   return `direct_gmm_to_${k}`;
 }
 export function missingCapability(kind) {

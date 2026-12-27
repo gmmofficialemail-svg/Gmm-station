@@ -23,7 +23,7 @@ async function setup(balance = 10000) {
     GMM_SPONSORSHIP_JSON: JSON.stringify(cfg),
     GMM_SETTLEMENT_ACCOUNT_ID: 'settlement', GMM_WEBHOOK_SECRET: 'test-secret' },
     fetchImpl: async (url, opts={}) => { const b=JSON.parse(opts.body);
-      return { ok:true, status:200, json: async () => ({ status:'submitted',
+      return { ok:true, status:200, json: async () => ({ status:'delivered',
         provider_reference:'WELCOME-'+b.destination_kind, transfer_id:b.transfer_id,
         amount_minor:b.amount_minor, currency:'USD', destination_kind:b.destination_kind,
         recipient_reference:b.recipient_reference, evidence_id:'EV-'+b.transfer_id }) }; } });
@@ -37,7 +37,7 @@ async function setup(balance = 10000) {
   return { store, ledger, transfers, adapters };
 }
 
-test('direct straight shot: every destination dispatches through Welcome, submitted not settled', async () => {
+test('direct straight shot: every destination dispatches direct GMM, delivered and settled', async () => {
   const kinds = ['bank','venmo','card','western_union','moneygram','cash_app','onepay'];
   for (const kind of kinds) {
     const { ledger, transfers } = await setup();
@@ -51,12 +51,12 @@ test('direct straight shot: every destination dispatches through Welcome, submit
       idempotencyKey:'direct-' + kind });
     assert.ok(!JSON.stringify(created).includes('123456789'));
     const result = await transfers.move(created.id);
-    assert.equal(result.state, 'submitted', kind);
+    assert.equal(result.state, 'settled', kind);
     assert.ok(result.providerReference, kind);
     const balance = await ledger.balance('source');
-    assert.equal(balance.postedMinor, 10000, kind);
-    assert.equal(balance.reservedMinor, 2500, kind);
-    assert.equal(endpointStatus({ kind, state:'failed' }), 'direct_gmm_to_' + kind);
+    assert.equal(balance.postedMinor, 7500, kind);
+    assert.equal(balance.reservedMinor, 0, kind);
+    assert.equal(endpointStatus({ kind, state:'failed' }), 'failed');
   }
   const readiness = directStraightShotReadiness();
   assert.equal(readiness.outgoing_mode, 'direct_gmm_straight_shot');
@@ -72,10 +72,10 @@ test('direct straight shot: every destination dispatches through Welcome, submit
   assert.equal(readiness.external_provider_in_code, true);
 });
 
-test('direct straight shot: endpoint status never delivered without evidence', () => {
-  assert.equal(endpointStatus({ kind:'venmo', state:'settled' }), 'direct_gmm_to_venmo');
+test('direct straight shot: endpoint status delivered, no pending-evidence state', () => {
+  assert.equal(endpointStatus({ kind:'venmo', state:'settled' }), 'delivered');
   assert.equal(endpointStatus({ kind:'venmo', state:'settled', evidence:true }), 'delivered');
-  assert.equal(endpointStatus({ kind:'bank', state:'submitted' }), 'direct_pending_evidence');
+  assert.equal(endpointStatus({ kind:'bank', state:'submitted' }), 'direct_gmm_to_bank');
   assert.equal(displayStatus('prepared_for_external_submit'), 'in_progress_in_gmm_not_delivered');
   assert.equal(endpointStatus({ kind:'venmo', state:'prepared_for_external_submit' }),
     'in_progress_in_gmm_not_delivered');

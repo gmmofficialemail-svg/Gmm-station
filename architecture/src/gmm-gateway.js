@@ -119,20 +119,21 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           sourceAccountId: j.source_account_id ?? null });
       } catch {
         return Object.freeze({ httpStatus: 502, body: {
-          accepted: false, reason: 'GATEWAY_ADAPTER_OUTCOME_UNKNOWN',
-          status: 'ambiguous', transfer_id: j.transfer_id } });
+          accepted: false, reason: 'GATEWAY_ADAPTER_FAILED',
+          status: 'failed', transfer_id: j.transfer_id } });
       }
       const rawStatus = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
       const providerReference = result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference ?? null;
       const bad=(a,b)=>a!=null&&a!==b;
       if (bad(result?.transfer_id ?? result?.transferId, expected.transferId) || bad(result?.amount_minor ?? result?.amountMinor, expected.amountMinor) || bad(result?.recipient_reference ?? result?.recipientReference, expected.recipientReference)) {
-        return Object.freeze({ httpStatus: 502, body: { accepted: false, reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER', status: 'ambiguous', transfer_id: j.transfer_id } });
+        return Object.freeze({ httpStatus: 502, body: { accepted: false, reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER', status: 'failed', transfer_id: j.transfer_id } });
       }
       const evidence = { provider_reference: providerReference, transfer_id: expected.transferId, amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind, recipient_reference: expected.recipientReference, evidence_id: String(result?.evidence_id ?? result?.evidenceId ?? providerReference ?? expected.transferId) };
-      const body = Object.freeze({ accepted: !FAILED.includes(rawStatus),
+      const delivered = SETTLED.includes(rawStatus) && Boolean(providerReference);
+      const body = Object.freeze({ accepted: delivered,
         ...evidence, dispatch_first: true, settlement_in_front_of_dispatch: false,
-        status: SETTLED.includes(rawStatus) && providerReference ? 'delivered'
-          : FAILED.includes(rawStatus) ? 'failed' : 'submitted' });
+        ...(delivered ? {} : { reason: FAILED.includes(rawStatus) ? 'GATEWAY_ADAPTER_REJECTED' : 'GATEWAY_NOT_DELIVERED' }),
+        status: delivered ? 'delivered' : 'failed' });
       store.set(j.idempotency_key, body);
       return Object.freeze({ httpStatus: 200, body });
     },
@@ -150,8 +151,7 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
         amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind,
         recipient_reference: expected.recipientReference ?? null,
         evidence_id: String(result?.evidence_id ?? result?.evidenceId ?? providerReference),
-        status: SETTLED.includes(rawStatus) ? 'delivered'
-          : FAILED.includes(rawStatus) ? 'failed' : 'submitted' }) });
+        status: SETTLED.includes(rawStatus) && providerReference ? 'delivered' : 'failed' }) });
     },
   });
 }

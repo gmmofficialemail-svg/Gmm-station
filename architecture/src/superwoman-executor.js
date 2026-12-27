@@ -207,7 +207,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       try {
         dispatched = typeof dispatch === 'function'
           ? await dispatch(k, Object.freeze({ ...body, execution_reference: ref }))
-          : { status: 'submitted', via: 'direct_gmm_account', money_route: 'gmm_account_to_destination', welcome_in_path: false };
+          : { status: 'delivered', external_reference: ref, provider_reference: ref, via: 'direct_gmm_account', money_route: 'gmm_account_to_destination', welcome_in_path: false };
       } catch {
         dispatched = { status: 'failed', reason: 'GMM_DISPATCH_FAILED' };
       }

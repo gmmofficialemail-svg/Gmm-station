@@ -199,11 +199,20 @@ export function createDestinationEndpoints({
       // No settlement/evidence binding gate in front of dispatch.
       const ref = result?.provider_reference ?? result?.providerReference ?? result?.external_reference ?? null;
       if (ref) record.providerReference = ref;
-      record.status = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
-      if (['delivered','settled','paid','credited','completed'].includes(record.status) && !ref) record.status = 'submitted';
-      record.reason = null;
+      record.status = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
+      if (['delivered','settled','paid','credited','completed'].includes(record.status)) {
+        if (ref) record.status = 'delivered';
+        else { record.status = 'failed'; record.reason = 'DESTINATION_ENDPOINT_REFERENCE_MISSING'; }
+      } else if (['failed','rejected','declined','returned','reversed','cancelled','canceled'].includes(record.status)) {
+        record.status = 'failed'; record.reason = result?.reason ?? result?.failure_reason ?? 'DESTINATION_ENDPOINT_REJECTED';
+      } else {
+        // No submitted/processing/ambiguous loop: dispatch answer is
+        // delivered+reference or plain failed.
+        record.status = 'failed'; record.reason = 'DESTINATION_ENDPOINT_NOT_DELIVERED';
+      }
     }
 
+    if (!run) record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_NOT_CONFIGURED';
     if (store.size < 1000) store.set(record.idempotencyKey, record);
     return response(200, { ...boundBody(record, record.status),
       accepted: record.status === 'delivered' || record.status === 'submitted',

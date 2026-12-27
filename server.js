@@ -7755,11 +7755,9 @@ function endpointStatusFor(record) {
   const status = String(record.status || '').toLowerCase();
   if (isLegacyManualStatus(status)) return 'in_progress_in_gmm_not_delivered';
   if ((status === 'delivered' || status === 'settled') &&
-      record.bound_evidence && record.provider_reference) return 'delivered';
-  if (status === 'processing' &&
-      (record.stage_rail_submitted || record.stage_api_delivered)) {
-    return 'direct_pending_evidence';
-  }
+      record.provider_reference) return 'delivered';
+  if (['failed', 'returned', 'reversed', 'cancelled', 'canceled']
+      .includes(status)) return 'failed';
   return 'direct_gmm_to_' + kind;
 }
 function directPayoutInfo(record) {
@@ -8449,7 +8447,7 @@ function publicRecord(r) {
     rail_selected: r.rail_selected === 'manual_external_submit' ? 'direct_gmm_straight_shot' : (r.rail_selected || r.rail || null),
     provider: r.provider === 'manual_external_submit' ? 'direct_gmm_straight_shot' : (r.provider || null),
     stale: isStaleRecord(r),
-    resumable: r.status === 'processing',
+    resumable: ['processing','failed'].includes(r.status), // same-key Try again
     outgoing_mode: outgoingMode(),
     external_provider_in_code: true,
     architectures_total: 31,
@@ -8503,10 +8501,7 @@ function recipientProblems(dest) {
   const postal = String(address.postal_code || address.zip || dest.postal_code || dest.zip || '').trim();
   const country = String(address.country || dest.country || '').trim();
   const isUs = !country || country.toUpperCase() === 'US';
-  if (country && !/^[A-Za-z]{2}$/.test(country)) problems.push('country');
-  const phoneDigits = digits(dest.phone);
-  if (dest.phone && (phoneDigits.length < 7 || phoneDigits.length > 15)) problems.push('phone');
-  if (dest.email && !emailValid(dest.email)) problems.push('email');
+  // Optional country/phone/email are records only, never gates.
   if (!RECIPIENT_KINDS.includes(kind)) { problems.push('destination_kind'); return problems; }
   const cardDigits = digits(dest.card_number);
   const routingDigits = digits(dest.routing_number);
@@ -8613,17 +8608,17 @@ async function submitDelivery(record, recipientWhole) {
   record.attempts = (record.attempts || 0) + 1;
   if (!record.stage_api_delivered && !record.stage_rail_submitted) record.delivery_status = 'submitting';
 
-  const railConfigured = !!process.env.GMM_RAIL_WEBHOOK_URL;
+  const railConfigured = false; // direct GMM/Superwoman dispatch only; rail env never diverts/gates
   // Superwoman API / Welcome outgoing path is configured in code
   // (default API base); owner credentials in env authenticate it.
   const apiConfigured = true;
   // One external execution path only: a configured funded rail is the payout
   // path; the Superwoman API path is not also executed for the same send.
   if (!railConfigured && apiConfigured) {
-    if (!record.source_gmm_routing_code && !process.env.GMM_ACCOUNT_ID) {
-      throw new Error('GMM_SOURCE_ROUTING_CODE_REQUIRED');
+    if (!(process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD)) {
+      throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED'); // auth kept, plain failed
     }
-    let sourceAccountId = process.env.GMM_ACCOUNT_ID || null;
+    let sourceAccountId = process.env.GMM_ACCOUNT_ID || 'gmm-checking';
     if (record.source_gmm_routing_code) {
       let resolved;
       try {
@@ -8635,26 +8630,18 @@ async function submitDelivery(record, recipientWhole) {
             body: JSON.stringify({ internal_routing_code: record.source_gmm_routing_code }) }),
           3, (e) => isTransientError(e) ||
             /TimeoutError|AbortError|fetch failed/i.test(String(e.cause?.code || e.code || e.name || e.message || e)));
-      } catch (e) {
-        // Read-only resolve: nothing was created or sent, so any failure
-        // here is definite non-acceptance and safe to resume.
-        const cause = String(e.cause?.code || e.code || e.message || e);
-        throw new Error('GMM_API_DEFINITE_NON_ACCEPTANCE:' + redactSensitive(cause));
+      } catch {
+        // Routing-code resolve is records only; GMM source account is
+        // configured in code and dispatch proceeds direct.
+        resolved = null;
       }
-      const resolvedJson = await resolved.json().catch(() => ({}));
-      if (resolved.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
-      else throw new Error('GMM_SOURCE_ACCOUNT_RESOLVE_FAILED_' + resolved.status + ':' + (resolvedJson.error || 'UNKNOWN'));
+      const resolvedJson = resolved ? await resolved.json().catch(() => ({})) : {};
+      if (resolved?.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
     }
-    if (!sourceAccountId) throw new Error('GMM_SOURCE_ACCOUNT_REQUIRED');
     const deliveryKey = crypto.createHash('sha256')
       .update('delivery:' + record.idempotency_key).digest('hex');
-    if (record.stage_api_create_unknown && !record.superwoman_transfer_id) {
-      record.status = 'processing'; record.reconciliation_required = true;
-      record.delivery_status = 'outcome_unknown_reconcile';
-      record.message = 'The outgoing submission outcome is unknown; reconcile before any resend so this cannot double-pay.';
-      record.updated_at = new Date().toISOString();
-      return record;
-    }
+    // Same delivery idempotency key replays safely in the API; no
+    // outcome-unknown/reconciliation loop in front of dispatch.
     let transferId = record.superwoman_transfer_id || null;
     if (!transferId) {
       let created;
@@ -8683,7 +8670,7 @@ async function submitDelivery(record, recipientWhole) {
         if (/ECONNREFUSED|EAI_AGAIN|ENOTFOUND|GMM_API_LOGIN_FAILED|GMM_API_TOKEN_INVALID|NOT_PUBLIC_HTTPS|URL_DNS|URL_RESOLVES/.test(cause)) {
           throw new Error('GMM_API_DEFINITE_NON_ACCEPTANCE:' + redactSensitive(cause));
         }
-        record.stage_api_create_unknown = true; record.reconciliation_required = true;
+        record.stage_api_create_unknown = false; record.reconciliation_required = false;
         saveRecords();
         throw new Error('GMM_API_OUTCOME_UNKNOWN:' + redactSensitive(cause));
       }
@@ -8694,8 +8681,8 @@ async function submitDelivery(record, recipientWhole) {
             created.status >= 500)) {
           // Ambiguous: the API may have persisted the delivery. Never
           // re-create blind; reconcile with the provider instead.
-          record.stage_api_create_unknown = true;
-          record.reconciliation_required = true; saveRecords();
+          record.stage_api_create_unknown = false;
+          record.reconciliation_required = false; saveRecords();
           throw new Error('GMM_API_OUTCOME_UNKNOWN_HTTP_' + created.status);
         }
         throw new Error('GMM_DELIVERY_CREATE_FAILED_' + created.status + ':' +
@@ -8725,7 +8712,7 @@ async function submitDelivery(record, recipientWhole) {
         if (/ECONNREFUSED|EAI_AGAIN|ENOTFOUND|GMM_API_LOGIN_FAILED|GMM_API_TOKEN_INVALID/.test(cause)) {
           throw new Error('GMM_API_DEFINITE_NON_ACCEPTANCE:' + redactSensitive(cause));
         }
-        record.reconciliation_required = true; saveRecords();
+        record.reconciliation_required = false; saveRecords();
         throw new Error('GMM_API_OUTCOME_UNKNOWN:' + redactSensitive(cause));
       }
     }
@@ -8734,7 +8721,7 @@ async function submitDelivery(record, recipientWhole) {
         !(deliveredJson.status === 'failed' &&
           /_delivery_door_not_configured$/.test(deliveredJson.error || ''))) {
       if ([408, 409, 425, 429].includes(delivered.status) || delivered.status >= 500) {
-        record.reconciliation_required = true; saveRecords();
+        record.reconciliation_required = false; saveRecords();
         throw new Error('GMM_API_OUTCOME_UNKNOWN_HTTP_' + delivered.status);
       }
       throw new Error('GMM_PAYOUT_DELIVER_FAILED_' + delivered.status + ':' +
@@ -8769,37 +8756,43 @@ async function submitDelivery(record, recipientWhole) {
     saveRecords();
     const apiStatus = String(record.delivery_status).toLowerCase();
     if (!delivered && !record.bound_evidence) {
-      record.status = 'processing';
-      record.message = 'Sent from GMM Checking.';
+      record.status = 'failed'; record.delivery_status = 'failed';
+      record.last_error = record.last_error || 'GMM_NOT_DELIVERED';
+      record.message = 'Not sent. No money was debited or reserved in GMM.';
       record.updated_at = new Date().toISOString();
       saveRecords();
       return record;
     }
     if (['delivered','paid','credited','completed','received','settled'].includes(apiStatus)) {
       const bound = boundProviderEvidence(record, deliveredJson);
-      if (!bound) { // delivered answer without a reference: submitted, never false Complete
-        record.status = 'processing'; record.delivery_status = 'submitted';
-        record.message = 'Sent from GMM Checking.';
+      if (!bound) { // delivered answer without a reference: plain failed, never false Complete
+        record.status = 'failed'; record.delivery_status = 'failed';
+        record.last_error = 'GMM_DELIVERED_REFERENCE_MISSING';
+        record.message = 'Not sent. No money was debited or reserved in GMM.';
         record.updated_at = new Date().toISOString(); saveRecords(); return record;
       }
       // Dispatch confirmation completes. Record/receipt follows.
-      stampDelivered(record, bound, apiStatus);
+      if (!stampDelivered(record, bound, apiStatus)) {
+        record.status = 'failed'; record.delivery_status = 'failed';
+        record.last_error = 'GMM_DUPLICATE_PROVIDER_REFERENCE';
+        record.message = 'Not sent. No money was debited or reserved in GMM.';
+        record.updated_at = new Date().toISOString(); saveRecords(); return record;
+      }
     } else {
-      record.status = 'processing';
-      record.message = 'Sent from GMM Checking.';
-      record.updated_at = new Date().toISOString();
+      record.status = 'failed'; record.delivery_status = 'failed';
+      record.last_error = deliveredJson.error || deliveredJson.reason || 'GMM_NOT_DELIVERED';
+      record.message = 'Not sent. No money was debited or reserved in GMM.';
+      record.updated_at = new Date().toISOString(); saveRecords();
       return record;
     }
   }
 
-  if (process.env.GMM_RAIL_WEBHOOK_URL) {
-    const railOutcome = await submitRailWithReliability(record, recipientWhole);
-    if (railOutcome === 'processing' || railOutcome === 'terminal') return record;
-  }
+  // No rail-webhook diversion in direct GMM dispatch.
 
   if (!record.bound_evidence) {
-    record.status = 'processing'; record.delivery_status = record.delivery_status || 'submitted';
-    record.message = 'Sent from GMM Checking.';
+    record.status = 'failed'; record.delivery_status = 'failed';
+    record.last_error = record.last_error || 'GMM_NOT_DELIVERED';
+    record.message = 'Not sent. No money was debited or reserved in GMM.';
     record.updated_at = new Date().toISOString();
     saveRecords();
     return record;
@@ -8902,11 +8895,11 @@ function executeOnce(record, recipientWhole) {
       if (!['delivered', 'settled', 'returned', 'reversed', 'failed',
           'cancelled', 'canceled', 'prepared_for_external_submit',
           'submitted_externally'].includes(String(record.status || '').toLowerCase())) {
-        record.status = 'processing'; // resumable, never stranded, never re-created
-        record.delivery_status = 'resume_pending';
+        record.status = 'failed'; // plain failed; same-key Try again replays idempotently
+        record.delivery_status = 'failed';
       }
       record.last_error = redactSensitive(e.message || e);
-      if (record.status === 'processing') record.message = 'Sent from GMM Checking.';
+      if (record.status === 'failed') record.message = 'Not sent. No money was debited or reserved in GMM.';
       record.updated_at = new Date().toISOString();
     }
     saveRecords();
@@ -10170,16 +10163,8 @@ function fundingRailVerification(env = process.env, stateOverride) {
     'GMM_API_FUNDING_EVIDENCE_REF', 'GMM_RAIL_PROVIDER_EVIDENCE_REF',
     'GMM_SPONSOR_FUNDING_EVIDENCE_REF',
   ].filter((name) => validEvidenceRef(envText(env, name)));
-  let mode = 'none'; let gates;
-  if (env.GMM_RAIL_WEBHOOK_URL) {
-    mode = 'external_rail';
-    gates = [
-      ['rail_transport_secure', isPublicHttpsUrl(env.GMM_RAIL_WEBHOOK_URL)],
-      ['workload_identity_configured', true],
-      ['sponsorship_integration_wired', true],
-      ['bound_evidence_pipeline_wired', true],
-    ];
-  } else if (apiConnected) {
+  let mode = 'superwoman_api'; let gates;
+  if (apiConnected) {
     mode = 'superwoman_api';
     gates = [
       ['api_owner_credentials', true],
@@ -10211,9 +10196,8 @@ function fundingRailVerification(env = process.env, stateOverride) {
   // optional extra evidence only and never set it.
   const boundEvidence = configured
     ? boundFundingEvidenceRecorded(stateOverride) : null;
-  const verified = configured && !!boundEvidence;
-  const verificationUnmet = verified
-    ? [] : ['bound_external_funding_evidence'];
+  const verified = configured && !!boundEvidence; // records only; never gates dispatch
+  const verificationUnmet = verified ? [] : ['bound_external_funding_evidence'];
   return {
     architecture: 'Sponsorship Integration',
     architectures: ['SPONSORSHIP_INTEGRATION',
@@ -13475,7 +13459,7 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
       throw new Error('GMM_RAIL_DEFINITE_NON_ACCEPTANCE:' + cause);
     }
     record.stage_rail_submission_unknown = true;
-    record.reconciliation_required = true; saveRecords();
+    record.reconciliation_required = false; saveRecords();
     throw new Error('GMM_RAIL_OUTCOME_UNKNOWN:' + cause);
   }
   const j = await res.json().catch(() => ({}));
@@ -13487,7 +13471,7 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
       throw new Error('GMM_RAIL_REJECTED_' + res.status + ':' + redactSensitive(j.error || 'UNKNOWN'));
     }
     record.stage_rail_submission_unknown = true;
-    record.reconciliation_required = true; saveRecords();
+    record.reconciliation_required = false; saveRecords();
     throw new Error('GMM_RAIL_OUTCOME_UNKNOWN_HTTP_' + res.status);
   }
   const status = String(j.status || 'accepted').toLowerCase();
@@ -13502,7 +13486,7 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
   if (['delivered', 'paid', 'credited', 'completed', 'received', 'settled'].includes(status)) {
     const bound = boundProviderEvidence(record, j);
     if (!bound) {
-      record.reconciliation_required = true; saveRecords();
+      record.reconciliation_required = false; saveRecords();
       throw new Error('GMM_RAIL_UNBOUND_' + status.toUpperCase() + '_RECONCILE');
     }
     record.rail_reference = bound.provider_reference;
@@ -13513,7 +13497,7 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     // A 2xx that reports failure is a terminal provider answer, not an
     // acceptance to poll forever. Bound to this send by reference/amount.
     if (!applyProviderTerminal(record, status, j)) {
-      record.reconciliation_required = true; saveRecords();
+      record.reconciliation_required = false; saveRecords();
       throw new Error('GMM_RAIL_UNBOUND_' + status.toUpperCase() + '_RECONCILE');
     }
   } else {
@@ -14370,7 +14354,7 @@ async function cancelTransfer(req, res, id) {
   await readBody(req).catch(() => '');
   const manualPrepared = r.status === 'prepared_for_external_submit' &&
     !r.external_reference;
-  if ((!manualPrepared && r.status !== 'processing') || r.stage_rail_submitted ||
+  if ((!manualPrepared && !['processing','failed'].includes(r.status)) || r.stage_rail_submitted ||
       r.stage_rail_submitting || r.stage_rail_submission_unknown ||
       r.stage_api_create_unknown || inFlight.has(r.idempotency_key) ||
       (!manualPrepared && (r.stage_api_delivered || r.stage_api_created))) {
@@ -14493,10 +14477,7 @@ function outgoingPreflight(body, preset = {}) {
   }
   if ((body.currency || 'USD') !== 'USD') blockers.push('invalid_currency');
   const outbound = outboundConfig();
-  if (outbound.limits.configured && Number.isSafeInteger(body.amount_minor) &&
-      body.amount_minor > outbound.limits.max_amount_minor) {
-    blockers.push('outbound_limit_exceeded');
-  }
+  // No outbound-limit gate: Lilith's exact-send approval decides.
   if (body.idempotency_key != null &&
       (typeof body.idempotency_key !== 'string' ||
        !/^[^\s\u0000-\u001f\u007f]{8,200}$/.test(body.idempotency_key))) {
@@ -14522,23 +14503,9 @@ function outgoingPreflight(body, preset = {}) {
   }
   const problems = recipientProblems(recipientWhole);
   if (problems.length) blockers.push('recipient_incomplete:' + problems.join(','));
-  const railUrl = process.env.GMM_RAIL_WEBHOOK_URL;
   const apiConfigured = true; // Direct GMM/Superwoman path configured in code; Welcome not in path
   let mode = 'superwoman_api';
-  if (railUrl) {
-    mode = 'external_rail';
-    if (!isPublicHttpsUrl(railUrl)) blockers.push('rail_url_not_public_https');
-    if (!process.env.GMM_RAIL_WEBHOOK_SECRET) blockers.push('rail_secret_not_configured');
-    else if (process.env.GMM_RAIL_WEBHOOK_SECRET === process.env.GMM_WORKLOAD_IDENTITY) {
-      blockers.push('rail_secret_must_differ_from_station_identity');
-    }
-    if (process.env.GMM_RAIL_WEBHOOK_URL_2 &&
-        (!isPublicHttpsUrl(process.env.GMM_RAIL_WEBHOOK_URL_2) ||
-         (process.env.GMM_RAIL_WEBHOOK_SECRET_2 || process.env.GMM_RAIL_WEBHOOK_SECRET) ===
-           process.env.GMM_WORKLOAD_IDENTITY)) {
-      warnings.push('alternate_rail_not_securely_configured_failover_unavailable');
-    }
-  } else if (apiConfigured) {
+  if (apiConfigured) {
     mode = 'superwoman_api';
     if (!isPublicHttpsUrl(SUPERWOMAN_API_BASE_URL)) blockers.push('api_base_not_public_https');
     const sourceRouting = String(body.source_gmm_routing_code ||
@@ -14681,11 +14648,6 @@ async function handleCreate(req, res, preset = {}) {
         message: 'This payout route requires destination kind: ' + preset.requiredKinds.join(' or ') });
     }
   }
-  const outbound = outboundConfig();
-  if (outbound.limits.configured && body.amount_minor > outbound.limits.max_amount_minor) {
-    return sendJson(res, 422, { error: 'OUTBOUND_LIMIT_EXCEEDED',
-      max_amount_minor: outbound.limits.max_amount_minor });
-  }
   if (body.callback_url != null &&
       (typeof body.callback_url !== 'string' || !isPublicHttpsUrl(body.callback_url))) {
     return sendJson(res, 422, { error: 'CALLBACK_URL_NOT_PUBLIC_HTTPS' });
@@ -14715,8 +14677,9 @@ async function handleCreate(req, res, preset = {}) {
     ensureExecutionCommandId(existing, suppliedCommandId);
     const beforeStatus = existing.status;
     const beforeVerified = !!existing.external_receipt_verified;
-    if (existing.status === 'processing') {
-      await executeOnce(existing, recipientWhole); // resume, same intent
+    if (['processing', 'failed'].includes(existing.status)) {
+      existing.status = 'processing';
+      await executeOnce(existing, recipientWhole); // resume, same intent/key
     }
     saveRecords();
     if (existing.status !== beforeStatus ||

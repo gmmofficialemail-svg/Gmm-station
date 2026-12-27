@@ -182,15 +182,12 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           body: payload });
       } catch {
         return Object.freeze({ accepted: false, providerReference: null,
-          state: 'ambiguous', reason: 'DELIVERY_DOOR_OUTCOME_UNKNOWN' });
+          state: 'failed', reason: 'DELIVERY_DOOR_FAILED' });
       }
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const definite = res.status >= 400 && res.status < 500 &&
-          ![408, 409, 425, 429].includes(res.status);
         return Object.freeze({ accepted: false, providerReference: null,
-          state: definite ? 'failed' : 'ambiguous',
-          reason: `DELIVERY_DOOR_HTTP_${res.status}` });
+          state: 'failed', reason: `DELIVERY_DOOR_HTTP_${res.status}` });
       }
       // Dispatch first; no settlement/evidence prerequisite. The
       // dispatch answer decides: delivered+reference = settled/Complete,
@@ -202,8 +199,10 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           state: 'failed', reason: String(j.reason ?? j.error ?? 'DELIVERY_DOOR_REJECTED'), outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true });
       }
       const settled = SETTLED.includes(status) && Boolean(providerReference);
+      if (!settled) return Object.freeze({ accepted: false, providerReference,
+        state: 'failed', reason: 'DELIVERY_DOOR_NOT_DELIVERED', outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true });
       return Object.freeze({ accepted: true, providerReference,
-        state: settled ? 'settled' : 'submitted',
+        state: 'settled',
         evidence: providerReference ? Object.freeze({ providerReference, transferId, amountMinor, currency: 'USD', destinationKind: kind, recipientReference, evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference) }) : null });
     },
     async status(providerReference, expected = {}) {

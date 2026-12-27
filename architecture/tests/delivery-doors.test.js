@@ -14,7 +14,7 @@ const fakeFetch = async (url, opts = {}) => {
   const body = opts.body ? JSON.parse(opts.body) : null;
   const kind = body?.destination_kind ?? opts.headers?.['X-GMM-Destination-Kind'] ?? 'venmo';
   return { ok: true, status: 200, json: async () => ({
-    status: opts.method === 'GET' ? 'settled' : 'accepted',
+    status: 'delivered',
     provider_reference: 'REF-1234',
     transfer_id: body?.transfer_id ?? 't-350',
     amount_minor: body?.amount_minor ?? 35000,
@@ -38,7 +38,7 @@ test('all doors coded, no static keys, gateway configured in code, gmm_account r
     assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k1', destinationKind: kind });
-    assert.equal(r.accepted, true); assert.equal(r.state, 'submitted');
+    assert.equal(r.accepted, true); assert.equal(r.state, 'settled');
   }
   assert.equal(report.gmm_account.direct_ready, true);
   assert.equal(doors.gatewayReady, true);
@@ -81,7 +81,7 @@ test('dispatch-configured doors submit and are ready; recognition never gates; b
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind, destinationLast4: '1234' });
     assert.equal(r.accepted, true, kind);
-    assert.equal(r.state, 'submitted', kind); // accepted is not settled
+    assert.equal(r.state, 'settled', kind); // delivered+reference
     assert.equal(r.providerReference, 'REF-1234');
     const st = await doors.status('REF-1234', { transferId: 't-350',
       amountMinor: 35000, currency: 'USD', recipientReference: 'rcpt-token',
