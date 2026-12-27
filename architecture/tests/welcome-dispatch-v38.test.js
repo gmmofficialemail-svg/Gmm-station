@@ -16,7 +16,7 @@ const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('v38 build + literal external account identity in code', () => {
   assert.ok(server.includes(
-    "const BUILD = 'gmm-architecture-carrier-settlement-v60'"));
+    "const BUILD = 'gmm-carrier-outgoing-rail-access-v62'"));
   assert.ok(server.includes('WELCOME_EXTERNAL_ACCOUNT_IDENTITY'));
   for (const literal of ["role: 'external_account'",
       "account_role: 'external_account'",

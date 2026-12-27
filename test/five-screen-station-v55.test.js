@@ -23,7 +23,7 @@ test.after(() => server.close());
 
 test('dashboard and /superwoman/app are her exact 5 screens', async () => {
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-architecture-carrier-settlement-v60');
+  assert.equal(root.build, 'gmm-carrier-outgoing-rail-access-v62');
   for (const p of ['/superwoman/dashboard', '/superwoman/app']) {
     const html = await (await fetch(base + p)).text();
     for (const needle of ['Banking', 'Cash Card', 'Cash balance',
@@ -66,7 +66,7 @@ test('PIN pad sheet wired: pin-unlock, money, rail, people', async () => {
     body: JSON.stringify({ pin: '2468' }) });
   assert.equal(un.status, 200);
   const uj = await un.json();
-  assert.equal(uj.build, 'gmm-architecture-carrier-settlement-v60');
+  assert.equal(uj.build, 'gmm-carrier-outgoing-rail-access-v62');
   assert.ok(uj.session_token);
 
   const d = await (await fetch(base + '/v1/superwoman/dashboard-v35', {

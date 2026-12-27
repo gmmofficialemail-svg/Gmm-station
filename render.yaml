@@ -112,6 +112,34 @@ services:
         sync: false
       - key: GMM_WELCOME_CARRIER_WORKER
         sync: false
+      # GMM Carrier destination access (v61): institution-
+      # approved connector + webhook auth names only. Values
+      # are issued by the receiving institution, set in Render
+      # only. Own-service connector URLs never count.
+      - key: GMM_CARRIER_DESTINATION_CONNECTOR_URL
+        sync: false
+      - key: GMM_CARRIER_DESTINATION_CONNECTOR_SIGNING_KEY
+        sync: false
+      - key: GMM_CARRIER_DESTINATION_CONNECTOR_BEARER_TOKEN
+        sync: false
+      - key: GMM_CARRIER_DESTINATION_WEBHOOK_SIGNING_KEY
+        sync: false
+      - key: GMM_CARRIER_DESTINATION_WEBHOOK_BEARER_TOKEN
+        sync: false
+      # GMM Carrier outgoing rail access (v62): receiving
+      # institution approved integration endpoint + issued
+      # credential names only. Values issued by the
+      # institution, set in Render only. Own-service URLs
+      # never count; no access claimed before the institution
+      # authenticates, grants outgoing permission, activates.
+      - key: GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL
+        sync: false
+      - key: GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN
+        sync: false
+      - key: GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY
+        sync: false
+      - key: GMM_CARRIER_OUTGOING_RAIL_INSTITUTION
+        sync: false
       - key: GMM_PUBLIC_BASE_URL
         value: "https://gmm-station.onrender.com"
       - key: GMM_STATION_BACKUP_KEEP

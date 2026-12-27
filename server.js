@@ -39,7 +39,8 @@ const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
-  isOwnStationRailUrl, externalOriginationView,
+  isOwnStationRailUrl, isOwnServiceUrl,
+  externalOriginationView,
   validateRailAck, nachaCompanyIdGate, submitUnitAchPayment,
   getUnitPayment, mapUnitPaymentStatus, verifyUnitWebhookSignature,
   parseUnitWebhookEvents, submitSftpNacha } =
@@ -65,8 +66,15 @@ const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
   require('./welcome-carrier-connection.js');
+const { GMMCarrierDestinationAccess, arrayStorage:
+  carrierDestinationArrayStorage, destinationAccessView,
+  destinationAccessReadiness, applyDestinationEvent } =
+  require('./gmm-carrier-destination-access.js');
+const { outgoingRailEntries, outgoingRailView,
+  outgoingRailReadiness, establishOutgoingRail } =
+  require('./gmm-carrier-outgoing-rail.js');
 let stateSyncVerified = false;
-const BUILD = 'gmm-architecture-carrier-settlement-v60'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
+const BUILD = 'gmm-carrier-outgoing-rail-access-v62'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'welcome_to_any_and_everything_banking_outside_recognition',
@@ -2400,6 +2408,340 @@ async function handleWelcomeCarrierConnect(req, res) {
     { force: body.force === true });
   return sendJson(res, result.http, { build: BUILD, ...result });
 }
+
+// v61 GMM Carrier destination access: package + letter created
+// inside under Welcome; institution approval/provisioning/
+// verification are external evidence, fail-closed. Replaces the
+// Unit sales-form / work-email / free-subdomain chase as the
+// working path; it does not fabricate institution access.
+function carrierDestinationEntries() {
+  if (!Array.isArray(collections.carrier_destination_requests))
+    collections.carrier_destination_requests = [];
+  return collections.carrier_destination_requests;
+}
+function carrierDestinationReadiness() {
+  return destinationAccessReadiness(carrierDestinationEntries());
+}
+function carrierDestinationConnector() {
+  const url = String(process.env
+    .GMM_CARRIER_DESTINATION_CONNECTOR_URL || '').trim();
+  if (!url || isOwnServiceUrl(url, process.env)) return null;
+  const call = async (action, payload) => {
+    await assertPublicHttpsUrl(url);
+    const body = JSON.stringify({ action, ...payload });
+    const headers = { 'Content-Type': 'application/json' };
+    const bearer = String(process.env
+      .GMM_CARRIER_DESTINATION_CONNECTOR_BEARER_TOKEN || '')
+      .trim();
+    if (bearer) headers.Authorization = 'Bearer ' + bearer;
+    const key = String(process.env
+      .GMM_CARRIER_DESTINATION_CONNECTOR_SIGNING_KEY || '')
+      .trim();
+    if (key) {
+      const ts = new Date().toISOString();
+      headers['x-gmm-dispatch-timestamp'] = ts;
+      headers['x-gmm-dispatch-signature'] = 'sha256=' +
+        crypto.createHmac('sha256', key)
+          .update(ts + '.' + body).digest('hex');
+    }
+    const resp = await fetchKeepAlive(url, { method: 'POST',
+      headers, body, timeoutMs: 15000 });
+    let json = null;
+    try { json = JSON.parse(await resp.text() || '{}'); }
+    catch { json = null; }
+    if (!resp.ok || !json) return null;
+    return {
+      connectionReference: json.connection_reference ||
+        json.connectionReference || null,
+      authenticated: json.authenticated === true,
+      institutionIdentityVerified:
+        json.institution_identity_verified === true ||
+        json.institutionIdentityVerified === true };
+  };
+  return {
+    provision: ({ request, institutionConfiguration }) =>
+      call('provision', {
+        connection_id: request.id,
+        destination: request.destination,
+        approved_connection_method: request.institutionApproval
+          ? request.institutionApproval.approvedConnectionMethod
+          : null,
+        // Non-secret configuration only; institution credentials
+        // live in Render env / encrypted secret storage, never
+        // in this record or request body from the app front.
+        institution_configuration: {
+          environment: String((institutionConfiguration || {})
+            .environment || 'production').slice(0, 40) } }),
+    verify: ({ connectionReference, request }) =>
+      call('verify', { connection_id: request.id,
+        connection_reference: connectionReference }),
+  };
+}
+function carrierDestinationAccess() {
+  return new GMMCarrierDestinationAccess({
+    storage: carrierDestinationArrayStorage(
+      carrierDestinationEntries()),
+    institutionConnector: carrierDestinationConnector() });
+}
+async function handleCarrierDestination(req, res, rawPath) {
+  if (!authorize(req, res)) return;
+  const rest = rawPath.slice(
+    '/v1/superwoman/carrier-destination'.length)
+    .replace(/^\/+|\/+$/g, '');
+  const parts = rest ? rest.split('/') : [];
+  const access = carrierDestinationAccess();
+  try {
+    if (req.method === 'GET' && parts.length === 0)
+      return sendJson(res, 200, { build: BUILD,
+        destination_access: carrierDestinationReadiness(),
+        requests: carrierDestinationEntries()
+          .map(destinationAccessView) });
+    if (req.method === 'GET' && parts.length === 2 &&
+        parts[0] === 'requests') {
+      const r = carrierDestinationEntries()
+        .find((x) => x.id === decodeURIComponent(parts[1]));
+      if (!r) return sendJson(res, 404, { build: BUILD,
+        error: 'DESTINATION_REQUEST_NOT_FOUND' });
+      return sendJson(res, 200, { build: BUILD,
+        request: destinationAccessView(r),
+        institution_letter: access.generateInstitutionLetter(r) });
+    }
+    if (req.method !== 'POST')
+      return sendJson(res, 405, { build: BUILD,
+        error: 'METHOD_NOT_ALLOWED' });
+    let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+    catch { return sendJson(res, 400, { build: BUILD,
+      error: 'INVALID_JSON' }); }
+    if (body.superwoman_authorized !== true)
+      return sendJson(res, 422, { build: BUILD,
+        error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+    if (parts.length === 1 && parts[0] === 'requests') {
+      const { request, institutionLetter } =
+        await access.submitConnectionRequest(body);
+      saveRecords();
+      return sendJson(res, 201, { build: BUILD,
+        request: destinationAccessView(request),
+        institution_letter: institutionLetter,
+        destination_access: carrierDestinationReadiness(),
+        money_moved: false, settled_claimed: false });
+    }
+    if (parts.length === 3 && parts[0] === 'requests') {
+      const id = decodeURIComponent(parts[1]);
+      const action = parts[2];
+      let r = null;
+      if (action === 'approval')
+        r = await access.recordInstitutionApproval(id, body);
+      else if (action === 'provision')
+        r = await access.provisionConnection(id, body);
+      else if (action === 'verify')
+        r = await access.verifyConnection(id);
+      else return sendJson(res, 404, { build: BUILD,
+        error: 'NOT_FOUND' });
+      if (!r) return sendJson(res, 404, { build: BUILD,
+        error: 'DESTINATION_REQUEST_NOT_FOUND' });
+      saveRecords();
+      return sendJson(res, 200, { build: BUILD,
+        request: destinationAccessView(r),
+        destination_access: carrierDestinationReadiness(),
+        money_moved: false, settled_claimed: false });
+    }
+    return sendJson(res, 404, { build: BUILD,
+      error: 'NOT_FOUND' });
+  } catch (e) {
+    return sendJson(res, e.http || 500, { build: BUILD,
+      error: e.code || 'CARRIER_DESTINATION_ACCESS_FAILED',
+      message: String(e.message || e).slice(0, 240),
+      destination_access: carrierDestinationReadiness(),
+      money_moved: false, settled_claimed: false });
+  }
+}
+async function handleCarrierDestinationEvent(req, res, rawPath) {
+  const rawBody = await readBody(req);
+  const signingKey = String(process.env
+    .GMM_CARRIER_DESTINATION_WEBHOOK_SIGNING_KEY || '').trim() ||
+    welcomeRailKeys().signingKey;
+  const bearerToken = String(process.env
+    .GMM_CARRIER_DESTINATION_WEBHOOK_BEARER_TOKEN || '').trim() ||
+    welcomeRailKeys().bearerToken;
+  const auth = welcomeRail.authenticateRailCaller({
+    headers: req.headers, rawBody, path: rawPath,
+    signingKey, bearerToken });
+  if (!auth.ok) return sendJson(res, auth.configured ? 401 : 503,
+    { build: BUILD, error: auth.error, applied: false });
+  let body; try { body = JSON.parse(rawBody || '{}'); }
+  catch { return sendJson(res, 400, { build: BUILD,
+    error: 'INVALID_JSON', applied: false }); }
+  const id = decodeURIComponent(rawPath.split('/')[4] || '');
+  const request = carrierDestinationEntries()
+    .find((x) => x.id === id);
+  const result = applyDestinationEvent(request, body);
+  if (!result.ok) return sendJson(res, result.http,
+    { build: BUILD, error: result.error, applied: false });
+  saveRecords();
+  return sendJson(res, 200, { build: BUILD,
+    applied: result.applied, duplicate: !!result.duplicate,
+    request: destinationAccessView(result.request),
+    settled_claimed: false, money_moved: false });
+}
+
+// v62 GMM Carrier outgoing rail access: authenticate ->
+// verify outgoing permission -> activate -> notify, in that
+// order, against the receiving institution's approved
+// integration only. No payment is initiated. Credentials are
+// institution-issued Render env values, never accepted from
+// the app front, chat, or request body, and never stored.
+function carrierOutgoingRailReadiness() {
+  return outgoingRailReadiness(outgoingRailEntries(collections));
+}
+function carrierOutgoingRailConnector() {
+  const url = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL || '').trim();
+  const bearer = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim();
+  const signingKey = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim();
+  if (!url || isOwnServiceUrl(url, process.env) ||
+      (!bearer && !signingKey)) return null;
+  const call = async (action, payload) => {
+    await assertPublicHttpsUrl(url);
+    const body = JSON.stringify({ action, ...payload });
+    const headers = { 'Content-Type': 'application/json' };
+    if (bearer) headers.Authorization = 'Bearer ' + bearer;
+    if (signingKey) {
+      const ts = new Date().toISOString();
+      headers['x-gmm-dispatch-timestamp'] = ts;
+      headers['x-gmm-dispatch-signature'] = 'sha256=' +
+        crypto.createHmac('sha256', signingKey)
+          .update(ts + '.' + body).digest('hex');
+    }
+    const resp = await fetchKeepAlive(url, { method: 'POST',
+      headers, body, timeoutMs: 15000 });
+    let json = null;
+    try { json = JSON.parse(await resp.text() || '{}'); }
+    catch { json = null; }
+    if (!resp.ok || !json) return null;
+    return json;
+  };
+  // Session is the institution's own authenticated answer,
+  // held in memory for this establish sequence only.
+  return {
+    authenticate: async ({ institution }) => {
+      const j = await call('authenticate', {
+        carrier: 'GMM Carrier',
+        external_bank: 'Welcome to Any and Everything Banking',
+        institution: institution || null });
+      return j ? { authenticated: j.authenticated === true,
+        session_reference: j.session_reference ||
+          j.sessionReference || null } : null;
+    },
+    getPermissions: async (session) => {
+      const j = await call('get_permissions', {
+        session_reference: session.session_reference });
+      return j ? { outgoingTransfers:
+        j.outgoing_transfers === true ||
+        j.outgoingTransfers === true } : null;
+    },
+    activateOutgoingRail: async ({ session, institution }) => {
+      const j = await call('activate_outgoing_rail', {
+        session_reference: session.session_reference,
+        institution });
+      return j ? { active: j.active === true,
+        railReference: j.rail_reference ||
+          j.railReference || null } : null;
+    },
+    sendActivationNotice: async ({ session, institution,
+        railReference, message }) => {
+      const j = await call('activation_notice', {
+        session_reference: session.session_reference,
+        institution, rail_reference: railReference, message });
+      return j ? { reference: j.reference ||
+        j.notice_reference || j.id || null } : null;
+    },
+  };
+}
+async function handleCarrierOutgoingRail(req, res, rawPath) {
+  if (!authorize(req, res)) return;
+  const rest = rawPath.slice(
+    '/v1/superwoman/carrier-outgoing-rail'.length)
+    .replace(/^\/+|\/+$/g, '');
+  const entries = outgoingRailEntries(collections);
+  if (req.method === 'GET' && rest === '')
+    return sendJson(res, 200, { build: BUILD,
+      outgoing_rail_access: carrierOutgoingRailReadiness(),
+      records: entries.map(outgoingRailView) });
+  if (req.method !== 'POST' || rest !== 'establish')
+    return sendJson(res, 404, { build: BUILD, error: 'NOT_FOUND' });
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { build: BUILD,
+    error: 'INVALID_JSON' }); }
+  if (body.superwoman_authorized !== true)
+    return sendJson(res, 422, { build: BUILD,
+      error: 'SUPERWOMAN_AUTHORIZATION_REQUIRED' });
+  // Credentials never ride the request: institution-issued
+  // values live in Render env / encrypted secret storage only.
+  for (const k of Object.keys(body))
+    if (/credential|password|secret|token|api[_-]?key/i.test(k))
+      return sendJson(res, 422, { build: BUILD,
+        error: 'CREDENTIALS_ENV_ONLY',
+        message: 'Institution credentials are set in Render ' +
+          'env only, never sent in a request.' });
+  const connector = carrierOutgoingRailConnector();
+  const endpoint = String(process.env
+    .GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL || '').trim();
+  const institution = String(body.institution ||
+    body.institutionName || process.env
+    .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim();
+  if (!connector) {
+    const missing = [];
+    if (!endpoint || isOwnServiceUrl(endpoint, process.env))
+      missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
+    if (!String(process.env
+        .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim() &&
+        !String(process.env
+        .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim())
+      missing.push('GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN',
+        'GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY');
+    return sendJson(res, 409, { build: BUILD,
+      error: 'NO_AUTHORIZED_INSTITUTION_CONNECTOR',
+      missing_env_names: missing,
+      outgoing_rail_access: carrierOutgoingRailReadiness(),
+      outgoing_access_claimed: false,
+      payment_initiated: false, money_moved: false,
+      settled_claimed: false,
+      message: 'No receiving-institution approved outgoing ' +
+        'rail integration is configured. Access is not ' +
+        'established and nothing was announced or sent.' });
+  }
+  try {
+    const { record, duplicate } = await establishOutgoingRail({
+      entries, institution, endpoint,
+      credentials: { env_issued: true },
+      connector: {
+        authenticate: () =>
+          connector.authenticate({ institution }),
+        getPermissions: connector.getPermissions,
+        activateOutgoingRail: connector.activateOutgoingRail,
+        sendActivationNotice: connector.sendActivationNotice },
+      idempotencyKey: body.idempotency_key ||
+        body.idempotencyKey });
+    saveRecords();
+    return sendJson(res, duplicate ? 200 : 201, { build: BUILD,
+      record: outgoingRailView(record), duplicate: !!duplicate,
+      outgoing_rail_access: carrierOutgoingRailReadiness(),
+      payment_initiated: false, money_moved: false,
+      settled_claimed: false });
+  } catch (e) {
+    saveRecords();
+    return sendJson(res, e.http || 500, { build: BUILD,
+      error: e.code || 'OUTGOING_RAIL_ESTABLISH_FAILED',
+      message: String(e.message || e).slice(0, 240),
+      record: e.record ? outgoingRailView(e.record) : null,
+      outgoing_rail_access: carrierOutgoingRailReadiness(),
+      outgoing_access_claimed: false,
+      payment_initiated: false, money_moved: false,
+      settled_claimed: false });
+  }
+}
 // Background carrier worker: reconnect when the handshake goes
 // stale and poll submitted dispatches so status advances
 // without Lilith tapping anything. Polls never repost and
@@ -4238,7 +4580,9 @@ async function handleV34Import(req, res) {
       'checkout_orders', 'blueprint_bill_payments', 'notifications',
       'blueprint_settings', 'issuance_records', 'direct_deposit_forms',
       'ach_entries', 'microdeposit_verifications', 'statement_records',
-      'void_checks'])
+      'void_checks', 'welcome_rail_entries',
+      'carrier_destination_requests',
+      'carrier_outgoing_rail_access'])
     coll[k] = Array.isArray(backup.state.collections[k])
       ? backup.state.collections[k] : [];
   records = backup.state.records; collections = coll;
@@ -4497,6 +4841,18 @@ function v35PendingGates(status) {
     exact_next_step: carrierGate.exact_next_step,
     missing_env_names: carrierGate.missing_env_names,
     endpoint: 'POST /v1/superwoman/welcome-carrier/connect' });
+  const destAccessGate = carrierDestinationReadiness();
+  if (!destAccessGate.verified) gates.push({
+    gate: 'carrier_destination_access_not_verified',
+    status: 'pending',
+    exact_next_step: destAccessGate.exact_next_step,
+    endpoint: destAccessGate.request_endpoint });
+  const outgoingRailGate = carrierOutgoingRailReadiness();
+  if (!outgoingRailGate.established) gates.push({
+    gate: 'carrier_outgoing_rail_access_not_established',
+    status: 'pending',
+    exact_next_step: outgoingRailGate.exact_next_step,
+    endpoint: outgoingRailGate.establish_endpoint });
   if (!status.persistence.survives_deploy_restart) gates.push({
     gate: 'persistence_disk_not_mounted', status: 'pending',
     exact_next_step: 'Free persistence: ' +
@@ -4566,6 +4922,8 @@ function v36Preflight(status, pendingGates, activity) {
     'welcome_numbers_not_entered', 'rail_transport_not_configured',
     'external_origination_not_configured',
     'welcome_carrier_not_connected',
+    'carrier_destination_access_not_verified',
+    'carrier_outgoing_rail_access_not_established',
     'persistence_disk_not_mounted',
     'welcome_evidence_approver_url_not_configured',
     'destination_credit_pending_bound_evidence'];
@@ -4583,7 +4941,9 @@ function v36Preflight(status, pendingGates, activity) {
       return 'Add your Welcome bank account';
     if (gate === 'rail_transport_not_configured' ||
         gate === 'external_origination_not_configured' ||
-        gate === 'welcome_carrier_not_connected')
+        gate === 'welcome_carrier_not_connected' ||
+        gate === 'carrier_destination_access_not_verified' ||
+        gate === 'carrier_outgoing_rail_access_not_established')
       return 'Transfer setup needed';
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
@@ -7352,7 +7712,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -7364,7 +7724,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -17087,6 +17447,19 @@ const server = http.createServer(async (req, res) => {
                 selected_adapter: c.selected_adapter,
                 selected_is_external_carrier:
                   c.selected_is_external_carrier }; })(),
+            carrier_destination_access: (() => { const d =
+              carrierDestinationReadiness(); return {
+                verified: d.verified,
+                latest_status: d.latest_status,
+                requests_total: d.requests_total,
+                institution_access_claimed:
+                  d.institution_access_claimed }; })(),
+            carrier_outgoing_rail_access: (() => { const o =
+              carrierOutgoingRailReadiness(); return {
+                established: o.established,
+                outgoing_access: o.outgoing_access,
+                latest_status: o.latest_status,
+                records_total: o.records_total }; })(),
             preflight_endpoint:
               'GET /v1/superwoman/blueprint-v36/send' }; })(),
         dashboard: { page: 'GET /superwoman/dashboard',
@@ -17262,6 +17635,20 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && (pathname === '/v1/superwoman/welcome-carrier' || pathname === '/v1/welcome/carrier')) { return await handleWelcomeCarrier(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/welcome-carrier/connect') { return await handleWelcomeCarrierConnect(req, res); }
+    if (pathname === '/v1/superwoman/carrier-destination' ||
+        pathname.startsWith('/v1/superwoman/carrier-destination/')) {
+      return await handleCarrierDestination(req, res, rawPath);
+    }
+    if (pathname === '/v1/superwoman/carrier-outgoing-rail' ||
+        pathname.startsWith(
+          '/v1/superwoman/carrier-outgoing-rail/')) {
+      return await handleCarrierOutgoingRail(req, res, rawPath);
+    }
+    if (req.method === 'POST' &&
+        /^\/carrier\/v1\/destinations\/[^/]+\/events$/
+          .test(pathname)) {
+      return await handleCarrierDestinationEvent(req, res, rawPath);
+    }
     if (req.method === 'GET' && pathname === '/v1/welcome/rail') {
       if (!authorize(req, res)) return;
       return sendJson(res, 200, { build: BUILD, ...welcomeRailReadiness() });
