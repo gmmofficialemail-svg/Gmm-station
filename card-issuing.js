@@ -62,20 +62,29 @@ function cardIssuingConfig(env = process.env) {
       authority.credentials_stand_in.slots.two_way_ssl_key_configured,
   };
   const credentialsComplete = authority.credentials_stand_in.complete;
-  const networkReady = authority.production_readiness.ready;
+  const authorityReady = authority.production_readiness.ready;
+  // BIN + credential-shaped environment values do not prove a live issuer
+  // adapter or sponsor/network authorization. No adapter is wired here.
+  const networkReady = false;
   return {
     issuer: 'GMM',
     authorization_engine: 'superwoman',
     product: 'VisaNet Connect - Issuing',
     project: 'Gmm',
-    mode: networkReady ? 'production_configured'
+    mode: authorityReady ? 'issuer_adapter_not_connected'
       : bin.bin_assigned ? 'bin_assigned_credentials_pending'
         : 'stand_in_until_production',
     bin: bin.bin,
     bin_assigned: bin.bin_assigned,
     bin_source: bin.bin_source,
     bin_authority: authority,
-    production_readiness: authority.production_readiness,
+    production_readiness: {
+      ...authority.production_readiness,
+      ready: false,
+      spendable_on_network: false,
+      missing: [...authority.production_readiness.missing, 'live_issuer_adapter_connection'],
+    },
+    issuer_adapter_connected: false,
     credentials,
     credentials_complete: credentialsComplete,
     google_pay: {
