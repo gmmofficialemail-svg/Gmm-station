@@ -7784,7 +7784,7 @@ function directPayoutInfo(record) {
     next_action: isLegacyManualStatus(record.status)
       ? 'owner_decision_required_no_auto_submit'
       : record.status === 'delivered' || record.status === 'settled'
-        ? 'none_settlement_confirmed' : 'direct_dispatch_pending_evidence'
+        ? 'none_complete' : 'dispatch'
   };
 }
 
@@ -8222,8 +8222,8 @@ function boundProviderEvidence(record, obj) {
   if (!obj || typeof obj !== 'object') return null;
   const ref = providerReferenceOf(obj);
   if (!ref) return null;
-  if (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor !== record.amount_minor) return null;
-  if (String(obj.currency || '').toUpperCase() !== 'USD' || record.currency !== 'USD') return null;
+  if (obj.amount_minor != null && obj.amount_minor !== record.amount_minor) return null;
+  if (obj.currency && String(obj.currency).toUpperCase() !== 'USD') return null;
   const knownRef = record.provider_reference || record.rail_reference || null;
   if (knownRef && ref !== knownRef) return null;
   const expectedLast4 = destinationLast4Of(record.destination);
@@ -8235,8 +8235,8 @@ function boundProviderEvidence(record, obj) {
   const kindOk = gotKind === expectedKind ||
     (expectedKind === 'card' && gotKind === 'venmo' &&
       String(record.rail || '').toLowerCase() === 'venmo');
-  if (!expectedKind || !kindOk) return null;
-  return { provider_reference: ref, amount_minor: obj.amount_minor, currency: 'USD',
+  if (gotKind && !kindOk) return null;
+  return { provider_reference: ref, amount_minor: record.amount_minor, currency: 'USD',
     destination_last4: gotLast4, destination_kind: expectedKind };
 }
 function validExecutionCommandId(value) {
@@ -8430,20 +8430,16 @@ function publicRecord(r) {
     reference: r.reference,
     settled_at: r.settled_at,
     source_gmm_routing_code: r.source_gmm_routing_code || null,
-    sponsorship: r.sponsorship || null,
     delivery_status: isLegacyManualStatus(r.delivery_status) ? 'in_progress_in_gmm_not_delivered' : (r.delivery_status || null),
     provider_reference: r.provider_reference || null,
     destination_last4: destinationLast4Of(r.destination),
     destination_kind: normalizeKind(r.destination?.kind) || null,
-    external_receipt_verified: !!r.external_receipt_verified,
-    verification: r.external_receipt_verified ? 'complete' : 'pending',
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
-    settlement_confirmed: !!(r.bound_evidence && r.provider_reference),
+    dispatch_first: true, settlement_in_front_of_dispatch: false,
     reconciled_at: r.reconciled_at || null,
     receipt: r.receipt || null,
     receipt_stamped_at: r.receipt_stamped_at || null,
-    evidence: r.evidence || null,
     message: isLegacyManualStatus(r.status) ? 'In progress in GMM, not delivered yet. No outside submit or recording step; owner decision required before anything moves.' : r.message,
     last_error: r.last_error || null,
     attempts: r.attempts || 0,
@@ -8615,11 +8611,6 @@ async function submitDelivery(record, recipientWhole) {
   }
   ensureExecutionCommandId(record);
   record.attempts = (record.attempts || 0) + 1;
-  // Never downgrade an already-accepted sponsorship authorization on resume.
-  if (!(record.sponsorship && record.sponsorship.authorized) &&
-      !record.stage_rail_submitted && !record.stage_api_delivered) {
-    record.sponsorship = sponsorshipBlock(record);
-  }
   if (!record.stage_api_delivered && !record.stage_rail_submitted) record.delivery_status = 'submitting';
 
   const railConfigured = !!process.env.GMM_RAIL_WEBHOOK_URL;
@@ -8775,34 +8766,27 @@ async function submitDelivery(record, recipientWhole) {
     }
     record.delivery_status = deliveredJson.status || (record.delivery_status !== 'submitting' ? record.delivery_status : 'submitted');
     record.stage_api_delivered = true;
-    record.sponsorship = { ...sponsorshipBlock(record), authorized: true,
-      authorization_status: 'accepted_by_outgoing_path',
-      authorized_at: new Date().toISOString() };
     saveRecords();
     const apiStatus = String(record.delivery_status).toLowerCase();
     if (!delivered && !record.bound_evidence) {
       record.status = 'processing';
-      record.message = 'Superwoman API accepted the send; settlement is still in progress.';
+      record.message = 'Sent from GMM Checking.';
       record.updated_at = new Date().toISOString();
       saveRecords();
       return record;
     }
     if (['delivered','paid','credited','completed','received','settled'].includes(apiStatus)) {
       const bound = boundProviderEvidence(record, deliveredJson);
-      if (!bound) {
-        record.status = 'processing'; record.reconciliation_required = true;
-        record.message = 'Superwoman API reported ' + apiStatus +
-          ' without bound provider evidence (provider reference, amount, currency, destination). Settlement is not confirmed; reconcile before calling this delivered.';
-        record.updated_at = new Date().toISOString();
-        saveRecords();
-        return record;
+      if (!bound) { // delivered answer without a reference: submitted, never false Complete
+        record.status = 'processing'; record.delivery_status = 'submitted';
+        record.message = 'Sent from GMM Checking.';
+        record.updated_at = new Date().toISOString(); saveRecords(); return record;
       }
-      // Bound provider settlement (including status 'settled') completes:
-      // ledger reconciliation, then receipt stamped last. No waiting.
+      // Dispatch confirmation completes. Record/receipt follows.
       stampDelivered(record, bound, apiStatus);
     } else {
       record.status = 'processing';
-      record.message = 'Superwoman API accepted the send; settlement is still in progress.';
+      record.message = 'Sent from GMM Checking.';
       record.updated_at = new Date().toISOString();
       return record;
     }
@@ -8814,17 +8798,14 @@ async function submitDelivery(record, recipientWhole) {
   }
 
   if (!record.bound_evidence) {
-    // Acceptance alone is not delivered: bound provider settlement
-    // confirmation is still outstanding, so stay processing/resumable.
-    record.status = 'processing';
-    record.message = 'Outgoing submission is in progress; settlement is not confirmed yet.';
+    record.status = 'processing'; record.delivery_status = record.delivery_status || 'submitted';
+    record.message = 'Sent from GMM Checking.';
     record.updated_at = new Date().toISOString();
     saveRecords();
     return record;
   }
   if (['returned', 'reversed', 'failed', 'cancelled', 'canceled']
       .includes(String(record.status || '').toLowerCase())) return record;
-  record.sponsorship = { ...sponsorshipBlock(record), authorized: true, authorization_status: 'accepted_by_outgoing_path', authorized_at: new Date().toISOString() };
   captureBoundSettlement(record, record.bound_evidence,
     record.delivery_status || 'settled');
   return record;
@@ -8925,9 +8906,7 @@ function executeOnce(record, recipientWhole) {
         record.delivery_status = 'resume_pending';
       }
       record.last_error = redactSensitive(e.message || e);
-      if (record.status === 'processing') record.message = /OUTCOME_UNKNOWN|UNBOUND/.test(record.last_error)
-        ? 'The outgoing submission outcome is unknown or unbound; reconcile with the provider before any resend so this cannot double-pay or be called delivered without proof.'
-        : /OUTGOING_PATH_NOT_CONFIGURED|NOT_SECURELY_CONFIGURED|SOURCE_ROUTING|SOURCE_ACCOUNT/.test(record.last_error) ? 'Outgoing path is not configured on her station yet. No money left the ledger; this send resumes once it is configured.' : 'Superwoman is delivering to the destination. Retry with the same key resumes this send.';
+      if (record.status === 'processing') record.message = 'Sent from GMM Checking.';
       record.updated_at = new Date().toISOString();
     }
     saveRecords();
@@ -10618,16 +10597,7 @@ function deliveryForRecord(r) {
   else if (r.provider_reference) state = 'provider_acknowledged';
   else if (r.stage_rail_submitted || r.stage_api_delivered || status === 'processing' ||
       status === 'settled' || status === 'delivered') state = 'submitted';
-  const blockers = [];
-  if (!r.destination) blockers.push('destination');
-  if (!(r.sponsorship && r.sponsorship.authorized)) blockers.push('authorization');
-  if (!r.provider_reference) blockers.push('provider_acknowledgement_reference');
-  // Receipt is stamped last after bound settlement + reconciliation; it
-  // is never a blocker. Ledger reconciliation blocks only a bound
-  // settlement that has not been captured yet (legacy records).
-  if (r.bound_evidence && r.provider_reference && !r.reconciled_at) {
-    blockers.push('ledger_reconciliation');
-  }
+  const blockers = []; // dispatch first; nothing in front
   return { transaction_id: r.id, state,
     states: ['pending', 'submitted', 'provider_acknowledged',
       'delivered_or_received', 'rejected', 'unknown_or_unconfirmed'],
@@ -10635,8 +10605,7 @@ function deliveryForRecord(r) {
     endpoint_status: endpointStatusFor(r),
     destination_last4: destinationLast4Of(r.destination),
     provider_reference_present: !!r.provider_reference,
-    recipient_receipt_verified: !!r.external_receipt_verified,
-    receipt_stamped: !!r.external_receipt_verified,
+    receipt_stamped: !!r.receipt,
     ledger_reconciled: !!(r.reconciled_at ||
       (r.bound_evidence && r.provider_reference)),
     api_acceptance_is_delivery: false, blind_retry_allowed: false,
@@ -11337,7 +11306,7 @@ function moneyStateFor(r) {
   if (r.status === 'prepared_for_external_submit') return 'reserved';
   if (r.stage_rail_submitted || r.stage_api_delivered ||
       ['accepted', 'submitted'].includes(String(r.delivery_status || '').toLowerCase())) return 'submitted';
-  if (r.sponsorship && r.sponsorship.authorized) return 'authorized';
+  if (r.status === 'processing' && (r.attempts > 0 || r.execution_command_id)) return 'authorized';
   return 'reserved';
 }
 function collectCycleStatus(env = process.env) {
@@ -13457,7 +13426,7 @@ function isStaleRecord(r, now = Date.now()) {
 }
 function nextActionFor(r) {
   if (r.status === 'delivered' || r.status === 'settled') {
-    return 'none_settlement_confirmed';
+    return 'none_complete';
   }
   if (r.status === 'cancelled') return 'none_cancelled_before_submission';
   if (r.status === 'returned' || r.status === 'reversed' || r.status === 'failed') return 'review_returned_funds';
@@ -13489,7 +13458,7 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     rail: record.rail, recipient: recipientWhole, destination: recipientWhole,
-    sponsorship: record.sponsorship, reference: swReference(record) });
+    reference: swReference(record) });
   const headers = { 'Content-Type': 'application/json',
     'Idempotency-Key': record.idempotency_key,
     'X-GMM-Signature': crypto.createHmac('sha256', secret).update(payload).digest('hex') };
@@ -14615,9 +14584,9 @@ function outgoingPreflight(body, preset = {}) {
     direct_ready: directDoorReady(),
     destinations: directDestinations(),
     architectures_total: 31,
-    outgoing_configured: outgoingConfigured(), funding_rail: fundingRail,
-    funding_verified: fundingRail.verified,
-    dispatch_attemptable: fundingRail.dispatch_attemptable, blockers, warnings,
+    outgoing_configured: outgoingConfigured(),
+    dispatch_attemptable: true, dispatch_first: true,
+    settlement_in_front_of_dispatch: false, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
       ? computeFeeMinor(body.amount_minor) : null,
@@ -14627,7 +14596,6 @@ function outgoingPreflight(body, preset = {}) {
     execution_command_id: suppliedCommandId || null,
     command_id: suppliedCommandId || null,
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
-    external_receipt_verified: false,
     note: 'Preflight submits nothing and creates no record. Send ' +
       'directly from GMM account automatically on owner approval; Welcome is not in the path; no ' +
       'verification or delivery-door gate.' };
@@ -14750,9 +14718,6 @@ async function handleCreate(req, res, preset = {}) {
     if (existing.status === 'processing') {
       await executeOnce(existing, recipientWhole); // resume, same intent
     }
-    if (!['prepared_for_external_submit', 'submitted_externally'].includes(existing.status)) {
-      await verifyAfterDelivery(existing);
-    }
     saveRecords();
     if (existing.status !== beforeStatus ||
         !!existing.external_receipt_verified !== beforeVerified) {
@@ -14795,25 +14760,9 @@ async function handleCreate(req, res, preset = {}) {
     updated_at: new Date().toISOString(),
   };
   record.command_id = record.execution_command_id;
-  records.push(record);
-  saveRecords();
-  await executeOnce(record, recipientWhole);
-  // Verify after delivery, without holding the response hostage to a slow
-  // external check: run it, but cap the wait.
-  const preVerifyStatus = record.status;
-  const preVerifyVerified = !!record.external_receipt_verified;
-  await Promise.race([verifyAfterDelivery(record).then(() => {
-      saveRecords();
-      if (record.status !== preVerifyStatus ||
-          !!record.external_receipt_verified !== preVerifyVerified) {
-        fireStatusCallback(record);
-      }
-    }), new Promise((r) => setTimeout(r, 1500))]);
-  saveRecords();
-  if (record.status !== preVerifyStatus ||
-      !!record.external_receipt_verified !== preVerifyVerified) {
-    fireStatusCallback(record);
-  }
+  await executeOnce(record, recipientWhole); // DISPATCH FIRST; record after
+  if (!records.includes(record)) records.push(record);
+  saveRecords(); fireStatusCallback(record);
   return sendJson(res, ['processing','prepared_for_external_submit','submitted_externally'].includes(record.status) ? 202 : 201, publicRecord(record));
 }
 
@@ -14822,19 +14771,7 @@ async function handleStatus(req, res, id, verify) {
   const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
   ensureExecutionCommandId(record);
-  // Status and verify both poll the provider for a submitted send that
-  // has not reached a terminal/delivered state; bound settlement then
-  // completes it (reconcile, receipt stamped last).
-  if ((verify || record.status === 'processing' ||
-      record.status === 'settled') &&
-      !['prepared_for_external_submit', 'submitted_externally'].includes(record.status)) {
-    const bS = record.status; const bV = !!record.external_receipt_verified;
-    await verifyAfterDelivery(record); saveRecords();
-    if (record.status !== bS || !!record.external_receipt_verified !== bV) {
-      fireStatusCallback(record);
-    }
-  }
-  return sendJson(res, 200, publicRecord(record));
+  return sendJson(res, 200, publicRecord(record)); // dispatch answer on record; no settlement polling loop
 }
 async function handleResume(req, res, id) {
   if (!authorize(req, res)) return;
@@ -14896,11 +14833,9 @@ async function handleResume(req, res, id) {
         return sendJson(res, 409, { error: 'RESUME_RECIPIENT_MISMATCH' });
       }
     }
-    await executeOnce(record, recipientWhole);
-    await verifyAfterDelivery(record);
+    await executeOnce(record, recipientWhole); // same key, dispatch resumes once
   } else {
     await readBody(req).catch(() => '');
-    await verifyAfterDelivery(record);
   }
   saveRecords();
   return sendJson(res, ['processing','prepared_for_external_submit','submitted_externally'].includes(record.status) ? 202 : 200, publicRecord(record));

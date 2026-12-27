@@ -37,8 +37,8 @@ test('settlement route queries or reconciles without submitting a second transfe
   const read = await handler({ method:'GET', path:SUPERWOMAN_ROUTE_PATHS.settlementTransfers, query:{transfer_id:'t-1'} });
   const reconcile = await handler({ method:'POST', path:SUPERWOMAN_ROUTE_PATHS.settlementTransfers, body:{transfer_id:'t-1'} });
   assert.equal(read.status, 200);
-  assert.equal(reconcile.body.status, 'processing');
-  assert.deepEqual(calls, [['reconcile','t-1']]);
+  assert.equal(reconcile.status, 200); // read-only; no reconciliation prerequisite
+  assert.deepEqual(calls, []);
 });
 
 test('route handler fails closed without owner authentication', async () => {

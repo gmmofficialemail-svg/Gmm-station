@@ -107,9 +107,8 @@ test('outgoing path configured in code: dispatch attempted, never silently settl
   assert.equal(j.delivery_status, 'resume_pending');
   assert.doesNotMatch(j.last_error || '', /OUTGOING_PATH_NOT_CONFIGURED/);
   assert.equal(j.settled_at, null);
-  assert.equal(j.sponsorship.architecture, 'Sponsorship Integration');
-  assert.equal(j.external_receipt_verified, false);
-  assert.equal(j.verification, 'pending');
+  assert.equal(j.sponsorship, undefined); assert.equal(j.external_receipt_verified, undefined); assert.equal(j.dispatch_first, true); assert.equal(j.settlement_in_front_of_dispatch, false);
+  assert.equal(j.verification, undefined);
   // Execution command id is generated at dispatch, never awaited.
   assert.ok(j.execution_command_id);
   assert.equal(j.command_id, j.execution_command_id);
@@ -1038,7 +1037,7 @@ test('audit2: cancel refused when outcome unknown; resume submitted needs no car
   const rj = await resumed.json();
   assert.equal(rj.id, created.id);
   assert.equal(rj.status, 'processing'); // accepted, not settled/delivered
-  assert.equal(rj.external_receipt_verified, false);
+  assert.equal(rj.external_receipt_verified, undefined);
 });
 
 test('audit2: bound evidence normalization, known-ref, redaction, monotonic', () => {
@@ -1107,19 +1106,19 @@ test('audit2: webhook bound settled delivers+reconciles+receipt last, then retur
     // receipt stamped last. No waiting for recipient receipt evidence.
     assert.equal(j.status, 'delivered');
     assert.equal(j.delivery_status, 'settled');
-    assert.equal(j.settlement_confirmed, true);
+    assert.equal(j.settlement_confirmed, undefined);
     assert.ok(j.reconciled_at);
     assert.equal(j.money_state, 'reconciled');
-    assert.equal(j.external_receipt_verified, true);
+    assert.equal(j.external_receipt_verified, undefined);
     assert.equal(j.receipt.provider_reference, 'PROV-LIFE-1');
     assert.ok(j.receipt_stamped_at >= j.reconciled_at);
-    assert.equal(j.next_action, 'none_settlement_confirmed');
+    assert.equal(j.next_action, 'none_complete');
     assert.ok(!JSON.stringify(j.delivery_assurance.blockers)
       .includes('receipt'));
     j = await (await post({ status: 'credited' })).json();
     assert.equal(j.status, 'delivered');
-    assert.equal(j.external_receipt_verified, true);
-    assert.equal(j.evidence.reference, 'PROV-LIFE-1');
+    assert.equal(j.external_receipt_verified, undefined);
+    assert.equal(j.receipt.provider_reference, 'PROV-LIFE-1');
     j = await (await post({ status: 'returned', reason: 'acct 123456789 closed' })).json();
     assert.equal(j.status, 'returned');
     assert.ok(!String(j.last_error).includes('123456789'));
@@ -1208,7 +1207,7 @@ test('audit3: preflight invalid key/callback; rail secret=identity never submits
         rail: 'venmo', recipient }) })).json();
     assert.equal(j.status, 'processing');
     assert.match(j.last_error, /NOT_SECURELY_CONFIGURED/);
-    assert.equal(j.external_receipt_verified, false);
+    assert.equal(j.external_receipt_verified, undefined);
   } finally {
     delete process.env.GMM_RAIL_WEBHOOK_URL;
     delete process.env.GMM_RAIL_WEBHOOK_SECRET;
@@ -1353,7 +1352,7 @@ test('funding rail: configuration is not verification without funding evidence',
     body: JSON.stringify({ amount_minor: 150000, currency: 'USD',
       rail: 'venmo', recipient }) })).json();
   assert.equal(pf.ready, true);
-  assert.equal(pf.funding_verified, false);
+  assert.equal(pf.funding_verified, undefined); assert.equal(pf.dispatch_first, true);
   // No funding-verification or delivery-door blocker in preflight;
   // bare env still honestly reports no outgoing transport.
   assert.ok(!pf.blockers.some((b) => b.startsWith('funding_rail_not_configured:')));
@@ -2239,7 +2238,7 @@ test('command id: app-supplied accepted, generated otherwise, status by command 
   assert.equal(supplied.command_id, 'cmd-app-12345678');
   // Acceptance alone is not delivered.
   assert.equal(supplied.status, 'processing');
-  assert.equal(supplied.external_receipt_verified, false);
+  assert.equal(supplied.external_receipt_verified, undefined);
   const byCommand = await (await fetch(
     base + '/v1/settlements/cmd-app-12345678', { headers: auth })).json();
   assert.equal(byCommand.id, supplied.id);
@@ -2284,7 +2283,7 @@ test('bound settlement capture: reconcile then receipt last; no receipt blocker'
   assert.ok(rec.reconciled_at);
   assert.equal(rec.receipt.provider_reference, 'PROV-BOUND-1');
   assert.ok(rec.receipt_stamped_at >= rec.reconciled_at);
-  assert.equal(rec.external_receipt_verified, true);
+  assert.equal(rec.status, 'delivered');
   const delivery = m.deliveryForRecord(rec);
   assert.equal(delivery.state, 'delivered_or_received');
   assert.deepEqual(delivery.blockers, []);
@@ -2732,8 +2731,8 @@ test('v12 internal processor: GMM balance to recipient GMM account, balanced, re
   assert.equal(res.status, 200);
   const j = await res.json();
   assert.equal(j.internal_settled, true);
-  assert.equal(j.external_receipt_verified, false);
-  assert.equal(j.settlement_confirmed, false); // external, separate
+  assert.equal(j.external_receipt_verified, undefined);
+  assert.equal(j.settlement_confirmed, undefined);
   assert.equal(j.processor.external_processor, null);
   assert.deepEqual(Object.keys(j.processor.steps),
     ['intent','authorize','reserve','orchestrate','route','ledger','reconcile','receipt']);

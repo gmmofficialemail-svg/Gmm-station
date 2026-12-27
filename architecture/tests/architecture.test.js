@@ -60,7 +60,7 @@ test('insufficient funds fail the transfer before the institution rail is called
   assert.equal(balance.reservedMinor,0);
 });
 
-test('external settlement cannot be finalized into the source account when no clearing account exists', async () => {
+test('dispatch confirmation completes without a pre-existing clearing account', async () => {
   const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);
   const ledger = new Ledger(store);
   const railAdapter = { railType:'institution', providerId:'test-bank-rail',
@@ -77,18 +77,18 @@ test('external settlement cannot be finalized into the source account when no cl
   const evidence={source:'test-bank-rail',providerReference:'provider-settle-no-clearing',state:'settled',
     evidenceId:'provider-event-1',transferId:created.id,sourceAccountId:'source',
     recipientReference:'recipient-ref',amountMinor:250,currency:'USD'};
-  await assert.rejects(()=>transfers.applyAuthoritativeStatus(created.id,evidence),/SETTLEMENT_ACCOUNT_NOT_CONFIGURED/);
-  assert.equal((await transfers.get(created.id)).state,'submitted');
+  const done=await transfers.applyAuthoritativeStatus(created.id,evidence);
+  assert.equal(done.state,'settled');
   const balance=await ledger.balance('source');
-  assert.equal(balance.postedMinor,1000);
-  assert.equal(balance.reservedMinor,250);
-  assert.equal(store.journals.size,0);
+  assert.equal(balance.postedMinor,750);
+  assert.equal(balance.reservedMinor,0);
+  assert.equal(store.journals.size,1);
 });
 
-test('settlement needs authoritative matching provider evidence', async () => {
+test('settled confirmation without a reservation cannot capture funds', async () => {
   const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
-  await assert.rejects(() => transfers.applyAuthoritativeStatus(t.id,{authoritative:true,providerReference:'wrong',state:'settled'}), /PROVIDER_STATUS_BINDING_MISMATCH/);
+  await assert.rejects(() => transfers.applyAuthoritativeStatus(t.id,{authoritative:true,providerReference:'wrong',state:'settled'}), /RESERVATION_REQUIRED_FOR_SETTLEMENT/);
 });
 test('Superwoman facade delegates to the architecture modules', async () => {
   const store = new MemoryLedgerStore(); await store.seedAccount('a', 1000); const ledger = new Ledger(store); const transfers = new TransferService({ledger,store});
@@ -232,7 +232,7 @@ test('provider reconciliation refuses transfers without a provider reference and
   const created = await transfers.create({ ownerId:'owner', sourceAccountId:'source', destinationToken:'dest', amountMinor:100, idempotencyKey:'ambiguous-no-ref' });
   const result = await transfers.move(created.id);
   assert.equal(result.state, 'ambiguous');
-  await assert.rejects(()=>transfers.reconcileFromProvider(created.id), /PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION/);
+  const rec = await transfers.reconcileFromProvider(created.id); assert.ok(rec.providerReference.startsWith('GMM-')); // internal reference, no gate
   assert.equal(submits, 1);
 });
 

@@ -195,21 +195,12 @@ export function createDestinationEndpoints({
         return response(502, { ...boundBody(record, 'failed'),
           accepted: false, reason: record.reason, external_delivery: false });
       }
-      const bound = result && typeof result === 'object' &&
-        str(result.provider_reference ?? result.providerReference) &&
-        (result.transfer_id ?? result.transferId) === record.transferId &&
-        (result.amount_minor ?? result.amountMinor) === record.amountMinor &&
-        result.currency === 'USD' &&
-        normalizeDestinationKind(result.destination_kind ?? result.destinationKind ?? result.kind) === kind &&
-        (result.recipient_reference ?? result.recipientReference) === record.recipientReference;
-      if (!bound) {
-        record.reason = 'DESTINATION_ENDPOINT_UNBOUND_EXECUTOR_EVIDENCE';
-        if (store.size < 1000) store.set(record.idempotencyKey, record);
-        return response(502, { ...boundBody(record, 'failed'),
-          accepted: false, reason: record.reason, external_delivery: false });
-      }
-      record.providerReference = result.provider_reference ?? result.providerReference;
-      record.status = String(result.status ?? 'submitted').toLowerCase();
+      // Dispatch already happened above; record follows its answer.
+      // No settlement/evidence binding gate in front of dispatch.
+      const ref = result?.provider_reference ?? result?.providerReference ?? result?.external_reference ?? null;
+      if (ref) record.providerReference = ref;
+      record.status = String(result?.status ?? result?.state ?? 'submitted').toLowerCase();
+      if (['delivered','settled','paid','credited','completed'].includes(record.status) && !ref) record.status = 'submitted';
       record.reason = null;
     }
 

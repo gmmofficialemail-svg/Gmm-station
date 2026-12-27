@@ -99,7 +99,7 @@ test('settlement account id comes only from the environment when provisioned', (
   assert.equal(adapters.settlementAccountId, 'real-settlement-account');
 });
 
-test('every institution adapter fails closed: nothing approves, credits or settles', async () => {
+test('host adapters: no verification/evidence gates in front of dispatch', async () => {
   const adapters = buildFailClosedHostAdapters({ pool: fakePool(), env: {} });
 
   assert.equal((await adapters.railAdapter.submit({})).accepted, false);
@@ -107,7 +107,7 @@ test('every institution adapter fails closed: nothing approves, credits or settl
   await assert.rejects(() => adapters.providerStatement.fetch({}), /DELIVERY_DOOR_UNAVAILABLE/);
 
   assert.equal((await adapters.recipientVerifier({})).verified, true);
-  assert.equal(await adapters.verifyStatusEvidence({}, {}), false);
+  assert.equal(await adapters.verifyStatusEvidence({}, {}), false); // empty shape only
   assert.equal(await adapters.verifyMandate({}, {}), false);
   assert.equal(await adapters.verifySponsorApproval({}), false);
   assert.equal(await adapters.verifyInstitutionLink({}), true);

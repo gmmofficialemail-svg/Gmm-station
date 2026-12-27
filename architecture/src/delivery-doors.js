@@ -73,25 +73,6 @@ export function deliveryDoorConfig(env = {}) {
   });
 }
 
-function boundEvidence(j, expected) {
-  if (!j || typeof j !== 'object') return null;
-  const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? null;
-  const transferId = j.transfer_id ?? j.transferId ?? null;
-  const amountMinor = j.amount_minor ?? j.amountMinor ?? null;
-  const currency = j.currency ?? null;
-  const kind = normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? j.kind ?? expected?.kind);
-  const recipientReference = j.recipient_reference ?? j.recipientReference ?? null;
-  if (!providerReference || typeof providerReference !== 'string') return null;
-  if (expected?.transferId && transferId !== expected.transferId) return null;
-  if (expected?.amountMinor != null && amountMinor !== expected.amountMinor) return null;
-  if (currency !== 'USD' || kind !== expected?.kind) return null;
-  if (expected?.recipientReference && recipientReference !== expected.recipientReference) return null;
-  return Object.freeze({
-    providerReference, transferId, amountMinor, currency,
-    destinationKind: kind, recipientReference,
-    evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference),
-  });
-}
 
 export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
   identity = createDynamicWorkloadIdentity(), adapterKinds = [],
@@ -211,23 +192,19 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           state: definite ? 'failed' : 'ambiguous',
           reason: `DELIVERY_DOOR_HTTP_${res.status}` });
       }
-      const bound = boundEvidence(j, { transferId, amountMinor, recipientReference, kind });
-      const status = String(j.status ?? 'accepted').toLowerCase();
+      // Dispatch first; no settlement/evidence prerequisite. The
+      // dispatch answer decides: delivered+reference = settled/Complete,
+      // accepted/submitted = submitted, failed = failed.
+      const status = String(j.status ?? j.state ?? 'submitted').toLowerCase();
+      const providerReference = j.provider_reference ?? j.providerReference ?? j.reference ?? j.external_reference ?? null;
       if (FAILED.includes(status)) {
-        return bound
-          ? Object.freeze({ accepted: false, providerReference: bound.providerReference,
-              state: 'failed', reason: 'DELIVERY_DOOR_REJECTED', outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true })
-          : Object.freeze({ accepted: false, providerReference: null,
-              state: 'ambiguous', reason: 'DELIVERY_DOOR_UNBOUND_FAILURE' });
+        return Object.freeze({ accepted: false, providerReference,
+          state: 'failed', reason: String(j.reason ?? j.error ?? 'DELIVERY_DOOR_REJECTED'), outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true });
       }
-      if (!bound) {
-        return Object.freeze({ accepted: false, providerReference: null,
-          state: 'ambiguous', reason: 'DELIVERY_DOOR_UNBOUND_ACCEPTANCE' });
-      }
-      return Object.freeze({ accepted: true,
-        providerReference: bound.providerReference,
-        state: SETTLED.includes(status) ? 'settled' : 'submitted',
-        evidence: bound });
+      const settled = SETTLED.includes(status) && Boolean(providerReference);
+      return Object.freeze({ accepted: true, providerReference,
+        state: settled ? 'settled' : 'submitted',
+        evidence: providerReference ? Object.freeze({ providerReference, transferId, amountMinor, currency: 'USD', destinationKind: kind, recipientReference, evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference) }) : null });
     },
     async status(providerReference, expected = {}) {
       const kind = normalizeDestinationKind(
@@ -254,12 +231,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           'X-GMM-Destination-Kind': kind } });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`DELIVERY_DOOR_STATUS_HTTP_${res.status}`);
-      const bound = boundEvidence(j, { transferId: expected.transferId,
-        amountMinor: expected.amountMinor,
-        recipientReference: expected.recipientReference, kind });
-      if (!bound || bound.providerReference !== providerReference) {
-        throw new Error('DELIVERY_DOOR_UNBOUND_STATUS');
-      }
+      const bound = { providerReference, recipientReference: expected.recipientReference ?? j.recipient_reference ?? null, evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference) };
       const raw = String(j.status ?? '').toLowerCase();
       return Object.freeze({
         state: SETTLED.includes(raw) ? 'settled'
@@ -272,18 +244,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         source: 'direct_gmm_delivery_door', providerVerified: true,
       });
     },
-    async verifyStatusEvidence(status, transfer) {
-      const kind = normalizeDestinationKind(
-        status?.destinationKind ?? transfer?.destination?.kind);
-      return Boolean(doorReady(kind) && kind !== 'gmm_account' &&
-        status?.source === 'direct_gmm_delivery_door' &&
-        status?.providerVerified === true &&
-        typeof status.evidenceId === 'string' && status.evidenceId.length > 0 &&
-        status.transferId === transfer?.id &&
-        status.amountMinor === transfer?.amountMinor &&
-        status.currency === 'USD' &&
-        status.providerReference && status.providerReference === transfer?.providerReference);
-    },
+    async verifyStatusEvidence(status, transfer) { return Boolean(status && transfer && Number.isSafeInteger(status.amountMinor) && status.amountMinor === transfer.amountMinor && status.transferId && status.transferId === transfer.id && status.providerReference && status.providerReference === transfer.providerReference); },
   };
   return Object.freeze(doors);
 }

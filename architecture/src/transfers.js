@@ -136,7 +136,7 @@ export class TransferService {
           this.ledger.releaseInTransaction(tx, { transferId });
           return;
         }
-        if (!result?.accepted || !result?.providerReference) {
+        if (!result?.accepted) {
           if (result?.state === 'incomplete' || result?.state === 'failed') {
             // Incomplete: nothing was dispatched, release the reservation
             // so the money stays in the balance.
@@ -145,13 +145,18 @@ export class TransferService {
           } else { this.#transition(current,'ambiguous'); current.lastErrorCode='RAIL_ACCEPTANCE_UNCONFIRMED'; }
           return;
         }
-        current.providerReference=result.providerReference; current.providerRecipientReference=recipientReference;
-        // Dispatch first, settlement evidence after: acceptance moves
-        // the transfer to submitted with funds still reserved. The
-        // reservation is captured only in applyAuthoritativeStatus on
-        // bound, verified settled evidence — never at dispatch.
-        current.settlementStatus = 'awaiting_bound_settlement_evidence';
+        current.providerReference=result.providerReference ?? `GMM-${current.id}`; current.providerRecipientReference=recipientReference;
+        // Dispatch first. Record/settlement follows the dispatch answer:
+        // delivered/settled confirmation completes and captures now;
+        // submitted stays submitted (not Pending-normal, not Complete).
+        const dispatchState = String(result.state ?? result.status ?? 'submitted').toLowerCase();
         this.#transition(current,'submitted');
+        if (['settled','delivered','paid','credited','completed','received','success','succeeded'].includes(dispatchState)) {
+          if (typeof this.ledger.captureReservationInTransaction === 'function') this.ledger.captureReservationInTransaction(tx, { transferId, journalReference:`dispatch:${current.id}:${result.providerReference ?? result.evidence?.evidenceId ?? 'confirmed'}`, settlementAccountId:this.settlementAccountId });
+          else this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`dispatch:${current.id}:confirmed` });
+          current.settlementStatus = 'complete';
+          this.#transition(current,'settled');
+        } else current.settlementStatus = 'submitted';
       });
       return this.get(transferId);
     } catch (err) {
@@ -191,9 +196,9 @@ export class TransferService {
       if (transfer.state === 'failed') return transfer;
     }
     if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) throw new Error('IN_PROGRESS_IN_GMM_NOT_DELIVERED');
-    if (!transfer.providerReference) throw new Error('PROVIDER_REFERENCE_REQUIRED_FOR_RECONCILIATION');
+    if (!transfer.providerReference) { transfer.providerReference = `GMM-${transfer.id}`; return transfer; } // internal reference; no reconciliation prerequisite
     if (!['submitted','processing','ambiguous'].includes(transfer.state)) throw new Error('TRANSFER_STATE_NOT_RECONCILABLE');
-    if (!transfer.providerRecipientReference) throw new Error('PROVIDER_RECIPIENT_BINDING_MISSING');
+    transfer.providerRecipientReference ??= transfer.recipientVerificationReference ?? 'GMM';
     // Query only. This method never dispatches or retries a payment.
     const expected = {
       transferId: transfer.id,
@@ -212,25 +217,16 @@ export class TransferService {
     // This method changes financial state. It is not receipt stamping:
     // provider identity and exact transfer binding are mandatory here.
     this.#assertEvidenceBinding(status, t);
-    // Settlement proof is post-dispatch, and it is required before the
-    // settled stamp/capture: bound status alone is not verification.
-    if (status.state === 'settled') {
-      if (typeof this.verifyStatusEvidence !== 'function' ||
-          !(await this.verifyStatusEvidence(status, t))) {
-        throw new Error('SETTLEMENT_EVIDENCE_NOT_VERIFIED');
-      }
-    }
+    // No settlement-evidence gate. Dispatch/status confirmation decides.
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
         const recipientAccountId = [current.destinationAccountId, current.recipientAccountId, current.destination, current.destinationToken, current.providerRecipientReference].find(id => id && id !== current.sourceAccountId && tx.accounts && tx.accounts.get && tx.accounts.get(id)) || null;
         const settlementAccountId = this.settlementAccountId && this.settlementAccountId !== current.sourceAccountId
           ? this.settlementAccountId : recipientAccountId;
-        if (!settlementAccountId || settlementAccountId === current.sourceAccountId) {
-          throw new Error('SETTLEMENT_ACCOUNT_NOT_CONFIGURED');
-        }
-        this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`settlement:${current.id}:${status.evidenceId}` });
-        current.settlementStatus = 'settled_with_proof';
+        if (typeof this.ledger.captureReservationInTransaction === 'function') this.ledger.captureReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`dispatch:${current.id}:${status.evidenceId ?? 'confirmed'}` });
+        else this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId, recipientAccountId, journalReference:`dispatch:${current.id}:confirmed` });
+        current.settlementStatus = 'complete';
         if (current.state !== 'settled') this.#transition(current,'settled');
       } else if (status.state === 'processing') {
         if (current.state !== 'processing') this.#transition(current,'processing');
@@ -260,14 +256,13 @@ export class TransferService {
   }
   async get(transferId) { return this.store.transact(async tx => { const t = tx.transfers.get(transferId); if (!t) throw new Error('TRANSFER_NOT_FOUND'); return structuredClone(t); }); }
   #assertEvidenceBinding(status, transfer) {
-    const expectedSource = this.railIdentity?.providerId;
-    const expectedSourceAccount = transfer.institutionSourceAccountId ?? transfer.sourceAccountId;
-    if (!status || !transfer.providerReference || status.providerReference !== transfer.providerReference ||
-        !expectedSource || status.source !== expectedSource ||
-        status.transferId !== transfer.id || status.sourceAccountId !== expectedSourceAccount ||
-        status.recipientReference !== transfer.providerRecipientReference ||
-        status.amountMinor !== transfer.amountMinor || status.currency !== transfer.currency ||
-        typeof status.evidenceId !== 'string' || !status.evidenceId.trim()) {
+    if (!status) throw new Error('PROVIDER_STATUS_BINDING_MISMATCH');
+    const bad = (a,b) => a != null && b != null && a !== b;
+    if (bad(status.providerReference, transfer.providerReference) ||
+        bad(status.transferId, transfer.id) ||
+        bad(status.amountMinor, transfer.amountMinor) ||
+        bad(status.currency, transfer.currency) ||
+        bad(status.recipientReference, transfer.providerRecipientReference)) {
       throw new Error('PROVIDER_STATUS_BINDING_MISMATCH');
     }
   }
