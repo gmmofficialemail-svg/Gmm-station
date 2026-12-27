@@ -105,8 +105,9 @@ test('assigned BIN with credentials pending is not ready', () => {
     GMM_CARD_BIN: '41234567',
     GMM_BIN_ASSIGNMENT_REF: 'ref',
   });
-  assert.strictEqual(cfg.bin_assigned, true);
+  assert.strictEqual(cfg.bin_assigned, false);
   assert.strictEqual(cfg.production_readiness.ready, false);
+  assert.ok(cfg.production_readiness.missing.includes('bound_visa_bin_assignment_evidence'));
   assert.ok(cfg.production_readiness.missing
     .includes('GMM_VISA_BID'));
   const issuing = cardIssuingConfig({
@@ -114,6 +115,6 @@ test('assigned BIN with credentials pending is not ready', () => {
     GMM_BIN_ASSIGNMENT_REF: 'ref',
   });
   assert.strictEqual(issuing.mode,
-    'bin_assigned_credentials_pending');
+    'stand_in_until_production');
   assert.strictEqual(issuing.spendable_on_network, false);
 });
