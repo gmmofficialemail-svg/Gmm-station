@@ -219,23 +219,26 @@ test('tokenization refuses caller-supplied token references without issuer proof
     status: 'suspended' }).http, 404);
 });
 
-test('PIN slot stores only a hash and locks after repeated failures', () => {
+test('PIN is cryptographically random, returned once, and stored only as a hash', () => {
   const cards = [{ id: 'card-1', card_last4: '9876' }];
   const id = 'card-1';
   assert.strictEqual(verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} }).http, 409);
-  const set = setCardPin({ cards, id, body: { pin: '1234' }, env: {} });
+    body: { card_id: id, pin: '123456' }, env: {} }).http, 409);
+  const set = setCardPin({ cards, id, env: {} });
   assert.strictEqual(set.http, 200);
-  assert.ok(!JSON.stringify(cards).includes('"1234"'));
+  const pin = set.payload.pin_once;
+  assert.match(pin, /^\\d{6}$/);
+  assert.strictEqual(set.payload.pin_length, 6);
+  assert.strictEqual(set.payload.pin_stored_plaintext, false);
+  assert.ok(!JSON.stringify(cards).includes(pin));
   assert.strictEqual(cards[0].pin.hash.length, 64);
   assert.strictEqual(verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} })
-    .payload.response_code, '00');
+    body: { card_id: id, pin }, env: {} }).payload.response_code, '00');
   for (let i = 0; i < 3; i++) {
-    verifyCardPin({ cards, body: { card_id: id, pin: '9999' }, env: {} });
+    verifyCardPin({ cards, body: { card_id: id, pin: '999999' }, env: {} });
   }
   const locked = verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} });
+    body: { card_id: id, pin }, env: {} });
   assert.strictEqual(locked.payload.response_code, '75');
 });
 
