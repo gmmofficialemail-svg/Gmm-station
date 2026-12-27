@@ -154,7 +154,7 @@ function handleVisaCallbackInner(event, rawBody, headers, deps) {
     return { http: 503, payload: { error: 'VISA_CALLBACK_SECRET_NOT_CONFIGURED', approved: false, debited_minor: 0 } };
   }
   const presented = String(headers['x-visa-callback-secret'] ||
-    String(headers.authorization || '').replace(/^Bearer\\s+/i, ''));
+    String(headers.authorization || '').replace(/^Bearer\s+/i, ''));
   const a = Buffer.from(presented); const c = Buffer.from(secret);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) {
     return { http: 401, payload: { error: 'UNAUTHORIZED', approved: false, debited_minor: 0 } };
