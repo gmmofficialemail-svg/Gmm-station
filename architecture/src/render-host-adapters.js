@@ -12,7 +12,7 @@
  * (see below), all under Superwoman. Outgoing mode is
  * direct_gmm_straight_shot: GMM straight to the destination Lilith
  * chooses, no outside-app submit and no recording step. Every
- * destination delivery door, the Welcome gateway, destination
+ * destination delivery door, the GMM gateway, destination
  * adapters/endpoints and the Superwoman executor are configured in
  * code in this wiring; env values only override, never gate.
  * No third-party payment processor code or keys live here, and an
@@ -470,7 +470,7 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
         sponsorRecordConfigured: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
-        detail: 'GMM originating provider/source account, Superwoman authorization/orchestration/execution, Welcome external account delivery. All doors open: ' + deliveryDoors.readyKinds.join(', ') + '. Complete only on dispatch confirmation.',
+        detail: 'GMM originating provider/source account sends directly to destination, Superwoman authorization/orchestration/execution, Welcome external account record/station not in send path. All doors open: ' + deliveryDoors.readyKinds.join(', ') + '. Complete only on dispatch confirmation.',
       });
     },
 

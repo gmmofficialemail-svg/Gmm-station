@@ -3381,7 +3381,7 @@ test('v23 Welcome truthful pending: configured in code, debit exact, status/even
   assert.equal(bankDoor.direct_ready, true);
   assert.deepEqual(bankDoor.missing, []);
   assert.equal(bankDoor.delivery_door.role,
-    'third_party_external_institution');
+    'originating_provider_source_account');
   assert.equal(bankDoor.delivery_door.other_third_parties, 'none');
   const out = await fetch(base + '/v1/superwoman/welcome-send-out',
     { method: 'POST', headers: auth, body: JSON.stringify({
@@ -3505,7 +3505,7 @@ test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank
   assert.equal(j.external_settled, false); assert.equal(j.settled_at, null);
   assert.equal(j.destination_credited_minor, 0);
   assert.equal(j.payout_capability.authority, 'superwoman_gmm');
-  assert.equal(j.money_route, 'gmm_to_welcome_third_party_to_destination');
+  assert.equal(j.money_route, 'gmm_account_to_destination');
   assert.equal(checking.balance_minor, 400000);
   assert.equal(welcome.balance_minor, 0);
   assert.ok(!JSON.stringify(j).includes('555444333'));
@@ -3636,7 +3636,7 @@ test('v27 copycat batch all capabilities: pending evidence, no fake settled', as
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   let res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   let j = await res.json();
-  assert.equal(j.copycatting, true); assert.equal(j.direct_ready, true); assert.deepEqual(j.direct_missing, []); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_to_welcome_outside_recognition_third_party_to_destination');
+  assert.equal(j.copycatting, true); assert.equal(j.direct_ready, true); assert.deepEqual(j.direct_missing, []); assert.equal(j.outside_recognition,'welcome_to_any_and_everything_banking'); assert.equal(j.model,'gmm_account_direct_to_destination'); assert.equal(j.welcome_in_path,false);
   for (const m of ['cards','google_pay','atm','ach','rtp','fednow','wires','direct_deposit','bill_pay','checks','settlement','reconciliation','compliance_kyc','fraud','statements','notifications','phone_client']) {
     assert.ok(j.modules[m], m); assert.equal(j.modules[m].direct_ready, true);
     assert.equal(j.modules[m].external_recognition, 'welcome_to_any_and_everything_banking');
@@ -4198,8 +4198,9 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   assert.equal(j.bosses.welcome.role, 'external_account');
   assert.equal(j.bosses.welcome.third_party, true);
   assert.equal(j.bosses.welcome.outside_recognition, true);
-  assert.equal(j.bosses.welcome.holds_gmm_money, true);
-  assert.equal(j.bosses.welcome.sends_to_real_world, true);
+  assert.equal(j.bosses.welcome.holds_gmm_money, false);
+  assert.equal(j.bosses.welcome.sends_to_real_world, false);
+  assert.equal(j.bosses.welcome.welcome_in_path, false);
   assert.equal(j.station_workers.workers_remaining, 14);
   assert.equal(j.capabilities.total, 92);
   const catTotal = Object.values(j.capabilities.category_counts)
@@ -5186,8 +5187,9 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
   assert.equal(j.welcome_identity.role, 'external_account');
   assert.equal(j.welcome_identity.third_party, true);
   assert.equal(j.welcome_identity.outside_recognition, true);
-  assert.equal(j.welcome_identity.holds_gmm_money, true);
-  assert.equal(j.welcome_identity.sends_to_real_world, true);
+  assert.equal(j.welcome_identity.holds_gmm_money, false);
+  assert.equal(j.welcome_identity.sends_to_real_world, false);
+  assert.equal(j.welcome_identity.welcome_in_path, false);
   assert.ok(!JSON.stringify(j).includes('123456789012'));
   // Blockers together before reserve: bad amount/routing/account,
   // no recipient, no key, over balance.
@@ -5311,8 +5313,9 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   assert.equal(root.welcome_identity.role, 'external_account');
   assert.equal(root.welcome_identity.third_party, true);
   assert.equal(root.welcome_identity.outside_recognition, true);
-  assert.equal(root.welcome_identity.holds_gmm_money, true);
-  assert.equal(root.welcome_identity.sends_to_real_world, true);
+  assert.equal(root.welcome_identity.holds_gmm_money, false);
+  assert.equal(root.welcome_identity.sends_to_real_world, false);
+  assert.equal(root.welcome_identity.welcome_in_path, false);
   assert.equal(root.welcome_identity.promoted_from, 'station_worker');
   assert.equal(root.welcome_identity.boss, true);
   assert.equal(root.welcome_identity.part, 'outside');
@@ -5347,14 +5350,13 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
     assert.ok(j.external_capabilities.includes(id), id);
   for (const m of j.modules.filter((x) => x.external_facing)) {
     assert.equal(m.route,
-      'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-      m.id);
-    assert.equal(m.through, 'welcome_to_any_and_everything_banking',
+      'gmm_account_to_destination', m.id); assert.equal(m.welcome_in_path,false,m.id);
+    assert.equal(m.through, 'gmm_account',
       m.id);
     assert.equal(m.direct_ready, true, m.id);
     assert.equal(m.paypal_authority, false, m.id);
     assert.equal(m.dispatch_endpoint,
-      'POST /v1/superwoman/welcome-dispatch', m.id);
+      'POST /v1/superwoman/settlements', m.id);
     assert.ok(m.evidence_required.length > 0, m.id);
   }
   // Blueprint functions all route through Welcome too.

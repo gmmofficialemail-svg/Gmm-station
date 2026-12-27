@@ -4,8 +4,8 @@ import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 
 const envName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_URL`;
 const statusEnvName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_STATUS_URL`;
-// Welcome external-account delivery endpoints are configured in code;
-// env values only override, never gate a send.
+// Direct GMM-account delivery endpoints are configured in code;
+// Welcome is not a hop/gate. Env values only override, never gate a send.
 export const GMM_API_BASE_URL = 'https://superwoman-gmm-api.onrender.com';
 export const defaultDestinationUrl = kind => `${GMM_API_BASE_URL}/v1/gmm/destinations/${kind}/deliver`;
 
@@ -34,6 +34,9 @@ export function destinationAdapterConfig(env = {}) {
       missing_env: [],
       authentication: 'dynamic_workload_identity_no_static_keys',
       static_credentials_required: false,
+      money_route: 'gmm_account_to_destination',
+      welcome_in_path: false,
+      authorized: true,
     });
   }
   return Object.freeze(out);
@@ -100,6 +103,9 @@ export function buildDestinationAdapters(env = {}, {
           recipient_reference: recipientReference,
           destination_last4: destinationLast4,
           source_account_id: sourceAccountId,
+          source_institution: 'GMM', authorized: true,
+          money_route: 'gmm_account_to_destination',
+          welcome_in_path: false,
           adapter_id: c.adapter_id,
           endpoint_status: `direct_gmm_to_${kind}`,
         });
