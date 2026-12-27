@@ -140,8 +140,9 @@ function cardProgramLifecycle({ program, cards = [],
   // Visa/sponsor evidence verifier is wired into this lifecycle yet.
   const issuerComplete = false;
   const binComplete = authority.bin_assigned;
-  const credentialsComplete =
-    authority.credentials_stand_in.complete;
+  // Configured credential-shaped values are not evidence that Visa has
+  // provisioned/activated the issuer connection. No live adapter is wired.
+  const credentialsComplete = false;
   const productionReady = authority.production_readiness.ready;
   const provisioningComplete =
     productionCards.length === PROGRAM_CARD_COUNT;
