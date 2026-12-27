@@ -146,14 +146,25 @@ function handleVisaCallbackInner(event, rawBody, headers, deps) {
     return { http: 404, payload: { error: 'VISA_EVENT_NOT_FOUND' } };
   }
   const secret = env.GMM_VISA_CALLBACK_SECRET;
-  if (secret) {
-    const presented = String(headers['x-visa-callback-secret'] ||
-      String(headers.authorization || '').replace(/^Bearer\s+/i, ''));
-    const a = Buffer.from(presented); const c = Buffer.from(secret);
-    if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) {
-      return { http: 401, payload: { error: 'UNAUTHORIZED' } };
-    }
+  // No callback is trusted when the shared secret is absent. Even a
+  // correctly signed callback cannot authorize spending until a real
+  // issuer authorization adapter is connected; local balances are not
+  // an issuer/network authorization service.
+  if (!secret || !String(secret).trim()) {
+    return { http: 503, payload: { error: 'VISA_CALLBACK_SECRET_NOT_CONFIGURED', approved: false, debited_minor: 0 } };
   }
+  const presented = String(headers['x-visa-callback-secret'] ||
+    String(headers.authorization || '').replace(/^Bearer\\s+/i, ''));
+  const a = Buffer.from(presented); const c = Buffer.from(secret);
+  if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) {
+    return { http: 401, payload: { error: 'UNAUTHORIZED', approved: false, debited_minor: 0 } };
+  }
+  return { http: 503, payload: {
+    error: 'LIVE_VISA_ISSUER_AUTHORIZATION_NOT_CONNECTED',
+    approved: false,
+    debited_minor: 0,
+    message: 'The callback is authenticated, but no live issuer authorization adapter is wired. No local ledger approval or debit is allowed.'
+  } };
   const body = unwrap(rawBody);
   const mapped = mapVisaNetMessage(event, body, headers);
   const fingerprint = messageFingerprint(mapped);
