@@ -205,6 +205,22 @@ function handleVisaCallback(event, rawBody, headers, deps) {
   }
 
   const amountMinor = amountMinorOf(body);
+  if (typeof deps.cardGate === 'function' &&
+      ['authorizations','purchases','atm'].includes(event)) {
+    const gate = deps.cardGate(card, amountMinor);
+    if (gate) {
+      const response = { ...base, approved: false,
+        response_code: gate.response_code, status: 'declined',
+        decline_reason: gate.decline_reason,
+        amount_minor: Number.isSafeInteger(amountMinor) ? amountMinor : 0,
+        balance_minor: checking.balance_minor, debited_minor: 0 };
+      store.push({ ...base, card_fingerprint: card.card_fingerprint,
+        amount_minor: response.amount_minor, direction: 'debit',
+        response, at: now });
+      deps.save();
+      return { http: 200, payload: response };
+    }
+  }
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
     return { http: 422, payload: {
       error: 'AMOUNT_NOT_BOUND',
