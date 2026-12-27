@@ -90,20 +90,10 @@ function ensureEnrollment(program) {
   return enrollment;
 }
 
-function issuerStepComplete(stepId, env, authority, credentials) {
-  switch (stepId) {
-    case 'visa_developer_project': return true;
-    case 'issuer_authorization':
-      return has(env, 'GMM_ISSUER_AUTHORIZATION_REF') ||
-        authority.bin_assigned;
-    case 'bin_assignment': return authority.bin_assigned;
-    case 'visa_bid': return has(env, 'GMM_VISA_BID');
-    case 'production_credentials':
-      return credentials.production_credentials_complete;
-    case 'google_pay_issuer_id':
-      return has(env, 'GMM_GOOGLE_PAY_ISSUER_ID');
-    default: return false;
-  }
+function issuerStepComplete(stepId) {
+  // These stages need external evidence/issuer integration. Environment
+  // presence or a manually recorded reference is not issuer approval.
+  return stepId === 'visa_developer_project';
 }
 
 function issuerEnrollmentView(program, env) {
