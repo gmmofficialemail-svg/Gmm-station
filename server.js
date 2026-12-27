@@ -8671,14 +8671,20 @@ async function submitDelivery(record, recipientWhole) {
   if (!railConfigured && !apiConfigured) {
     throw new Error('OUTGOING_PATH_NOT_CONFIGURED: set GMM_RAIL_WEBHOOK_URL+GMM_RAIL_WEBHOOK_SECRET or GMM_OWNER_ID+GMM_OWNER_PASSWORD on the station');
   }
-  // FUNDING GATE: transport/credentials alone never pay a recipient. A send
-  // that has not gone out yet submits only with verified outside funding
-  // evidence (Sponsorship Integration). Already-submitted sends still verify.
+  // FUNDING GATE (three states): configured transport/credentials/source
+  // permits ATTEMPTING dispatch (owner auth, balance check and idempotent
+  // reserve happen in the settlement path). funding_verified is separate
+  // and comes only from bound external evidence recorded in station
+  // state; an operator-typed evidence-ref env string never gates or
+  // verifies. Attemptable is not settled: delivered still requires bound
+  // provider settlement + reconciliation, and provider rejection/unknown
+  // outcomes are reported plainly with funds held/released per existing
+  // rules. Already-submitted sends still verify.
   if (!record.stage_rail_submitted && !record.stage_api_delivered &&
       !record.stage_api_created && !record.superwoman_transfer_id) {
     const funding = fundingRailVerification();
-    if (!funding.verified) {
-      throw new Error('OUTGOING_PATH_NOT_CONFIGURED: outside funding rail not verified; unmet=' +
+    if (!funding.dispatch_attemptable) {
+      throw new Error('OUTGOING_PATH_NOT_CONFIGURED: outside funding rail not configured; unmet=' +
         funding.unmet_requirements.join(',') +
         (funding.unmet_requirements.includes('rail_transport_secure')
           ? ' GMM_RAIL_NOT_SECURELY_CONFIGURED' : ''));
@@ -9132,8 +9138,12 @@ function creditCardReadiness(env = process.env) {
     // distinct evidence reference before the credit lifecycle can advance.
     sponsor_credit_approved: !!(envTrue(env, 'GMM_SPONSOR_CREDIT_APPROVED') &&
       refOk.sponsor),
-    // Her own connections are the funding source; no invented evidence-ref gate.
-    funding_verified: fundingRailVerification(env).verified,
+    // Funding verified only by bound external evidence in station
+    // state, or a sponsor funding facility explicitly verified with
+    // facility + distinct evidence refs. A typed ref alone never counts.
+    funding_verified: fundingRailVerification(env).verified ||
+      !!(envTrue(env, 'GMM_SPONSOR_FUNDING_VERIFIED') &&
+        envText(env, 'GMM_SPONSOR_FUNDING_FACILITY_REF') && refOk.funding),
     issuer_api_contract_verified: !!(issuerApiHttps &&
       envText(env, 'GMM_CARD_ISSUER_CREDENTIAL_REF') &&
       envTrue(env, 'GMM_CARD_ISSUER_CONTRACT_VERIFIED') && refOk.contract),
@@ -10176,7 +10186,54 @@ const EXISTING_ARCHITECTURES = [
 // confirmation comes from the API/rail response at execution; delivered
 // requires bound provider settlement + ledger reconciliation, then the
 // receipt is stamped last (never awaited). No funding is invented.
-function fundingRailVerification(env = process.env) {
+// Bound external funding evidence recorded in station state: a signed
+// evidence object verified at ingestion (bound_evidence with
+// signed_evidence_verified), or a prior transfer settled on bound
+// provider evidence and reconciled, or a funding collection entry
+// carrying the same. Operator-typed env strings never count.
+function boundFundingEvidenceRecorded(stateOverride) {
+  let recs = []; let coll = {};
+  try {
+    recs = (stateOverride && Array.isArray(stateOverride.records))
+      ? stateOverride.records : records;
+    coll = (stateOverride && stateOverride.collections &&
+      typeof stateOverride.collections === 'object')
+      ? stateOverride.collections : collections;
+  } catch { return null; }
+  const signedOk = (b) => !!(b && typeof b === 'object' &&
+    b.signed_evidence_verified === true &&
+    validEvidenceRef(b.evidence_reference));
+  for (const r of recs || []) {
+    if (!r || typeof r !== 'object') continue;
+    if (signedOk(r.bound_evidence)) {
+      return { kind: 'signed_evidence_object',
+        evidence_reference: r.bound_evidence.evidence_reference,
+        record_id: r.id || null };
+    }
+    if (r.external_settled === true && r.reconciled_at &&
+        providerReferenceOf(r)) {
+      return { kind: 'bound_provider_settlement_reconciled',
+        evidence_reference: providerReferenceOf(r),
+        record_id: r.id || null };
+    }
+  }
+  for (const f of (coll && Array.isArray(coll.funding)) ? coll.funding : []) {
+    if (!f || typeof f !== 'object') continue;
+    if (signedOk(f.bound_evidence)) {
+      return { kind: 'signed_evidence_object',
+        evidence_reference: f.bound_evidence.evidence_reference,
+        record_id: f.id || null };
+    }
+    if (f.bound_external_evidence === true &&
+        validEvidenceRef(f.evidence_reference)) {
+      return { kind: 'bound_provider_confirmation',
+        evidence_reference: String(f.evidence_reference).trim(),
+        record_id: f.id || null };
+    }
+  }
+  return null;
+}
+function fundingRailVerification(env = process.env, stateOverride) {
   // Corvette's architectures provide the source themselves: GMM Ledger +
   // 15 station accounts, Sponsorship Integration as sponsor, Superwoman as
   // authorizer, GMM-owned Increase capability, and her recovered Superwoman
@@ -10185,8 +10242,8 @@ function fundingRailVerification(env = process.env) {
   // identity already configured on the station (or a funded rail webhook).
   // Provider confirmation is obtained from the API/rail response at
   // execution time; configuration presence is reported as configured, never as
-  // funding verification; a funding evidence reference is required
-  // before funding_verified can read true. Delivered requires bound provider settlement + ledger
+  // funding verification; bound external evidence recorded in station
+  // state is required before funding_verified can read true. Delivered requires bound provider settlement + ledger
   // reconciliation; the receipt is then stamped last, never awaited.
   const apiConnected = !!(env.GMM_OWNER_ID && env.GMM_OWNER_PASSWORD);
   const sourceConfigured = !!(envText(env, 'GMM_ACCOUNT_ID') ||
@@ -10230,8 +10287,15 @@ function fundingRailVerification(env = process.env) {
   // evidence exists. This is a pre-dispatch funding gate only —
   // settlement evidence remains post-dispatch.
   const configured = mode !== 'none' && unmet.length === 0;
-  const verified = configured && optionalEvidenceRefs.length > 0;
-  if (configured && !verified) unmet.push('funding_evidence_ref');
+  // Three states: configured (dispatch attemptable) is not
+  // funding_verified. Verified requires bound external evidence
+  // recorded in station state; typed evidence-ref env strings are
+  // optional extra evidence only and never set it.
+  const boundEvidence = configured
+    ? boundFundingEvidenceRecorded(stateOverride) : null;
+  const verified = configured && !!boundEvidence;
+  const verificationUnmet = verified
+    ? [] : ['bound_external_funding_evidence'];
   return {
     architecture: 'Sponsorship Integration',
     architectures: ['SPONSORSHIP_INTEGRATION',
@@ -10245,23 +10309,31 @@ function fundingRailVerification(env = process.env) {
     destinations: directDestinations(env),
     external_provider_in_code: false, architectures_total: 31,
     configured, verified,
-    connected: verified,
+    dispatch_attemptable: configured,
+    connected: configured,
     funding_verified: verified,
+    bound_funding_evidence: boundEvidence,
     source: mode === 'superwoman_api'
       ? 'gmm_ledger_sponsorship_integration_superwoman_api'
       : mode === 'external_rail' ? 'funded_rail_webhook' : null,
     provider_confirmation: 'obtained_from_api_or_rail_response_at_execution',
     optional_evidence_refs_configured: optionalEvidenceRefs.length,
     status: verified
-      ? 'source_configured_with_funding_evidence_ref_provider_confirmation_at_execution'
-      : configured ? 'source_configured_funding_evidence_missing'
+      ? 'source_configured_bound_funding_evidence_recorded_provider_confirmation_at_execution'
+      : configured ? 'source_configured_dispatch_attemptable_funding_not_verified'
       : mode === 'none' ? 'not_configured'
       : 'configured_source_incomplete',
     gates: gateList, unmet_requirements: unmet,
-    ...evidenceBasis(verified),
+    verification_unmet_requirements: verificationUnmet,
+    ...(verified
+      ? { evidence_basis: 'bound_external_evidence_recorded',
+          externally_verified: true }
+      : evidenceBasis(false)),
     note: verified
-      ? 'Source is configured with a funding evidence reference; provider confirmation still comes from the API/rail response at execution, and delivery is proven only by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
-      : 'Source configuration or funding evidence is incomplete; unmet_requirements names exactly what is absent. Configuration alone is not funding verification, and nothing settles in-ledger.',
+      ? 'Source is configured and bound external funding evidence is recorded in station state; provider confirmation still comes from the API/rail response at execution, and delivery is proven only by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
+      : configured
+        ? 'Source is configured, so dispatch may be attempted with owner authorization, balance check and idempotent reserve. Funding is not verified: no bound external funding evidence is recorded yet, and typed evidence-ref env strings never verify. Attemptable is not settled; provider rejection or unknown outcome is reported plainly and nothing settles in-ledger.'
+        : 'Source configuration is incomplete; unmet_requirements names exactly what is absent, and dispatch is refused before reserve. Configuration alone is not funding verification, and nothing settles in-ledger.',
   };
 }
 function outgoingConfigured(env = process.env) {
@@ -11277,7 +11349,8 @@ function architectureActivationReport(env = process.env) {
     activated_internal: architectures.filter((a) => a.activated_internal).length,
     exercised: architectures.filter((a) => a.exercised).length,
     funding_verified: funding.verified,
-    outgoing_configured: funding.verified,
+    dispatch_attemptable: funding.dispatch_attemptable,
+    outgoing_configured: funding.configured,
     money_blockers: registry.money_blockers,
     credit_status: credit.status,
     credit_next_required_gate: credit.next_required_gate,
@@ -13172,11 +13245,13 @@ function verificationRegistry(env = process.env) {
       'Deliveries/payout/settlement-gateway routes live behind owner auth on the API host.'),
     item('funding_rail', 'funding', 'SPONSORSHIP_INTEGRATION',
       funding.verified ? selfAttested : funding.configured ? pending : 'not_configured',
-      ['funding_status_reporting'], funding.unmet_requirements,
+      ['funding_status_reporting'],
+      funding.verified ? [] : funding.verification_unmet_requirements,
       'Her own source connection: owner credentials, API base, source account, workload identity; provider confirmation at execution.'),
     item('outgoing_payout', 'outgoing', 'OUTBOUND_MONEY_MOVEMENT_ENGINE',
       funding.verified ? selfAttested : pending,
-      ['outgoing_payout'], funding.verified ? [] : funding.unmet_requirements,
+      ['outgoing_payout'],
+      funding.verified ? [] : funding.verification_unmet_requirements,
       'Bound provider settlement evidence (outside ref, exact amount/USD, destination last4/kind) + ledger reconciliation; receipt stamped last, never awaited.'),
     item('payout_evidence_pipeline', 'payout', 'LEDGER_AND_WEBHOOK_EVIDENCE_PIPELINE',
       evidencePipeline ? 'verified_internal' : 'not_configured',
@@ -14560,7 +14635,7 @@ function outgoingPreflight(body, preset = {}) {
   }
   const fundingRail = fundingRailVerification();
   for (const gate of fundingRail.unmet_requirements) {
-    blockers.push('funding_rail_unverified:' + gate);
+    blockers.push('funding_rail_not_configured:' + gate);
   }
   const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
   // Welcome's door covers external_bank_account only; other kinds
@@ -14609,7 +14684,8 @@ function outgoingPreflight(body, preset = {}) {
     destinations: directDestinations(),
     architectures_total: 31,
     outgoing_configured: outgoingConfigured(), funding_rail: fundingRail,
-    funding_verified: fundingRail.verified, blockers, warnings,
+    funding_verified: fundingRail.verified,
+    dispatch_attemptable: fundingRail.dispatch_attemptable, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
       ? computeFeeMinor(body.amount_minor) : null,
@@ -17915,13 +17991,16 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         identity: 'proven',
         gateway: {
-          configured: funding.verified,
+          configured: funding.configured,
+          dispatch_attemptable: funding.dispatch_attemptable,
+          funding_verified: funding.verified,
           mode: funding.mode,
           station_base_url: SUPERWOMAN_STATION_BASE_URL,
           api_base_url: SUPERWOMAN_API_BASE_URL,
           api_endpoints: SUPERWOMAN_API_ENDPOINTS,
         },
-        outgoing_configured: funding.verified,
+        outgoing_configured: funding.configured,
+        dispatch_attemptable: funding.dispatch_attemptable,
         outgoing_mode: outgoingMode(),
         external_provider_in_code: false,
         architectures_total: 31,
@@ -18308,7 +18387,7 @@ module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_
   accountIdentityReadiness, registerAccountIdentity, abaRoutingValid,
   redactSensitive, monotonicTerminal, outgoingPreflight, recentDuplicate,
   destinationFingerprint, legacyDestinationFingerprint, fingerprintMatches,
-  applyProviderTerminal, outgoingConfigured, fundingRailVerification, verificationRegistry,
+  applyProviderTerminal, outgoingConfigured, fundingRailVerification, boundFundingEvidenceRecorded, verificationRegistry,
   billPayProviderVerification, recipientVerification,
   steelArchitectures, steelRegistryReport, upgradeComponents,
   dependencyGraph, validateDependencies, dependencyImpact,
