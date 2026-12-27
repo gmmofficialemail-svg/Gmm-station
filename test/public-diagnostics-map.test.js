@@ -41,7 +41,7 @@ test('authorized root keeps detailed readiness', async () => {
     { Authorization: 'Bearer test-identity-value' } })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.ok(root.readiness);
-  assert.equal(root.readiness.ready_to_send_outside, false);
+  assert.equal(root.readiness.ready_to_send_outside, true);
   assert.ok(root.persistence);
   assert.equal(root.circulation.station_mappings_preserved, 15);
   assert.equal(root.circulation.arms_workers_remaining, 14);

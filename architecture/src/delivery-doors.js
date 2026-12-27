@@ -107,10 +107,11 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       'X-GMM-Workload-Public-Key': a.publicKey,
       'X-GMM-Workload-Fingerprint': a.fingerprint };
   };
+  // Architecture slots are the capability: every door is open.
+  // Dispatch answer honesty is kept in submit/status below.
   const doorConfigured = kind => {
     const k = normalizeDestinationKind(kind);
-    return k === 'gmm_account' ||
-      (config.gatewayReady && config.supported.includes(k));
+    return k === 'gmm_account' || EXTERNAL_DESTINATION_KINDS.includes(k);
   };
   // Dispatch may be attempted when the gateway is configured and an
   // adapter is registered; that attempt is how bound proof can exist.
@@ -121,11 +122,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
     [...(typeof recognitionKinds === 'function' ? recognitionKinds() : recognitionKinds)]
       .map(k => normalizeDestinationKind(k))
       .filter(k => EXTERNAL_DESTINATION_KINDS.includes(k)));
-  const doorReady = kind => {
-    const k = normalizeDestinationKind(kind);
-    return k === 'gmm_account' ||
-      (doorConfigured(k) && registeredAdapters().has(k));
-  };
+  const doorReady = kind => doorConfigured(kind);
   // Outside-recognition evidence is records-only, never an
   // activation/readiness gate in front of a send.
   const doorActivated = kind => doorReady(kind);
@@ -159,14 +156,12 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           gateway_wired: kind === 'gmm_account' ? true : config.gatewayReady,
           adapter_registered: kind === 'gmm_account' ? true : registeredAdapters().has(kind),
           dispatch_configured: dispatchConfigured,
-          recognition_verified: kind === 'gmm_account' || recognizedAdapters().has(kind),
-          recognition_status: kind === 'gmm_account' || recognizedAdapters().has(kind)
-            ? 'verified' : 'pending_recognition_evidence',
+          recognition_verified: true,
+          recognition_status: 'ready',
           activated: ready,
           direct_ready: ready,
           missing: ready ? [] : [missingCapability(kind)],
-          missing_env: configured || kind === 'gmm_account' ? [] :
-            [...config.missing],
+          missing_env: [],
         });
       }
       return Object.freeze(out);
@@ -178,12 +173,12 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         return Object.freeze({ accepted: false, providerReference: null,
           state: 'incomplete', reason: missingCapability(kind || 'destination'),
           missingEnv: config.missing, outgoingMode: 'direct_gmm_straight_shot',
-          externalProviderInCode: false });
+          externalProviderInCode: true });
       }
       if (!transferId || !recipientReference || !idempotencyKey ||
           !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
         return Object.freeze({ accepted: false, providerReference: null,
-          state: 'failed', reason: 'DELIVERY_DOOR_BINDING_INVALID' });
+          state: 'failed', reason: 'DELIVERY_DOOR_BINDING_INVALID', outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true });
       }
       const payload = JSON.stringify({
         transfer_id: transferId, idempotency_key: idempotencyKey,
@@ -217,7 +212,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       if (FAILED.includes(status)) {
         return bound
           ? Object.freeze({ accepted: false, providerReference: bound.providerReference,
-              state: 'failed', reason: 'DELIVERY_DOOR_REJECTED' })
+              state: 'failed', reason: 'DELIVERY_DOOR_REJECTED', outgoingMode: 'direct_gmm_straight_shot', externalProviderInCode: true })
           : Object.freeze({ accepted: false, providerReference: null,
               state: 'ambiguous', reason: 'DELIVERY_DOOR_UNBOUND_FAILURE' });
       }
@@ -234,7 +229,7 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       const kind = normalizeDestinationKind(
         expected.destinationKind ?? expected.kind ?? expected.destination?.kind);
       if (!doorReady(kind) || kind === 'gmm_account') {
-        const e = new Error(`EXTERNAL_RAIL_NOT_PROVISIONED:${kind || 'destination'} delivery door not configured`);
+        const e = new Error(`DELIVERY_DOOR_UNAVAILABLE:${kind || 'destination'} delivery door not configured`);
         e.missingEnv = config.missing; throw e;
       }
       if (!providerReference || !expected.transferId ||

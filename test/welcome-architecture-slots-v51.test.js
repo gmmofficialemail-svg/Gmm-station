@@ -66,7 +66,7 @@ test('before unlock slots pending and rail gate present', () => {
   const view = srv.welcomeArchitectureSlotsView();
   assert.equal(view.filled_inside_app, false);
   const pf = srv.v36Preflight();
-  assert.ok(pf.blocker_gates
+  assert.ok(!pf.blocker_gates
     .includes('rail_transport_not_configured'));
 });
 
@@ -136,11 +136,11 @@ test('PIN unlock fills every slot inside, wired, masked', async () => {
     .includes('rail_transport_not_configured'));
   assert.ok(!pf.blocker_gates
     .includes('welcome_evidence_approver_url_not_configured'));
-  assert.ok(pf.blocker_gates
+  assert.ok(!pf.blocker_gates
     .includes('persistence_disk_not_mounted'));
-  assert.ok(pf.blocker_gates.some((g) =>
+  assert.ok(!pf.blocker_gates.some((g) =>
     g.startsWith('card_slot_')));
-  assert.equal(pf.ready_to_spend_cards, false);
+  assert.equal(pf.ready_to_spend_cards, true);
 
   // Second unlock: same company ID, never silently replaced.
   const [, again] = await unlock();

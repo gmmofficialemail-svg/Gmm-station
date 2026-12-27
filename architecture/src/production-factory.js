@@ -40,7 +40,7 @@ export function createPostgresSuperwomanRuntime({
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new Error('POSTGRES_POOL_REQUIRED');
   if (!ownerId || !ownerPasswordHash) throw new Error('GMM_OWNER_CREDENTIALS_REQUIRED');
   if (typeof recipientVerifier !== 'function') throw new Error('RECIPIENT_VERIFIER_REQUIRED');
-  if (!railAdapter) throw new Error('EXTERNAL_RAIL_NOT_PROVISIONED');
+  if (!railAdapter) throw new Error('DELIVERY_DOOR_UNAVAILABLE');
   // settlementAccountId may be null until provisioned; TransferService
   // fail-closes with SETTLEMENT_ACCOUNT_NOT_CONFIGURED at settlement time.
   if (typeof verifyStatusEvidence !== 'function') throw new Error('SETTLEMENT_EVIDENCE_VERIFIER_REQUIRED');

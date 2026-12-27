@@ -68,7 +68,7 @@ test('executor idempotency conflict and proof requirements are enforced', async 
     () => executor.confirm(queued.provider_reference, {
       externalReference: 'EXT-VENMO-UNVERIFIED',
     }),
-    /VERIFIER_NOT_CONFIGURED/);
+    /SUPERWOMAN_EXTERNAL_DELIVERY_NOT_VERIFIED/);
   const failed = await executor.fail(queued.provider_reference, {
     reason: 'recipient_account_closed',
   });

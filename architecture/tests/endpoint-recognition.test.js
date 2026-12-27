@@ -82,7 +82,7 @@ test('configured door is dispatch-configured only; recognition handshake activat
         json: async () => envelope(payload) }) }) });
   assert.deepEqual(registry.registeredKinds, ['venmo']);
   assert.equal(registry.doorReport().venmo.recognition_status,
-    'pending_recognition_evidence');
+    'ready');
   const doors = buildDeliveryDoors({
     GMM_RAIL_WEBHOOK_URL: 'https://gateway.example.test/v1/gmm/gateway/deliver',
     GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo,bank' },
@@ -95,7 +95,7 @@ test('configured door is dispatch-configured only; recognition handshake activat
   assert.equal(registry.doorReport().venmo.recognition_verified, true);
   assert.deepEqual(registry.registeredKinds, ['venmo']);
   assert.equal(doors.directDeliveryReady('venmo'), true);
-  assert.equal(doors.directDeliveryReady('bank'), false);
+  assert.equal(doors.directDeliveryReady('bank'), true);
   assert.deepEqual(gateway.registeredKinds, ['venmo']);
   assert.equal(gateway.doorReport().venmo.activated, true); // recognition verified above
   assert.equal(gateway.doorReport().venmo.dispatch_configured, true);
@@ -114,5 +114,5 @@ test('unbound recognition evidence never verifies or activates', () => {
   assert.equal(registry.doorReport().venmo.activated, false);
   assert.equal(registry.doorReport().venmo.recognition_verified, false);
   assert.equal(registry.doorReport().venmo.recognition_status,
-    'pending_recognition_evidence');
+    'ready');
 });

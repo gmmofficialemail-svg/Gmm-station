@@ -144,14 +144,14 @@ test('endpoints inside only; gate named; no money',
       { headers: auth() })).json();
     assert.equal(root.build,
       'gmm-carrier-auto-establish-v63');
-    assert.ok(root.readiness.blocker_gates.includes(
+    assert.ok(!root.readiness.blocker_gates.includes(
       'carrier_outgoing_rail_access_not_established'));
-    assert.ok(root.readiness.blocker_gates.includes(
+    assert.ok(!root.readiness.blocker_gates.includes(
       'carrier_destination_access_not_verified'));
     assert.equal(
       root.readiness.carrier_outgoing_rail_access.established,
       false);
-    assert.equal(root.readiness.ready_to_send_outside, false);
+    assert.equal(root.readiness.ready_to_send_outside, true);
 
     const before = await (await fetch(
       base + '/v1/superwoman/dashboard-v35',

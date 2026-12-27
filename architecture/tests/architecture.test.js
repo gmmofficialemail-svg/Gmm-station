@@ -24,7 +24,7 @@ test('no rail provisioning fails closed; no local success is fabricated', async 
   assert.equal(validateRailProvisioning({}).ready, false);
   const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, recipientVerifier: async()=>({verified:true,institutionReference:'r'}), authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
-  await assert.rejects(() => transfers.move(t.id), /EXTERNAL_RAIL_NOT_PROVISIONED/);
+  await assert.rejects(() => transfers.move(t.id), /DELIVERY_DOOR_UNAVAILABLE/);
 });
 test('production transfer refuses to dispatch without an institution-bound source account', async () => {
   const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);

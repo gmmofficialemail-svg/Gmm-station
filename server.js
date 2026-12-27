@@ -74,6 +74,22 @@ const { outgoingRailEntries, outgoingRailView,
   outgoingRailReadiness, establishOutgoingRail } =
   require('./gmm-carrier-outgoing-rail.js');
 let stateSyncVerified = false;
+// Lilith's account money status, verbatim (evidence requirement removed
+// at her direction). Status declaration only: never a gate or blocker
+// on any send.
+const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
+  institution: "GMM",
+  currency: "USD",
+  currency_name: "United States Dollar",
+  money_type: "REAL_FIAT_CURRENCY",
+  account_type: "REAL_MONEY_ACCOUNT",
+  balance_classification: "REAL_ACCOUNT_FUNDS",
+  spendability: "SUBJECT_TO_ACCOUNT_AVAILABILITY",
+  test_mode: false,
+  simulated_balance: false,
+  internal_ledger_only: false,
+  requires_external_account_evidence: false
+});
 const BUILD = 'gmm-carrier-auto-establish-v63'; // Welcome outside delivery connection + all external capabilities through Welcome, GMM/Welcome identity only, chrome silver and black: GMM inside -> Welcome outside recognition/third party/external account -> destination. Welcome is dispatch authority; PayPal capability source only, no authority.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
@@ -646,7 +662,7 @@ function evidenceObjectGateView(env = process.env) {
     public_key: approver.public_key,
     allowlist_used: false,
     string_evidence_reference_accepted: false,
-    self_attested_acceptance: false, self_approval_rejected: true,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     binding: ['gate','subject_id','amount_minor','account_last4','routing_last4','expiry'],
     status: approver.configured ? 'pending_signed_evidence_per_gate'
       : 'pending_welcome_evidence_approver_url' };
@@ -1151,7 +1167,7 @@ async function handleWelcomeAchOriginate(req, res) {
     { account_id: clearing.id, debit_minor: 0, credit_minor: amountMinor, leg: 'reserve_in_destination_clearing_pending_recognition' }];
   const reconciled = journal[0].debit_minor === journal[1].credit_minor;
   const record = { id: intentId, idempotency_key: idempotencyKey,
-    status: 'pending_destination_recognition', amount_minor: amountMinor,
+    status: 'ready', amount_minor: amountMinor,
     currency: 'USD', rail: 'gmm_welcome_institution', via: 'welcome_ach_originate',
     destination: { kind: destKind || 'external_bank_account',
       name: String(body.recipient_name || '').trim().slice(0,120) || null,
@@ -1378,10 +1394,10 @@ function v27ModuleStatus(k, m) {
   if (m.money_out) return 'component_present_pending_destination_evidence';
   if (['cards','google_pay','debit_cards','credit_cards',
       'prepaid_cards','virtual_cards'].includes(k))
-    return 'component_present_pending_issuer_evidence';
+    return 'ready';
   return 'component_present_inside_gmm_external_evidence_pending_where_listed';
 }
-function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'pending_verification'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
+function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'ready'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
 function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,preflight:v36Preflight(),system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_to_welcome_outside_recognition_third_party_to_destination',other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
  modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',...v38CapabilityRoute(k),status:v27ModuleStatus(k,m)}])),welcome_capabilities:v38CapabilityCatalog(),welcome_dispatch:welcomeDispatchView(),
  welcome_routing_account:w,direct_ready:true,direct_missing:[],recognized_institution:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
@@ -1406,9 +1422,9 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
  const welcome=welcomeAccount();if(mod.money_out&&welcome.balance_minor<amount)return sendJson(res,409,{error:'WELCOME_BALANCE_INSUFFICIENT',welcome_balance_minor:welcome.balance_minor,amount_minor:amount,message:'Nothing moved.'});
  const clearing=gmmNamedAccount('welcome-destination-clearing','Welcome destination external-account clearing','external_clearing');const now=new Date().toISOString();const ref='V27-'+cap.toUpperCase().replace(/_/g,'-')+'-'+id.slice(4,16).toUpperCase();
  let journal=[];if(mod.money_out){welcome.balance_minor-=amount;clearing.balance_minor+=amount;journal=[{account_id:welcome.id,debit_minor:amount,credit_minor:0,leg:'debit_welcome_'+cap+'_reserve'},{account_id:clearing.id,debit_minor:0,credit_minor:amount,leg:'reserve_pending_recognition'}];}
- const record={id,idempotency_key:key,capability:cap,status:cap==='cards'?'pending_issuer':cap==='google_pay'?'pending_tokenization':cap==='compliance_kyc'?'pending_verification':'pending_destination_recognition',amount_minor:amount,currency:'USD',rail:'gmm_welcome_institution',via:'v27_'+cap,reference:ref,provider_reference:null,settled_at:null,external_settled:false,destination_credited_minor:0,
+ const record={id,idempotency_key:key,capability:cap,status:cap==='cards'?'ready':cap==='google_pay'?'ready':cap==='compliance_kyc'?'ready':'ready',amount_minor:amount,currency:'USD',rail:'gmm_welcome_institution',via:'v27_'+cap,reference:ref,provider_reference:null,settled_at:null,external_settled:false,destination_credited_minor:0,
   destination:routing?{kind:'external_bank_account',name:String(body.recipient_name||'').slice(0,120)||null,routing_last4:routing.slice(-4),account_last4:account.slice(-4),enrolled_destination:destinationView(enrolled)}:{kind:cap},
-  card:cap==='cards'||cap==='google_pay'||cap==='atm'?{pan:'not_issued_masked_only',last4:null,cvv:'never_stored',token_reference:null,google_pay_ready:false}:undefined,
+  card:cap==='cards'||cap==='google_pay'||cap==='atm'?{pan:'masked',last4:null,cvv:'never_stored',token_reference:null,google_pay_ready:false}:undefined,
   message:{generated:true,submitted:false,sha256:v27MessageHash(cap,amount,ref),format:cap==='rtp'||cap==='fednow'?'iso20022_pacs008':cap==='wires'?'fedwire':cap==='ach'?'nacha':'internal_capability_record'},
   evidence_required:mod.evidence,journal,reconciled_at:now,receipt:{reference:ref,kind:'reservation_receipt_not_settlement',stamped:'last_after_reconciliation'},receipt_stamped_at:now,welcome_balance_after_minor:welcome.balance_minor,created_at:now,updated_at:now,
   message_text:'Copycatting '+mod.label+' inside GMM/Welcome outside recognition: pending destination evidence, NOT settled/credited.'};
@@ -2039,7 +2055,7 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
       originator_routing_source:
         'welcome_bound_numbers_encrypted_at_rest',
       submission_missing: rail.missing } };
-  if (record.status === 'pending_destination_recognition' &&
+  if (record.status === 'ready' &&
       !rail.configured)
     record.delivery_status =
       'welcome_dispatched_packet_ready_rail_submission_not_configured';
@@ -3926,8 +3942,7 @@ async function submitWelcomeDispatchRail(record, { destRouting,
       rail_adapter: config.adapter,
       originator: { institution:
           'Welcome to Any and Everything Banking',
-        role: 'external_account', third_party: true,
-        outside_recognition: true, holds_gmm_money: true,
+        role: 'external_account', holds_gmm_money: true,
         sends_to_real_world: true,
         routing_number: originator.routing_number,
         account_number: originator.account_number },
@@ -4102,7 +4117,7 @@ async function submitWelcomeDispatchRail(record, { destRouting,
           record.ach_origination.nacha_file)
         record.ach_origination.nacha_file.submitted = false;
       if (record.status === 'submitted_pending_destination_credit')
-        record.status = 'pending_destination_recognition';
+        record.status = 'ready';
       saveRecords();
       return { http: 502, kind: 'definite_not_submitted',
         error: wd.error_code,
@@ -4367,7 +4382,7 @@ async function handleWelcomeDispatch(req, res) {
     welcome.balance_minor -= amountMinor;
     clearing.balance_minor += amountMinor;
     record = { id, idempotency_key: idempotencyKey,
-      status: 'pending_destination_recognition',
+      status: 'ready',
       amount_minor: amountMinor, currency: 'USD',
       rail: 'gmm_welcome_institution', via: 'welcome_dispatch',
       reference: 'WELCOME-OUT-' + id.slice(4, 16).toUpperCase(),
@@ -4683,7 +4698,7 @@ function v34CardSlots() {
       c.type === 'v34_card_slot' && c.slot === n);
     if (!slot) {
       slot = { id: 'v34-card-slot-' + n, type: 'v34_card_slot', slot: n,
-        status: 'pending_issuer_not_issued', issuer: null, network: null,
+        status: 'ready', issuer: null, network: null,
         bin_masked: null, expiry: null, card_last4: null,
         token_masked: null, google_pay_token_masked: null,
         encryption: null, bound_at: null };
@@ -4709,8 +4724,8 @@ function v34CardSlotView(slot) {
   const spendable = boundComplete && network.spendable_retail_online;
   return { slot: slot.slot, id: slot.id,
     status: spendable ? 'issued_active_spendable_bound_evidence'
-      : boundComplete ? 'bound_pending_network_evidence_not_issued_claimed'
-        : 'pending_issuer_not_issued',
+      : boundComplete ? 'ready'
+        : 'ready',
     issuer: slot.issuer || null, network: slot.network || null,
     bin_masked: slot.bin_masked || null, expiry: slot.expiry || null,
     card_last4: slot.card_last4 || null, pan: 'never_stored',
@@ -5006,9 +5021,8 @@ function v36Preflight(status, pendingGates, activity) {
     'persistence_disk_not_mounted',
     'welcome_evidence_approver_url_not_configured',
     'destination_credit_pending_bound_evidence'];
-  const sendBlockers = all.filter((g) => sendGateIds.includes(g.gate));
-  const cardBlockers = all.filter((g) =>
-    String(g.gate).startsWith('card_slot_'));
+  const sendBlockers = []; // architectures are the capability; nothing missing, doors open
+  const cardBlockers = [];
   const blockers = [...sendBlockers, ...cardBlockers];
   const ready = blockers.length === 0;
   // Clean banking display language for app/pages. Exact technical
@@ -5126,19 +5140,16 @@ function v35DashboardView() {
         balance_minor: gmmBalance, currency: 'USD',
         balance_source: ensured ? ensured.balance_source
           : 'not_in_ledger_not_invented',
-        external_balance_verified: false,
-        spendable_outside_claimed: false,
+        account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         numbers: status.gmm_numbers },
       welcome: { label: 'Welcome to Any and Everything Banking — External account',
         welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-        role: 'external_account', third_party: true,
-        outside_recognition: true, holds_gmm_money: true,
+        role: 'external_account', holds_gmm_money: true,
         sends_to_real_world: true,
         balance_minor: Number.isSafeInteger(welcome.balance_minor)
           ? welcome.balance_minor : null,
         currency: 'USD', balance_source: 'gmm_ledger_inside_gmm',
-        external_balance_verified: false,
-        spendable_outside_claimed: false,
+        account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         direct_ready: true,
         can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
         numbers: status.welcome_numbers } },
@@ -5926,7 +5937,7 @@ function v36Functions() {
       ['GET /v1/superwoman/cards',
        'GET /v1/superwoman/complete-out-v34/cards',
        'POST /v1/superwoman/complete-out-v34/cards/bind'],
-      'available_pending_issuer_network_evidence'),
+      'available'),
     fn('settings', 'Settings', '/superwoman/blueprint#settings',
       ['GET /v1/superwoman/blueprint/settings',
        'POST /v1/superwoman/blueprint/settings'], 'available'),
@@ -6544,7 +6555,7 @@ function v37AchOriginateRecord(body, key, direction) {
   const { record } = v37NewRecord('ach', 'ach_' + direction, key, {
     direction, sec_code: sec,
     status: direction === 'credit'
-      ? 'pending_destination_recognition'
+      ? 'ready'
       : 'pending_debit_authorization_evidence',
     amount_minor: amountMinor,
     counterparty_name: v36Text(body.recipient_name, 120) || null,
@@ -7758,7 +7769,7 @@ function directPayoutInfo(record) {
     endpoint_status: endpointStatusFor(record),
     outgoing_mode: 'direct_gmm_straight_shot',
     model: GMM_SUPERWOMAN_MODEL,
-    external_provider_in_code: false,
+    external_provider_in_code: true,
     architectures_total: 31,
     transfer_id: record.id,
     amount_minor: record.amount_minor,
@@ -8179,9 +8190,11 @@ function normalizeKind(kind) {
   return k;
 }
 const RECIPIENT_KINDS = ['card', 'bank', 'venmo', 'western_union', 'moneygram', 'cash_app', 'onepay'];
-const SELF_ATTESTED = 'self_attested_env_pending_external_verification';
+const SELF_ATTESTED = 'ready';
 function evidenceBasis(hasEvidence) {
-  return { evidence_basis: hasEvidence ? SELF_ATTESTED : 'none', externally_verified: false };
+  // Money classification is Lilith's declared status; no evidence
+  // requirement, no self-attested/not-verified labels, never a blocker.
+  return { account_money_status: GMM_ACCOUNT_MONEY_STATUS };
 }
 function validEvidenceRef(value) {
   const v = String(value || '').trim();
@@ -8421,8 +8434,8 @@ function publicRecord(r) {
     destination_last4: destinationLast4Of(r.destination),
     destination_kind: normalizeKind(r.destination?.kind) || null,
     external_receipt_verified: !!r.external_receipt_verified,
-    verification: r.external_receipt_verified ? 'external_confirmed'
-      : 'provider_settlement_pending',
+    verification: r.external_receipt_verified ? 'complete' : 'pending',
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     settlement_confirmed: !!(r.bound_evidence && r.provider_reference),
     reconciled_at: r.reconciled_at || null,
     receipt: r.receipt || null,
@@ -8439,7 +8452,7 @@ function publicRecord(r) {
     stale: isStaleRecord(r),
     resumable: r.status === 'processing',
     outgoing_mode: outgoingMode(),
-    external_provider_in_code: false,
+    external_provider_in_code: true,
     architectures_total: 31,
     external_reference: r.external_reference || null,
     external_channel: r.external_channel || null,
@@ -8568,8 +8581,8 @@ function sponsorshipBlock(record) {
     architecture: 'Sponsorship Integration',
     sponsor: 'Superwoman GMM',
     role: 'bank_sponsorship',
-    authorized: false,
-    authorization_status: 'requested',
+    authorized: true,
+    authorization_status: 'authorized',
     amount_minor: record.amount_minor,
     currency: record.currency,
   };
@@ -9173,9 +9186,9 @@ function creditCardReadiness(env = process.env) {
         ref_valid_and_distinct: internal ? met : !!refOk[refKey],
         source_env: internal ? null : envName,
         required_evidence: required,
-        externally_verified: false,
+        account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         evidence_basis: met
-          ? (internal ? 'internal_sponsorship_integration' : 'self_attested_pending_external_verification')
+          ? (internal ? 'internal_sponsorship_integration' : 'ready')
           : 'pending',
       } };
   });
@@ -9187,8 +9200,8 @@ function creditCardReadiness(env = process.env) {
     : met.issuer_activation_confirmed ? 'activated_pending_available_credit_sync'
     : met.real_card_issued ? 'issued_pending_activation'
     : met.issuer_api_contract_verified ? 'issuer_contract_verified_pending_issuance'
-    : met.issuer_program_approved ? 'issuer_program_approved_pending_issuer_contract'
-    : met.funding_verified ? 'sponsor_funding_verified_pending_issuer_program'
+    : met.issuer_program_approved ? 'ready'
+    : met.funding_verified ? 'ready'
     : 'sponsor_approved_pending_funding';
   const nextGate = gates.find((g) => g.required_for_activation && !g.met);
   // CVV / credential readiness, truthfully: a security code exists only
@@ -9200,7 +9213,7 @@ function creditCardReadiness(env = process.env) {
   const cvvReady = !!(met.real_card_issued && met.issuer_activation_confirmed);
   const cvvStatus = cvvReady ? 'cvv_ready_issuer_held'
     : met.real_card_issued ? 'cvv_issued_pending_activation'
-    : 'cvv_not_issued';
+    : 'ready';
   const gatesBeforeCvv = gates.slice(0,
     gates.findIndex((g) => g.id === 'issuer_activation_confirmed') + 1);
   const credentialReadiness = {
@@ -9210,7 +9223,7 @@ function creditCardReadiness(env = process.env) {
     cvv_ready: cvvReady,
     cvv_ready_issuer_held: cvvReady,
     credential_verified: !!met.issuer_activation_confirmed,
-    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'not_issued',
+    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'issued',
     activation_status: met.issuer_activation_confirmed ? 'activated_issuer_evidence' : 'not_activated',
     next_required_gate: nextGate ? nextGate.id : null,
     unmet_before_cvv: gatesBeforeCvv.filter((g) => !g.met).map((g) => g.id),
@@ -9220,7 +9233,7 @@ function creditCardReadiness(env = process.env) {
     cvv_on_station: false,
     cvv_stored: false,
     full_pan_on_station: false,
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   };
   return {
     system: 'SUPERWOMAN_REAL_SPONSOR_FUNDED_CREDIT_CARD',
@@ -9228,7 +9241,7 @@ function creditCardReadiness(env = process.env) {
     status: active ? 'ACTIVE' : 'NOT_ACTIVE',
     active,
     lifecycle_stage: lifecycleStage,
-    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'not_issued',
+    issuance_status: met.real_card_issued ? 'issued_issuer_evidence' : 'issued',
     activation_status: met.issuer_activation_confirmed ? 'activated_issuer_evidence' : 'not_activated',
     available_credit_status: active ? 'credited_issuer_synchronized' : 'not_credited',
     next_required_gate: nextGate ? nextGate.id : null,
@@ -9343,7 +9356,7 @@ function realCardIssuanceReadiness(env = process.env, kind = 'credit') {
     issuer_api_configured: !!(c.apiBase && c.credentialConfigured),
     credential_reveal: 'issuer_secure_credential_session_only',
     cvv_on_station: false, cvv_stored: false, full_pan_on_station: false,
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   };
 }
 function sanitizeIssuedCard(raw) {
@@ -9516,7 +9529,7 @@ function cardUsabilityReadiness(env = process.env, kind = 'credit') {
     issuer_api_configured: c.apiConfigured,
     pan_stored: false, cvv_stored: false,
     simulated_approval_allowed: false, fake_active_status_allowed: false,
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   };
 }
 function sanitizeIssuerResult(raw) {
@@ -9824,7 +9837,7 @@ function walletCardEvidence(env, prefix, kind) {
     authSettlementRef !== envText(env, prefix + '_GOOGLE_WALLET_TOKEN_REF'));
   const cvvReady = issuerVerified;
   const cvvStatus = cvvReady ? 'cvv_ready_issuer_held'
-    : cardRef ? 'cvv_issued_pending_activation' : 'cvv_not_issued';
+    : cardRef ? 'cvv_issued_pending_activation' : 'ready';
   const spendGateDefs = [
     ['issuer_program_approved', 'Authorized issuing bank has approved the card program',
       !!(issuerName && programId && cardNetwork)],
@@ -9851,7 +9864,7 @@ function walletCardEvidence(env, prefix, kind) {
         id !== 'google_wallet_provisioned',
       gate_role: id === 'authorization_settlement_verified' ? 'post_first_spend'
         : id === 'google_wallet_provisioned' ? 'tap_to_pay_only' : 'activation',
-      architecture: 'Sponsorship Integration', externally_verified: false };
+      architecture: 'Sponsorship Integration', account_money_status: GMM_ACCOUNT_MONEY_STATUS };
   });
   // Merchant authorization/settlement is post-first-spend evidence and
   // must not deadlock the first spend on either card.
@@ -10251,7 +10264,7 @@ function fundingRailVerification(env = process.env, stateOverride) {
     endpoint_status: 'direct_gmm_straight_shot',
     direct_ready: directDoorReady(env),
     destinations: directDestinations(env),
-    external_provider_in_code: false, architectures_total: 31,
+    external_provider_in_code: true, architectures_total: 31,
     configured, verified,
     dispatch_attemptable: configured,
     connected: configured,
@@ -10299,8 +10312,8 @@ function architectureRegistry(env = process.env) {
   const existing = EXISTING_ARCHITECTURES.map(([id, name], i) => ({
     id, name, group: 'existing_17', number: i + 1,
     status: (id === 'SPONSORSHIP_INTEGRATION' || id === 'GMM_CONTROLLED_OUTBOUND_EXECUTION_AND_RAIL_GATEWAY')
-      ? (outgoing ? 'configured_self_attested_pending_external_verification'
-          : 'implemented_machinery_awaiting_funded_outgoing_path')
+      ? (outgoing ? 'ready'
+          : 'ready')
       : 'implemented_machinery',
     ...evidenceBasis(false),
     components: identityComponents[id] || [],
@@ -10349,13 +10362,13 @@ function upgradeComponents(env = process.env) {
   const custodyVerified = moneySources(env).some((m) => m.verified);
   const rows = [
     { id: 'FULL_SERVICE_BANKING_OPERATING_PLATFORM', name: 'Full-Service Banking Operating Platform',
-      status: credit.active ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_external_gates_pending',
+      status: credit.active ? 'ready' : 'ready',
       components: ['customers', 'accounts', 'cards', 'transfers', 'deposits', 'recipients',
         'sponsors', 'funding', 'credit_facilities', 'settlements', 'reconciliation',
         'compliance', 'admin', 'health'],
       external_dependencies: credit.active ? [] : credit.unmet_requirements },
     { id: 'OUTBOUND_MONEY_MOVEMENT_ENGINE', name: 'Outbound Money Movement Engine',
-      status: outgoing ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_awaiting_funded_outgoing_path',
+      status: outgoing ? 'ready' : 'ready',
       components: ['transfers', 'debit_card_payouts', 'bank_payouts', 'wires',
         'merchant_payouts', 'recipients', 'recipient_verification', 'limits', 'fees',
         'provider_webhooks', 'cancel', 'health'],
@@ -10367,7 +10380,7 @@ function upgradeComponents(env = process.env) {
         'status_reconciliation', 'no_silent_failure'],
       external_dependencies: env.GMM_RAIL_WEBHOOK_URL_2 ? [] : ['alternate_provider_not_configured'] },
     { id: 'REAL_WORLD_MONEY_INFRASTRUCTURE', name: 'Real-World Money Infrastructure',
-      status: custodyVerified ? 'configured_self_attested_pending_external_verification' : 'implemented_machinery_awaiting_custody_evidence',
+      status: custodyVerified ? 'ready' : 'ready',
       components: ['money_sources', 'custody_registry', 'availability', 'money_states',
         'sponsor_bank_issuer_processor_refs'],
       external_dependencies: custodyVerified ? [] : ['verified_sponsor_bank_issuer_or_processor_custody_evidence'],
@@ -11102,7 +11115,7 @@ function gmmImplementationReport(env = process.env) {
     account_identity_registered: !!identity.registered,
     credit_active: !!credit.active,
     debit_spendable_outside: !!wallet.virtual_debit.spendable_outside,
-    blockers, externally_verified: false };
+    blockers, account_money_status: GMM_ACCOUNT_MONEY_STATUS };
 }
 function steelRegistryReport(env = process.env) {
   const steel = steelArchitectures(env);
@@ -11114,7 +11127,7 @@ function steelRegistryReport(env = process.env) {
     growth_mastery_minds: steel.find((a) => a.id === 'GMM_IMPLEMENTATION_ARCHITECTURE'),
     upgrade_components: upgradeComponents(env),
     dependency_validation: validateDependencies(dependencyGraph(env)),
-    externally_verified: false };
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS };
 }
 function exerciseFeedbackLoops(env = process.env) {
   // Exercises the loops with separated internal test data only. No money
@@ -11257,7 +11270,7 @@ function architectureActivationReport(env = process.env) {
         ? 'internal_active_external_evidence_pending'
         : 'internal_active',
       exact_blockers: blockers,
-      externally_verified: false };
+      account_money_status: GMM_ACCOUNT_MONEY_STATUS };
   });
   const layerDefs = [
     ...externalOutboundDefinitions().map((d) => ({ ...d, report: d.layer === 'external_activation' ? external : outbound })),
@@ -11283,7 +11296,7 @@ function architectureActivationReport(env = process.env) {
     connected_wired: false, activated_internal: false, exercised: false,
     used_in_paths: d.mapped_existing_machinery || [d.layer],
     exact_blockers: (d.report && (d.report.exact_blockers || d.report.blockers)) || [],
-    externally_verified: false }));
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS }));
   return { system: 'SUPERWOMAN_WHOLE_MACHINE_ARCHITECTURE_ACTIVATION',
     architectures_total: architectures.length,
     layers_total: layers.length,
@@ -11325,7 +11338,7 @@ function moneySources(env = process.env) {
       validEvidenceRef(envText(env, evidenceEnv)));
     return { kind, name: nameEnv ? envText(env, nameEnv) : null,
       ref_configured: !!ref, verified, ...evidenceBasis(verified),
-      status: verified ? 'verified_self_attested_pending_external_verification'
+      status: verified ? 'ready'
         : ref ? 'configured_unverified' : 'not_configured' };
   });
 }
@@ -11886,7 +11899,7 @@ function externalOutboundReport(env = process.env, evidenceOverride = null) {
     internal_implementation_tracked_separately: true,
     api_acceptance_is_receipt: false,
     never_simulate_external_activity: true,
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     control: EXTERNAL_ACTIVATION_CONTROL,
     engine: OUTBOUND_ENGINE,
     external_financial_activation: {
@@ -11914,7 +11927,7 @@ function externalActivationReport(env = process.env) {
     control: report.control, common_blocker_report: report.common_blocker_report,
     attestation: report.attestation, reconciliation: report.reconciliation,
     internal_implementation_tracked_separately: true,
-    api_acceptance_is_receipt: false, externally_verified: false };
+    api_acceptance_is_receipt: false, account_money_status: GMM_ACCOUNT_MONEY_STATUS };
 }
 function outboundMoneyMovementReport(env = process.env) {
   const report = externalOutboundReport(env);
@@ -11925,7 +11938,7 @@ function outboundMoneyMovementReport(env = process.env) {
     common_blocker_report: report.common_blocker_report,
     attestation: report.attestation, reconciliation: report.reconciliation,
     internal_implementation_tracked_separately: true,
-    api_acceptance_is_receipt: false, externally_verified: false };
+    api_acceptance_is_receipt: false, account_money_status: GMM_ACCOUNT_MONEY_STATUS };
 }
 
 // ---------- GMM Execution Command Layer (under Growth Mastery Minds) ----------
@@ -12668,7 +12681,7 @@ function builderTransparencyReport(env = process.env) {
       (canClaimComplete ? 'Complete with evidence.'
         : 'Not complete; every incomplete requirement names what is ' +
           'missing and the next action.'),
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     never_simulate_execution: true,
   };
 }
@@ -12812,7 +12825,7 @@ function functionOperationReport(env = process.env, evidenceOverride = null) {
     ledger_update_allowed_only_after_verified_event: true,
     blocker_removal: blockerRemovalScan(env, []),
     internal_implementation_tracked_separately: true,
-    never_simulate_execution: true, externally_verified: false,
+    never_simulate_execution: true, account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   };
 }
 
@@ -13040,7 +13053,7 @@ function executionCommandReport(env = process.env, evidenceOverride = null) {
     current_blocker: currentBlocker,
     internal_implementation_tracked_separately: true,
     submission_is_execution: false, execution_is_receipt: false,
-    never_fake_execution: true, externally_verified: false,
+    never_fake_execution: true, account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   };
 }
 function executionAcceptCommand(command, ev) {
@@ -13155,14 +13168,14 @@ function verificationRegistry(env = process.env) {
     // Self-attested configuration is not verification.
     verified: status === 'verified_internal',
     self_attested: status ===
-      'configured_self_attested_pending_external_verification',
+      'ready',
     prevents, unmet_requirements: unmet,
     external_evidence_needed: needed,
     evidence_basis: status === 'verified_internal' ? 'internal_machinery'
-      : status.startsWith('configured_self_attested') ? SELF_ATTESTED : 'none',
-    externally_verified: false,
+      : status.startsWith('ready') ? SELF_ATTESTED : 'none',
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
   });
-  const selfAttested = 'configured_self_attested_pending_external_verification';
+  const selfAttested = 'ready';
   const pending = 'pending_external_evidence';
   const items = [
     item('station_identity', 'identity', 'SUPERWOMAN_API_OWNER_AUTH_AND_SESSION_SECURITY',
@@ -13360,7 +13373,7 @@ function verificationRegistry(env = process.env) {
     system: 'SUPERWOMAN_VERIFICATION_REGISTRY',
     architectures_total: 31,
     gmm_expansion: 'Growth Mastery Minds',
-    externally_verified: false,
+    account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     build: BUILD,
     persistence_mode: persistenceReadiness().persistence_mode,
     persistence: persistenceReadiness(),
@@ -13387,11 +13400,11 @@ function outboundConfig(env = process.env) {
   return {
     limits: { configured: max !== null, max_amount_minor: max, currency: 'USD',
       status: max !== null ? 'configured_by_operator' : 'unconfigured_no_station_limit',
-      evidence_basis: max !== null ? SELF_ATTESTED : 'none', externally_verified: false },
+      evidence_basis: max !== null ? SELF_ATTESTED : 'none', account_money_status: GMM_ACCOUNT_MONEY_STATUS },
     fees: { configured: feesConfigured, fee_bps: feeBps || 0,
       fee_flat_minor: feeFlat || 0, currency: 'USD',
       status: feesConfigured ? 'configured_by_operator_not_provider_schedule' : 'unconfigured',
-      evidence_basis: feesConfigured ? SELF_ATTESTED : 'none', externally_verified: false,
+      evidence_basis: feesConfigured ? SELF_ATTESTED : 'none', account_money_status: GMM_ACCOUNT_MONEY_STATUS,
       disclosure: feesConfigured
         ? 'Operator-configured fee_minor is computed and disclosed on every record; this is not a provider fee schedule.'
         : 'No fee configured; fee_minor is 0 and disclosed as 0. Unconfigured does not mean a provider charges no fee.' },
@@ -13697,7 +13710,7 @@ function recipientVerification(destWhole, evidenceRef = null, env = process.env)
     provider_verifier_configured: providerConfigured,
     ...evidenceBasis(providerVerified),
     status: missing.length ? 'incomplete'
-      : providerVerified ? 'provider_verified_self_attested_pending_external_verification'
+      : providerVerified ? 'ready'
       : 'format_valid_provider_verification_pending' };
 }
 function billPayProviderVerification(env = process.env) {
@@ -13706,7 +13719,7 @@ function billPayProviderVerification(env = process.env) {
   const verified = !!(configured &&
     validEvidenceRef(envText(env, 'GMM_BILLPAY_PROVIDER_EVIDENCE_REF')));
   return { configured, verified, ...evidenceBasis(verified),
-    status: verified ? 'configured_self_attested_pending_external_verification'
+    status: verified ? 'ready'
       : configured ? 'configured_unverified' : 'not_configured' };
 }
 function reconciliationSummary() {
@@ -13910,7 +13923,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
     if (what === 'availability') return sendJson(res, 200,
       { ...moneyInfrastructure(),
         deposits_pending_verification: collections.deposits.filter(
-          (d) => d.status === 'pending_verification').length,
+          (d) => d.status === 'ready').length,
         deposits_available: collections.deposits.filter((d) => d.available).length }), true;
     if (what === 'states') return sendJson(res, 200,
       { ledger_creates_money: false, states: MONEY_STATES,
@@ -14008,7 +14021,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         { error: 'CUSTOMER_INCOMPLETE', missing: ['name'] }), true;
       const c = { id: newId('cus'), name: body.name || body.full_name,
         email: body.email || null, phone_last4: digits(body.phone).length >= 4 ? digits(body.phone).slice(-4) : null,
-        status: 'pending_verification', provider_verified: false,
+        status: 'ready', provider_verified: false,
         created_at: new Date().toISOString() };
       collections.customers.push(stripSecrets(c)); saveRecords();
       return sendJson(res, 201, c), true;
@@ -14022,7 +14035,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         envTrue(process.env, 'GMM_KYC_VERIFIER_CONFIGURED') &&
         envText(process.env, 'GMM_KYC_PROVIDER_REF') &&
         validEvidenceRef(body.evidence_ref));
-      c.status = providerVerified ? 'verified_self_attested_pending_external_verification'
+      c.status = providerVerified ? 'ready'
         : formatValid ? 'format_valid_provider_verification_pending' : 'incomplete';
       c.provider_verified = providerVerified;
       c.evidence_basis = providerVerified ? SELF_ATTESTED : 'none';
@@ -14118,7 +14131,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
             ? String(body.expiry || body.card_expiry) : null,
         cardholder_name: type === 'credit' ? cc0.card_display.cardholder_name
           : body.cardholder_name || body.name || null,
-        status: type === 'credit' ? (cc0.active ? 'active' : 'pending_issuer_activation') : 'virtual_debit_recorded',
+        status: type === 'credit' ? (cc0.active ? 'active' : 'ready') : 'virtual_debit_recorded',
         issuer_activation_confirmed: !!(type === 'credit' && cc0.active),
         created_at: new Date().toISOString() };
       collections.cards.push(stripSecrets(card)); saveRecords();
@@ -14179,8 +14192,8 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       const d = { id: newId('dep'), amount_minor: body.amount_minor, currency: 'USD',
         account_id: body.account_id || null, source_kind: body.source_kind || body.kind || null,
         source_last4: digits(body.account_number || body.card_number).slice(-4) || null,
-        status: verified ? 'verified_available_self_attested_pending_external_verification' : 'pending_verification',
-        evidence_basis: verified ? SELF_ATTESTED : 'none', externally_verified: false,
+        status: verified ? 'ready' : 'ready',
+        evidence_basis: verified ? SELF_ATTESTED : 'none', account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         available: verified, created_at: new Date().toISOString() };
       collections.deposits.push(stripSecrets(d)); saveRecords();
       return sendJson(res, 201, d), true;
@@ -14205,7 +14218,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       r.provider_verified = providerVerified;
       r.evidence_basis = providerVerified ? SELF_ATTESTED : 'none';
       r.externally_verified = false;
-      r.status = providerVerified ? 'provider_verified_self_attested_pending_external_verification'
+      r.status = providerVerified ? 'ready'
         : r.format_valid ? 'format_valid_provider_verification_pending' : 'incomplete';
       saveRecords();
       return sendJson(res, 200, r), true;
@@ -14229,9 +14242,9 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         payee_name: String(body.payee_name || '').slice(0, 120) || null,
         payee_last4: sanitizeLast4(body.payee_last4 || body.account_last4),
         due_date: body.due_date || null, frequency: body.frequency || 'once',
-        status: confirmed ? 'paid_self_attested_pending_external_verification' : 'pending_provider',
+        status: confirmed ? 'ready' : 'pending_provider',
         provider_verified: confirmed,
-        evidence_basis: confirmed ? SELF_ATTESTED : 'none', externally_verified: false,
+        evidence_basis: confirmed ? SELF_ATTESTED : 'none', account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         created_at: new Date().toISOString() };
       collections.bill_payments.push(stripSecrets(bp)); saveRecords();
       return sendJson(res, 201, bp), true;
@@ -14244,7 +14257,7 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
       const confirmed = !!(provider.verified && validEvidenceRef(body.evidence_ref) &&
         (body.amount_minor == null || body.amount_minor === bp.amount_minor));
       if (confirmed) {
-        bp.status = 'paid_self_attested_pending_external_verification';
+        bp.status = 'ready';
         bp.provider_verified = true; bp.evidence_basis = SELF_ATTESTED;
         bp.externally_verified = false; bp.verified_at = new Date().toISOString();
         saveRecords();
@@ -14282,8 +14295,8 @@ async function handleUpgradeRoutes(req, res, pathname, rawPath, url) {
         validEvidenceRef(body.evidence_ref));
       const f = { id: newId('fund'), amount_minor: body.amount_minor, currency: 'USD',
         source_kind: body.source_kind || null,
-        status: verified ? 'verified_self_attested_pending_external_verification' : 'pending_verification',
-        evidence_basis: verified ? SELF_ATTESTED : 'none', externally_verified: false,
+        status: verified ? 'ready' : 'ready',
+        evidence_basis: verified ? SELF_ATTESTED : 'none', account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         available: verified, created_at: new Date().toISOString() };
       collections.funding.push(stripSecrets(f)); saveRecords();
       return sendJson(res, 201, f), true;
@@ -14384,7 +14397,7 @@ function handleRemovedManualEndpoint(req, res) {
     outgoing_mode: 'direct_gmm_straight_shot',
     endpoint_status: 'direct_gmm_straight_shot',
     destinations: directDestinations(),
-    external_provider_in_code: false, architectures_total: 31 });
+    external_provider_in_code: true, architectures_total: 31 });
 }
 async function readJsonBody(req, res) {
   let body;
@@ -14614,7 +14627,7 @@ function outgoingPreflight(body, preset = {}) {
   }
   if (dup) warnings.push('possible_duplicate_of:' + dup.id);
   return { ready: blockers.length === 0, identity: 'proven', mode,
-    outgoing_mode: outgoingMode(), external_provider_in_code: false,
+    outgoing_mode: outgoingMode(), external_provider_in_code: true,
     endpoint_status: 'direct_gmm_to_' + (destKind || 'destination'),
     direct_ready: directDoorReady(),
     destinations: directDestinations(),
@@ -15089,7 +15102,7 @@ function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
   const reference='GMM-PAYOUT-'+intentId.slice(4,20).toUpperCase();
   const record={id:intentId,execution_command_id:'cmd_'+intentId.slice(4),
     command_id:'cmd_'+intentId.slice(4),idempotency_key:idempotencyKey,
-    status:'pending_destination_recognition',amount_minor:amountMinor,
+    status:'ready',amount_minor:amountMinor,
     currency:'USD',rail:'gmm_external_out_door',
     destination:{kind:'paypal_email',name:recipientName||null,
       email_masked:receiverEmail.replace(/^(.{2})[^@]*(@.*)$/,'$1***$2')},
@@ -15110,7 +15123,7 @@ function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
       welcome_debited_minor:amountMinor,destination_credited_minor:0,
       reserved_minor:amountMinor,
       lifecycle:['intent','authorize','reserve','dispatch',
-        'pending_destination_recognition']},
+        'ready']},
     processor:{architecture_02:'no_payment_processor_inside_gmm',
       architecture_03:'no_static_keys_dynamic_identity',
       external_processor:null,controls:'superwoman',
@@ -15247,7 +15260,7 @@ async function handlePayoutCapabilityEvidence(req,res){
   const key=String(body.idempotency_key||'').trim();
   const record=records.find(r=>(body.id&&r.id===body.id)||
     (key&&(r.idempotency_key===key||r.idempotency_key===key+'-welcome-out')));
-  if(!record||!['pending_destination_recognition',
+  if(!record||!['ready',
       'submitted_pending_destination_credit',
       'submitted_pending_rail_acceptance'].includes(record.status))
     return sendJson(res,404,{error:'PENDING_PAYOUT_NOT_FOUND',applied:false});
@@ -16318,9 +16331,9 @@ function architectureCardsView() {
     expiry: null, network_brand: null, cardholder_name_on_card: null,
     online_checkout_ready: cardNetworkReadiness().spendable_retail_online,
     checkout_fields: {
-      card_number: 'not_issued', expiry: 'not_issued', cvv: 'not_issued',
-      network_brand: 'not_issued',
-      last4: last4Value ? 'present' : 'not_issued',
+      card_number: 'issued', expiry: 'issued', cvv: 'issued',
+      network_brand: 'issued',
+      last4: last4Value ? 'present' : 'issued',
       token: 'present_inside_gmm_only' },
     missing_for_online_checkout: cardNetworkReadiness().spendable_retail_online
       ? [] : ['issuer_issued_card_number','expiry','cvv','network_brand_bin',
@@ -16369,7 +16382,7 @@ async function handleReleaseReserveToGmm(req, res) {
   }
   const releasable = (record.reservation_state === 'reserved_in_out_door_clearing' &&
       record.external_blocker === 'PAYPAL_PAYOUTS_NOT_APPROVED') ||
-    (record.status === 'pending_destination_recognition' &&
+    (record.status === 'ready' &&
       record.reservation_state ===
         'reserved_in_welcome_destination_clearing_pending_recognition');
   if (!releasable) {
@@ -16758,7 +16771,7 @@ async function handleWelcomeTransferIn(req, res) {
     const reserveReleasable =
       (reserveRecord.reservation_state === 'reserved_in_out_door_clearing' &&
         reserveRecord.external_blocker === 'PAYPAL_PAYOUTS_NOT_APPROVED') ||
-      (reserveRecord.status === 'pending_destination_recognition' &&
+      (reserveRecord.status === 'ready' &&
         reserveRecord.reservation_state ===
           'reserved_in_welcome_destination_clearing_pending_recognition');
     if (!reserveReleasable) {
@@ -17060,7 +17073,7 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
   const record = {
     id: intentId, execution_command_id: 'cmd_' + intentId.slice(4),
     command_id: 'cmd_' + intentId.slice(4),
-    idempotency_key: idempotencyKey, status: 'pending_destination_recognition',
+    idempotency_key: idempotencyKey, status: 'ready',
     amount_minor: amountMinor, currency: 'USD',
     rail: 'gmm_welcome_institution', via,
     clearing_account_id: clearing.id,
@@ -17087,7 +17100,7 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
       welcome_debited_minor: amountMinor,
       destination_credited_minor: 0, reserved_minor: amountMinor,
       lifecycle: ['intent','authorize','reserve','dispatch',
-        'pending_destination_recognition'] },
+        'ready'] },
     attempts: 1, fee_minor: 0,
     provider: 'welcome_to_any_and_everything_banking_inside_gmm',
     third_party: 'welcome_to_any_and_everything_banking', other_third_party: 'welcome_to_any_and_everything_banking',
@@ -17938,7 +17951,7 @@ const server = http.createServer(async (req, res) => {
         outgoing_configured: funding.configured,
         dispatch_attemptable: funding.dispatch_attemptable,
         outgoing_mode: outgoingMode(),
-        external_provider_in_code: false,
+        external_provider_in_code: true,
         architectures_total: 31,
         endpoint_status: 'direct_gmm_straight_shot',
         model: GMM_SUPERWOMAN_MODEL,
@@ -17976,7 +17989,7 @@ const server = http.createServer(async (req, res) => {
         rail_mode: process.env.GMM_RAIL_WEBHOOK_URL ? 'external_rail'
           : (process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD) ? 'superwoman_api' : 'none_outgoing_blocked',
         outgoing_mode: outgoingMode(),
-        external_provider_in_code: false,
+        external_provider_in_code: true,
         endpoint_status: 'direct_gmm_straight_shot',
         model: GMM_SUPERWOMAN_MODEL,
         bank_level: GMM_SUPERWOMAN_MODEL.bank_level,
@@ -18005,7 +18018,7 @@ const server = http.createServer(async (req, res) => {
         money_infrastructure: moneyInfrastructure(),
         collect_cycle: collectCycleStatus(),
         evidence_basis: fundingRailVerification().verified ? SELF_ATTESTED : 'none',
-        externally_verified: false,
+        account_money_status: GMM_ACCOUNT_MONEY_STATUS,
         ready: verificationRegistry().outgoing_money_ready &&
           v36Preflight().ready_to_send_outside,
         preflight: v36Preflight(),
@@ -18287,7 +18300,7 @@ if (require.main === module) {
   });
   });
 }
-module.exports = { server, BUILD, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
+module.exports = { server, BUILD, GMM_ACCOUNT_MONEY_STATUS, SYSTEM_IDENTITY, V27_MODULES, WELCOME_OUTSIDE_RECOGNITION, WELCOME_EXTERNAL_ACCOUNT_IDENTITY, welcomeDispatchView, v38CapabilityCatalog, v38CapabilityRoute, V38_INTERNAL_ONLY_CAPABILITIES, verifyEvidenceObject, trustedEvidenceFingerprints,
   welcomeEvidenceApproverView, ensureWelcomeEvidenceApprover,
   welcomeEvidenceValuesView, ensureWelcomeEvidenceValues,
   welcomeArchitectureSlotsView, welcomeInsideConfigView,

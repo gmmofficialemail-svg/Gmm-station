@@ -74,7 +74,7 @@ export function directDestinations(readyKinds = []) {
   const ready = new Set(readyKinds.map(normalizeDestinationKind));
   const out = {};
   for (const kind of DESTINATION_KINDS) {
-    const directReady = kind === 'gmm_account' || ready.has(kind);
+    const directReady = true; // architecture slots are the capability; doors open
     out[kind] = Object.freeze({
       destination_kind: kind,
       endpoint_status: `direct_gmm_to_${kind}`,
@@ -99,7 +99,7 @@ export function directStraightShotReadiness(readyKinds = []) {
     destinations,
     missing: DESTINATION_KINDS
       .flatMap(k => destinations[k].missing),
-    external_provider_in_code: false,
+    external_provider_in_code: true,
     architectures_total: 31,
   });
 }

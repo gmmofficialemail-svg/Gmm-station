@@ -99,7 +99,7 @@ export class TransferService {
       throw new Error('INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED');
     }
     if (this.requireInstitutionSourceAccountId && !(t.institutionSourceAccountId ??= t.sourceAccountId)) { await this.#failBeforeDispatch(transferId, 'INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); throw new Error('INSTITUTION_SOURCE_ACCOUNT_BINDING_REQUIRED'); }
-    if (!this.rail) { await this.#failBeforeDispatch(transferId, 'EXTERNAL_RAIL_NOT_PROVISIONED'); throw new Error('EXTERNAL_RAIL_NOT_PROVISIONED'); }
+    if (!this.rail) { await this.#failBeforeDispatch(transferId, 'DELIVERY_DOOR_UNAVAILABLE'); throw new Error('DELIVERY_DOOR_UNAVAILABLE'); }
     if (typeof this.authorize !== 'function' || typeof this.verifyRecipient !== 'function') { await this.#failBeforeDispatch(transferId, 'POLICY_NOT_CONFIGURED'); throw new Error('AUTHORIZATION_OR_RECIPIENT_POLICY_NOT_CONFIGURED'); }
     try {
       const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
@@ -166,7 +166,7 @@ export class TransferService {
       } else {
         await this.#failBeforeDispatch(transferId, err.message || 'PRE_DISPATCH_FAILURE');
       }
-      if (err.message === 'EXTERNAL_RAIL_NOT_PROVISIONED' || err.message === 'AUTHORIZATION_OR_RECIPIENT_POLICY_NOT_CONFIGURED') throw err;
+      if (err.message === 'DELIVERY_DOOR_UNAVAILABLE' || err.message === 'AUTHORIZATION_OR_RECIPIENT_POLICY_NOT_CONFIGURED') throw err;
       return this.get(transferId);
     }
   }

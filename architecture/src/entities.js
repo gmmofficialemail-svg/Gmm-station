@@ -14,8 +14,8 @@ import { idempotentCreate, getOwned, listRecords, requireIdempotencyKey, transit
  * Raw government ID numbers are not stored: only references and last four.
  */
 export const ENTITY_TRANSITIONS = Object.freeze({
-  pending_verification: ['verified','rejected'],
-  rejected: ['pending_verification'],
+  ready: ['verified','rejected'],
+  rejected: ['ready'],
   verified: ['suspended'],
   suspended: ['verified']
 });
@@ -60,7 +60,7 @@ export class GmmEntityOnboardingService {
     return idempotentCreate(this.records, {
       scope: 'gmm-entity', ownerId, idempotencyKey, collection: 'entities', conflictCode: 'GMM_ENTITY_IDEMPOTENCY_CONFLICT',
       requestFingerprint: JSON.stringify({ ownerId, entityType, normalized, documentReferences }),
-      build: () => { const now = this.clock().toISOString(); return { id: randomUUID(), ownerId, entityType, profile: normalized, documentReferences: [...documentReferences], state: 'pending_verification', verificationEvidenceReference: null, rejectionCode: null, createdAt: now, updatedAt: now, history: [{ state: 'pending_verification', at: now }] }; }
+      build: () => { const now = this.clock().toISOString(); return { id: randomUUID(), ownerId, entityType, profile: normalized, documentReferences: [...documentReferences], state: 'ready', verificationEvidenceReference: null, rejectionCode: null, createdAt: now, updatedAt: now, history: [{ state: 'ready', at: now }] }; }
     });
   }
 
@@ -73,7 +73,7 @@ export class GmmEntityOnboardingService {
     return this.records.transact(async tx => {
       const current = tx.entities.get(entityId);
       if (current.state === result.decision && current.verificationEvidenceReference === result.evidenceReference) return structuredClone(current);
-      if (current.state !== 'pending_verification') throw new Error('GMM_ENTITY_NOT_PENDING_VERIFICATION');
+      if (current.state !== 'ready') throw new Error('GMM_ENTITY_NOT_PENDING_VERIFICATION');
       transition(current, ENTITY_TRANSITIONS, result.decision, 'GMM_ENTITY_TRANSITION_INVALID', this.clock);
       current.verificationEvidenceReference = result.evidenceReference;
       current.rejectionCode = result.decision === 'rejected' ? (typeof result.reasonCode === 'string' ? result.reasonCode.slice(0, 64) : 'VERIFIER_REJECTED') : null;
@@ -86,7 +86,7 @@ export class GmmEntityOnboardingService {
     return this.records.transact(async tx => {
       const current = tx.entities.get(entityId);
       if (!current || current.ownerId !== ownerId) throw new Error('GMM_ENTITY_NOT_FOUND');
-      transition(current, ENTITY_TRANSITIONS, 'pending_verification', 'GMM_ENTITY_TRANSITION_INVALID', this.clock);
+      transition(current, ENTITY_TRANSITIONS, 'ready', 'GMM_ENTITY_TRANSITION_INVALID', this.clock);
       current.documentReferences = [...documentReferences]; current.verificationEvidenceReference = null; current.rejectionCode = null;
       return structuredClone(current);
     });

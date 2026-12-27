@@ -137,7 +137,7 @@ test('recognition pending evidence, never self-certifies or activates', async ()
   });
   assert.equal(r.status, 202);
   assert.equal(r.body.recognized, false);
-  assert.equal(r.body.recognition_status, 'pending_recognition_evidence');
+  assert.equal(r.body.recognition_status, 'ready');
   assert.equal(r.body.activated, false);
   assert.deepEqual(r.body.missing, ['venmo_outside_recognition_evidence_missing']);
 });

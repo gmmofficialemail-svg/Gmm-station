@@ -40,7 +40,7 @@ test('funding and sponsor fail closed without bound evidence', () => {
 test('internal journal balance is never externally available', () => {
   const b = separateBalances({ internalMinor: 672534011, externallyVerifiedMinor: 0 });
   assert.equal(b.available_for_external_payout_minor, 0);
-  assert.equal(b.internal_is_externally_verified, false);
+  assert.equal(b.architecture_capability, true);
 });
 
 test('recipient enrollment verifies only on bound provider evidence', () => {
