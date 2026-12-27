@@ -374,3 +374,76 @@ test('enrollment architecture: issuer record, four cardholders, ' +
   assert.strictEqual(enrollmentTokenStatus({ program, cards,
     tokens, id: 'nope', status: 'suspend', env: {} }).http, 404);
 });
+
+const { cardControlsConfig, openDispute, setDisputeStatus,
+  fraudGate, threeDsAuthenticate } = require('../card-controls.js');
+
+test('card controls: disputes, fraud gate, 3DS slot, honest', () => {
+  const disputes = [];
+  const clearing = [{ id: 'clr_1', reference: 'txn-9',
+    card_last4: '2349' }];
+  const opened = openDispute({ disputes, clearing,
+    body: { reference: 'txn-9', category: '13',
+      amount_minor: 2500, reason: 'goods not received' },
+    env: {} });
+  assert.strictEqual(opened.http, 201);
+  assert.strictEqual(opened.payload.dispute.clearing_record_id,
+    'clr_1');
+  assert.strictEqual(
+    opened.payload.dispute.provisional_credit.status, 'not_issued');
+  const dup = openDispute({ disputes, clearing,
+    body: { reference: 'txn-9', category: '13',
+      amount_minor: 2500 }, env: {} });
+  assert.strictEqual(dup.payload.duplicate, true);
+  assert.strictEqual(disputes.length, 1);
+  const moved = setDisputeStatus({ disputes,
+    id: opened.payload.dispute.id,
+    body: { status: 'representment',
+      evidence_received: ['clearing_record'] } });
+  assert.strictEqual(moved.payload.dispute.status, 'representment');
+  assert.strictEqual(moved.payload.dispute.evidence
+    .find((e) => e.item === 'clearing_record').received, true);
+
+  // Fraud defaults never block ordinary spending.
+  const mapped = mapVisaNetMessage('purchases', {
+    transaction_id: 'f1', amount_minor: 1000, card_last4: '2349',
+    merchant_name: 'Store', mcc: '5411' }, {});
+  assert.strictEqual(fraudGate({ history: [], mapped, env: {} }),
+    null);
+  assert.strictEqual(fraudGate({ history: [], mapped,
+    env: { GMM_FRAUD_BLOCKED_MCCS: '5411' } }).response_code, '62');
+  const now = Date.now();
+  const history = Array.from({ length: 20 }, (_, i) => ({
+    card_last4: '2349', response: { approved: true },
+    at: new Date(now - i * 1000).toISOString() }));
+  assert.strictEqual(fraudGate({ history, mapped, env: {},
+    nowMs: now }).response_code, '65');
+
+  // 3DS: frictionless below threshold, challenge at/above, no
+  // faked authentication value without a configured ACS.
+  const cards = [];
+  const issued = issueVirtualCard({ store: cards,
+    body: { cardholder_name: 'Lilith' }, env: {} });
+  const records = [];
+  const low = threeDsAuthenticate({ records, cards,
+    body: { card_id: issued.payload.card.id, amount_minor: 500,
+      reference: '3ds-1' }, env: {} });
+  assert.strictEqual(low.payload.three_ds.flow, 'frictionless');
+  assert.strictEqual(low.payload.three_ds.status,
+    'slot_ready_acs_not_configured');
+  assert.strictEqual(low.payload.three_ds.authentication_value,
+    null);
+  const high = threeDsAuthenticate({ records, cards,
+    body: { card_id: issued.payload.card.id, amount_minor: 50000,
+      reference: '3ds-2' }, env: {} });
+  assert.strictEqual(high.payload.three_ds.flow, 'challenge');
+
+  const controls = cardControlsConfig({});
+  assert.strictEqual(controls.disputes_chargebacks.slot, 'ready');
+  assert.strictEqual(controls.fraud_controls.slot, 'ready');
+  assert.strictEqual(controls.three_d_secure.slot, 'ready');
+  const readiness = outsideStoreReadiness({ env: {}, cards: [] });
+  assert.strictEqual(readiness.components.card_controls
+    .architecture, 'gmm_card_controls');
+  assert.strictEqual(readiness.spendable_in_outside_stores, false);
+});

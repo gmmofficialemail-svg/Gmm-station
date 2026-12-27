@@ -81,6 +81,11 @@ const { enrollmentView, recordIssuerEnrollmentStep,
   enrollCardholder, enrollAllCardholders, walletPushProvision,
   enrollmentTokenStatus } =
   require('./enrollment-architecture.js');
+const { cardControlsConfig, openDispute, disputeView,
+  setDisputeStatus, fraudGate, threeDsAuthenticate } =
+  require('./card-controls.js');
+const { mapVisaNetMessage } =
+  require('./outside-store-spending.js');
 const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
@@ -4698,7 +4703,8 @@ async function handleV34Import(req, res) {
       'carrier_destination_requests',
       'carrier_outgoing_rail_access', 'card_program',
       'visa_callbacks', 'issued_cards', 'card_authorizations',
-      'card_clearing', 'card_tokens'])
+      'card_clearing', 'card_tokens', 'card_disputes',
+      'card_3ds_records'])
     coll[k] = Array.isArray(backup.state.collections[k])
       ? backup.state.collections[k] : [];
   records = backup.state.records; collections = coll;
@@ -7813,7 +7819,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     const c = (parsed.collections && typeof parsed.collections === 'object') ? parsed.collections : {};
     const coll = {};
-    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests','visa_callbacks','issued_cards','card_authorizations','card_program','card_clearing','card_tokens']) {
+    for (const k of ['customers','accounts','cards','deposits','recipients','funding','bill_payments','destinations','money_requests','invoices','payment_links','disputes','refunds','recurring_payments','contacts','savings_goals','checkout_orders','blueprint_bill_payments','notifications','blueprint_settings','issuance_records','direct_deposit_forms','ach_entries','microdeposit_verifications','statement_records','void_checks','welcome_rail_entries','carrier_destination_requests','visa_callbacks','issued_cards','card_authorizations','card_program','card_clearing','card_tokens','card_disputes','card_3ds_records']) {
       coll[k] = Array.isArray(c[k]) ? c[k] : [];
     }
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
@@ -7825,7 +7831,7 @@ function loadState() {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
       throw new Error('GMM_STATION_DATA_UNREADABLE_PRESERVED_ASIDE');
     }
-    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [], visa_callbacks: [], issued_cards: [], card_authorizations: [], card_program: [], card_clearing: [], card_tokens: [] },
+    return { records: [], collections: { customers: [], accounts: [], cards: [], deposits: [], recipients: [], funding: [], bill_payments: [], destinations: [], money_requests: [], invoices: [], payment_links: [], disputes: [], refunds: [], recurring_payments: [], contacts: [], savings_goals: [], checkout_orders: [], blueprint_bill_payments: [], notifications: [], blueprint_settings: [], issuance_records: [], direct_deposit_forms: [], ach_entries: [], microdeposit_verifications: [], statement_records: [], void_checks: [], welcome_rail_entries: [], carrier_destination_requests: [], visa_callbacks: [], issued_cards: [], card_authorizations: [], card_program: [], card_clearing: [], card_tokens: [], card_disputes: [], card_3ds_records: [] },
       processedEvents: [], accountIdentity: null };
   }
 }
@@ -15368,9 +15374,13 @@ async function handleVisaCallbackRoute(req, res, event) {
     store: collections.visa_callbacks,
     save: saveRecords,
     env: process.env,
-    cardGate: (binding, amountMinor) => visaCardGate(
-      Array.isArray(collections.issued_cards)
-        ? collections.issued_cards : [], binding, amountMinor),
+    cardGate: (binding, amountMinor, mapped) => visaCardGate(
+        Array.isArray(collections.issued_cards)
+          ? collections.issued_cards : [], binding, amountMinor) ||
+      fraudGate({ history: collections.visa_callbacks,
+        mapped: mapped ||
+          mapVisaNetMessage(event, body, req.headers),
+        env: process.env }),
   });
   // Outside-store architecture: approved Visa events generate one
   // balanced clearing/settlement record (idempotent), and the
@@ -15413,6 +15423,12 @@ async function handleCardIssuingRoute(req, res, pathname) {
   if (!Array.isArray(collections.card_tokens)) {
     collections.card_tokens = [];
   }
+  if (!Array.isArray(collections.card_disputes)) {
+    collections.card_disputes = [];
+  }
+  if (!Array.isArray(collections.card_3ds_records)) {
+    collections.card_3ds_records = [];
+  }
   const program = ensureCardProgram(collections);
   // Signed card-program webhooks authenticate by HMAC signature +
   // replay protection, not by the owner authorization header.
@@ -15429,6 +15445,8 @@ async function handleCardIssuingRoute(req, res, pathname) {
     authorizations: collections.card_authorizations,
     tokens: collections.card_tokens,
     clearing: collections.card_clearing,
+    disputes: collections.card_disputes,
+    records: collections.card_3ds_records,
     program, env: process.env, save: saveRecords };
   const enrollment = () => enrollmentView(
     { program, cards: collections.issued_cards,
@@ -15456,6 +15474,16 @@ async function handleCardIssuingRoute(req, res, pathname) {
       { build: BUILD, enrollment: enrollment(),
         card_program: lifecycle(),
         outside_store: outsideStore() });
+  }
+  if (req.method === 'GET' && pathname === '/v1/cards/controls') {
+    return sendJson(res, 200, { build: BUILD,
+      card_controls: cardControlsConfig(),
+      outside_store: outsideStore() });
+  }
+  if (req.method === 'GET' && pathname === '/v1/cards/disputes') {
+    return sendJson(res, 200, { build: BUILD,
+      disputes: collections.card_disputes.slice(-200)
+        .map(disputeView) });
   }
   if (req.method === 'GET' && pathname === '/v1/cards/clearing') {
     return sendJson(res, 200, { build: BUILD,
@@ -15510,6 +15538,17 @@ async function handleCardIssuingRoute(req, res, pathname) {
         .test(pathname)) {
     result = enrollProgramCardWallet({ ...deps, body,
       slotNumber: Number(pathname.split('/')[5]) });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/disputes') {
+    result = openDispute({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      /^\/v1\/cards\/disputes\/[^/]+\/status$/
+        .test(pathname)) {
+    result = setDisputeStatus({ ...deps,
+      id: decodeURIComponent(pathname.split('/')[4]), body });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/3ds/authenticate') {
+    result = threeDsAuthenticate({ ...deps, body });
   } else if (req.method === 'POST' &&
       pathname === '/v1/cards/enrollment/issuer/record') {
     result = recordIssuerEnrollmentStep({ ...deps, body });
@@ -17904,6 +17943,9 @@ const server = http.createServer(async (req, res) => {
         pathname === '/v1/cards/pin/verify' ||
         pathname.startsWith('/v1/cards/outside-store') ||
         pathname.startsWith('/v1/cards/enrollment') ||
+        pathname === '/v1/cards/controls' ||
+        pathname.startsWith('/v1/cards/disputes') ||
+        pathname.startsWith('/v1/cards/3ds') ||
         pathname.startsWith('/v1/cards/tokenization') ||
         pathname.startsWith('/v1/cards/program') ||
         pathname.startsWith('/v1/cards/virtual/')) {

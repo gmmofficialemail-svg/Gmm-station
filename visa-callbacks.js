@@ -232,7 +232,7 @@ function handleVisaCallbackInner(event, rawBody, headers, deps) {
           decline_reason: 'pin_verification_not_configured' }
       : null;
     if (!gate && typeof deps.cardGate === 'function') {
-      gate = deps.cardGate(card, amountMinor);
+      gate = deps.cardGate(card, amountMinor, mapped);
     }
     if (gate) {
       const response = { ...base, approved: false,

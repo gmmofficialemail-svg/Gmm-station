@@ -78,6 +78,22 @@ services:
         sync: false
       - key: GMM_CARD_PIN_PEPPER
         sync: false
+      # Card controls (names only): fraud velocity/blocklists and
+      # 3-D Secure ACS slots; defaults never block ordinary spend.
+      - key: GMM_FRAUD_MAX_TXNS_PER_HOUR
+        sync: false
+      - key: GMM_FRAUD_BLOCKED_MCCS
+        sync: false
+      - key: GMM_FRAUD_BLOCKED_COUNTRIES
+        sync: false
+      - key: GMM_FRAUD_CARD_NOT_PRESENT
+        sync: false
+      - key: GMM_3DS_ACS_URL
+        sync: false
+      - key: GMM_3DS_DIRECTORY_SERVER_ID
+        sync: false
+      - key: GMM_3DS_CHALLENGE_THRESHOLD_MINOR
+        sync: false
       - key: GMM_TRUST_PROXY
         value: "1"
       # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.

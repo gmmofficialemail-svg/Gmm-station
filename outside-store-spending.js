@@ -35,6 +35,7 @@ const { cardIssuingConfig, maskedCard } =
   require('./card-issuing.js');
 const { mleConfig, parsePrivateKey, parsePublicKey } =
   require('./visa-mle.js');
+const { cardControlsConfig } = require('./card-controls.js');
 
 const OUTSIDE_STORE_ENV = Object.freeze([
   'GMM_VISA_ENVIRONMENT', 'GMM_ISSUER_AUTHORIZATION_REF',
@@ -70,6 +71,7 @@ const DECLINE_CODES = Object.freeze({
   '54': 'expired_card',
   '55': 'incorrect_pin',
   '57': 'transaction_not_permitted',
+  '59': 'suspected_fraud',
   '61': 'exceeds_amount_limit',
   '62': 'restricted_card',
   '65': 'exceeds_frequency_limit',
@@ -92,6 +94,8 @@ const DECLINE_REASON_TO_CODE = Object.freeze({
   invalid_transaction: '12',
   transaction_not_permitted: '57',
   issuer_unavailable: '91',
+  suspected_fraud: '59',
+  exceeds_frequency_limit: '65',
   do_not_honor: '05',
 });
 function declineCodeFor(reason) {
@@ -794,6 +798,7 @@ function outsideStoreReadiness({ env = process.env, cards = [],
         no_fake_enrolled_claim: true,
         no_fake_token: true,
       },
+      card_controls: cardControlsConfig(env),
       idempotency_replay_protection: {
         ready: true,
         idempotent_by: 'event + transaction reference',
@@ -819,6 +824,9 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       card_readiness: 'GET /v1/cards/readiness',
       visa_readiness: 'GET /visa/readiness',
       clearing_records: 'GET /v1/cards/clearing',
+      disputes: 'POST /v1/cards/disputes',
+      three_ds_authenticate: 'POST /v1/cards/3ds/authenticate',
+      controls_readiness: 'GET /v1/cards/controls',
       enrollment: 'GET /v1/cards/enrollment',
       enroll_cardholder: 'POST /v1/cards/enrollment/cardholder',
       enroll_all_four: 'POST /v1/cards/enrollment/cardholder/all',
