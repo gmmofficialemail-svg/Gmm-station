@@ -77,6 +77,10 @@ const { outsideStoreReadiness, mapVisaNetResponse,
   buildClearingRecord, recordClearing, provisionToken,
   tokenView, setTokenStatus, setCardPin, verifyCardPin } =
   require('./outside-store-spending.js');
+const { enrollmentView, recordIssuerEnrollmentStep,
+  enrollCardholder, enrollAllCardholders, walletPushProvision,
+  enrollmentTokenStatus } =
+  require('./enrollment-architecture.js');
 const { carrierConnectionView, carrierConfigFingerprint,
   selectedCarrier, buildCarrierProbe, validateCarrierHandshake,
   probeUnitCarrier, probeSftpCarrier } =
@@ -15426,9 +15430,12 @@ async function handleCardIssuingRoute(req, res, pathname) {
     tokens: collections.card_tokens,
     clearing: collections.card_clearing,
     program, env: process.env, save: saveRecords };
+  const enrollment = () => enrollmentView(
+    { program, cards: collections.issued_cards,
+      tokens: collections.card_tokens, env: process.env });
   const outsideStore = () => outsideStoreReadiness(
     { env: process.env, cards: collections.issued_cards,
-      program });
+      program, enrollment: enrollment() });
   const lifecycle = () => cardProgramLifecycle(
     { program, cards: collections.issued_cards });
   if (req.method === 'GET' && pathname === '/v1/cards/readiness') {
@@ -15442,6 +15449,13 @@ async function handleCardIssuingRoute(req, res, pathname) {
       pathname === '/v1/cards/outside-store/readiness') {
     return sendJson(res, 200,
       { build: BUILD, outside_store: outsideStore() });
+  }
+  if (req.method === 'GET' &&
+      pathname === '/v1/cards/enrollment') {
+    return sendJson(res, 200,
+      { build: BUILD, enrollment: enrollment(),
+        card_program: lifecycle(),
+        outside_store: outsideStore() });
   }
   if (req.method === 'GET' && pathname === '/v1/cards/clearing') {
     return sendJson(res, 200, { build: BUILD,
@@ -15496,6 +15510,24 @@ async function handleCardIssuingRoute(req, res, pathname) {
         .test(pathname)) {
     result = enrollProgramCardWallet({ ...deps, body,
       slotNumber: Number(pathname.split('/')[5]) });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/enrollment/issuer/record') {
+    result = recordIssuerEnrollmentStep({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/enrollment/cardholder/all') {
+    result = enrollAllCardholders({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/enrollment/cardholder') {
+    result = enrollCardholder({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      pathname === '/v1/cards/enrollment/wallet/push-provision') {
+    result = walletPushProvision({ ...deps, body });
+  } else if (req.method === 'POST' &&
+      /^\/v1\/cards\/enrollment\/token\/[^/]+\/status$/
+        .test(pathname)) {
+    result = enrollmentTokenStatus({ ...deps,
+      id: decodeURIComponent(pathname.split('/')[5]),
+      status: String(body.status || '') });
   } else if (req.method === 'POST' &&
       pathname === '/v1/cards/tokenization/provision') {
     result = provisionToken({ ...deps, body });
@@ -17871,6 +17903,7 @@ const server = http.createServer(async (req, res) => {
         pathname === '/v1/cards/clearing' ||
         pathname === '/v1/cards/pin/verify' ||
         pathname.startsWith('/v1/cards/outside-store') ||
+        pathname.startsWith('/v1/cards/enrollment') ||
         pathname.startsWith('/v1/cards/tokenization') ||
         pathname.startsWith('/v1/cards/program') ||
         pathname.startsWith('/v1/cards/virtual/')) {

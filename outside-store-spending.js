@@ -710,7 +710,7 @@ function verifyCardPin({ cards, body = {}, env = process.env,
  * (and production cards are provisioned on the assigned BIN).
  */
 function outsideStoreReadiness({ env = process.env, cards = [],
-  program = null } = {}) {
+  program = null, enrollment = null } = {}) {
   const authority = binAuthorityConfig(env);
   const issuing = cardIssuingConfig(env);
   const credentials = loadProductionCredentials(env);
@@ -778,6 +778,22 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       },
       tokenization_google_pay: tokenization,
       pin_verification: pin,
+      enrollment_architecture: enrollment || {
+        architecture: 'gmm_enrollment',
+        enrollment_architecture_ready: true,
+        issuer_enrollment: 'record tracked in card program',
+        cardholder_enrollment: 'all four cards, per-slot status',
+        wallet_enrollment: 'Google Pay push provisioning + ' +
+          'ID&V step-up slot, token lifecycle provision/' +
+          'suspend/resume/delete',
+        actual_google_enrollment_requires: [
+          'google_pay_issuer_id',
+          'production_cards_on_assigned_bin',
+          'google_tokenization'],
+        endpoint: 'GET /v1/cards/enrollment',
+        no_fake_enrolled_claim: true,
+        no_fake_token: true,
+      },
       idempotency_replay_protection: {
         ready: true,
         idempotent_by: 'event + transaction reference',
@@ -803,6 +819,11 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       card_readiness: 'GET /v1/cards/readiness',
       visa_readiness: 'GET /visa/readiness',
       clearing_records: 'GET /v1/cards/clearing',
+      enrollment: 'GET /v1/cards/enrollment',
+      enroll_cardholder: 'POST /v1/cards/enrollment/cardholder',
+      enroll_all_four: 'POST /v1/cards/enrollment/cardholder/all',
+      wallet_push_provision:
+        'POST /v1/cards/enrollment/wallet/push-provision',
       tokenization_provision: 'POST /v1/cards/tokenization/provision',
       token_status: 'POST /v1/cards/tokenization/:id/status',
       set_pin: 'POST /v1/cards/virtual/:id/pin',

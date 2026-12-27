@@ -298,3 +298,79 @@ test('encrypted Visa authorization decrypts, debits once, ' +
   assert.strictEqual(checking.balance_minor, 95000);
   assert.ok(!JSON.stringify(store).includes('ENCRYPTED-BLOCK'));
 });
+
+const { ensureCardProgram, provisionProgramCard,
+  cardProgramLifecycle } = require('../card-lifecycle.js');
+const { enrollmentView, recordIssuerEnrollmentStep,
+  enrollCardholder, enrollAllCardholders, walletPushProvision,
+  enrollmentTokenStatus } = require('../enrollment-architecture.js');
+
+test('enrollment architecture: issuer record, four cardholders, ' +
+  'wallet push slot, honest states', () => {
+  const collections = {};
+  const program = ensureCardProgram(collections);
+  const cards = [];
+  const tokens = [];
+  // Issuer enrollment record exists, steps pending, no fake claim.
+  let view = enrollmentView({ program, cards, tokens, env: {} });
+  assert.strictEqual(view.enrollment_architecture_ready, true);
+  assert.strictEqual(view.issuer_enrollment.enrollment_record,
+    'created');
+  assert.strictEqual(view.issuer_enrollment.status,
+    'enrollment_in_progress');
+  assert.strictEqual(view.issuer_enrollment.enrolled_production,
+    false);
+  assert.strictEqual(view.cardholder_enrollment.enrolled_count, 0);
+  // Recording a filing never marks Visa approval.
+  const recorded = recordIssuerEnrollmentStep({ program,
+    body: { step: 'business_entity_information',
+      reference: 'submitted' }, env: {} });
+  assert.strictEqual(recorded.http, 200);
+  const step = recorded.payload.issuer_enrollment.steps
+    .find((s) => s.id === 'business_entity_information');
+  assert.strictEqual(step.status, 'submitted');
+  // Enroll before provisioning is refused plain.
+  assert.strictEqual(enrollCardholder({ program, cards,
+    body: { slot: 1 }, env: {} }).http, 409);
+  // Provision all four, enroll all four (integration enrollment).
+  for (let slot = 1; slot <= 4; slot++) {
+    const p = provisionProgramCard({ program, cards,
+      body: { slot, cardholder_name: 'Lilith' }, env: {} });
+    assert.strictEqual(p.http, 201);
+  }
+  const all = enrollAllCardholders({ program, cards, body: {},
+    env: {} });
+  assert.strictEqual(all.http, 200);
+  assert.deepStrictEqual(all.payload.results.map((r) => r.status),
+    ['enrolled_integration', 'enrolled_integration',
+     'enrolled_integration', 'enrolled_integration']);
+  view = enrollmentView({ program, cards, tokens, env: {} });
+  assert.strictEqual(view.cardholder_enrollment.enrolled_count, 4);
+  assert.strictEqual(view.wallet_enrollment.enrolled_count, 0);
+  assert.strictEqual(view.wallet_enrollment.no_fake_token, true);
+  // Lifecycle and readiness carry per-card enrollment status.
+  const lc = cardProgramLifecycle({ program, cards, env: {} });
+  assert.strictEqual(
+    lc.enrollment.cardholder_enrollment.enrolled_count, 4);
+  const readiness = outsideStoreReadiness({ env: {}, cards,
+    program, enrollment: view });
+  assert.strictEqual(readiness.components.enrollment_architecture
+    .cardholder_enrollment.enrolled_count, 4);
+  assert.strictEqual(readiness.spendable_in_outside_stores, false);
+  // Push provisioning blocked plainly with exact missing items.
+  const push = walletPushProvision({ program, cards, tokens,
+    body: { slot: 1 }, env: {} });
+  assert.strictEqual(push.http, 200);
+  assert.strictEqual(push.payload.push_provisioning.status,
+    'blocked_visa_google_values_pending');
+  assert.ok(push.payload.push_provisioning.missing
+    .includes('google_pay_issuer_id'));
+  assert.strictEqual(push.payload.idv.status, 'step_up_slot_ready');
+  const pushToken = walletPushProvision({ program, cards, tokens,
+    body: { slot: 1, token_reference: 'tok-ref-1' }, env: {} });
+  assert.strictEqual(pushToken.http, 409);
+  assert.strictEqual(tokens.length, 0);
+  // Token lifecycle verbs map plainly; unknown token 404.
+  assert.strictEqual(enrollmentTokenStatus({ program, cards,
+    tokens, id: 'nope', status: 'suspend', env: {} }).http, 404);
+});

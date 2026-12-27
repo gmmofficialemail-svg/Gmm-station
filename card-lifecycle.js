@@ -30,6 +30,8 @@ const crypto = require('node:crypto');
 const { binAuthorityConfig } = require('./bin-authority.js');
 const { cardIssuingConfig, issueVirtualCard, maskedCard } =
   require('./card-issuing.js');
+const { ensureEnrollment, enrollmentView } =
+  require('./enrollment-architecture.js');
 
 const PROGRAM_CARD_COUNT = 4;
 const WEBHOOK_REPLAY_WINDOW_SECONDS = 300;
@@ -98,6 +100,7 @@ function ensureCardProgram(collections) {
   if (program.live_spend_test === undefined) {
     program.live_spend_test = null;
   }
+  ensureEnrollment(program);
   return program;
 }
 
@@ -258,6 +261,7 @@ function cardProgramLifecycle({ program, cards = [],
       live_spend_test_approved: testComplete,
       webhook_secret_configured: has(env, 'GMM_CARD_WEBHOOK_SECRET'),
     },
+    enrollment: enrollmentView({ program, cards, env }),
     missing: authority.production_readiness.missing,
     live_spend_test: test
       ? { ...test } : { status: 'not_run', result: null },
@@ -284,6 +288,11 @@ function cardProgramLifecycle({ program, cards = [],
       card_readiness: 'GET /v1/cards/readiness',
       outside_store_readiness:
         'GET /v1/cards/outside-store/readiness',
+      enrollment: 'GET /v1/cards/enrollment',
+      enroll_cardholder: 'POST /v1/cards/enrollment/cardholder',
+      enroll_all_four: 'POST /v1/cards/enrollment/cardholder/all',
+      wallet_push_provision:
+        'POST /v1/cards/enrollment/wallet/push-provision',
       bin_authority_readiness: 'GET /v1/cards/bin-authority',
       visa_readiness: 'GET /visa/readiness',
     },
