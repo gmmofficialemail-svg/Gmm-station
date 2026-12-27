@@ -59,6 +59,16 @@ test('lifecycle stages in order, honest pending/blocked states', () => {
   assert.strictEqual(lc.awaiting_issuer_authorization, true);
   assert.strictEqual(lc.bin_assignment_pending, true);
   assert.strictEqual(lc.bin_assigned, false);
+  // BIN code integration: stand-in/sample labeled not assigned.
+  assert.strictEqual(lc.bin_code.active_bin_code_kind,
+    'stand_in_sample');
+  assert.strictEqual(lc.bin_code.bin_code_assigned, false);
+  assert.strictEqual(lc.bin_code.bin_code_label,
+    'stand_in_sample_bin_code_not_assigned');
+  assert.strictEqual(lc.bin_code.validate_endpoint,
+    'POST /v1/cards/bin/validate');
+  assert.strictEqual(
+    lc.bin_code.assignment_swap.rebuild_required, false);
   assert.strictEqual(lc.spendable_on_network, false);
   assert.strictEqual(lc.production_live, false);
   assert.strictEqual(lc.card_count, 4);

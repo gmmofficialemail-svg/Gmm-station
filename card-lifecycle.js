@@ -292,6 +292,23 @@ function cardProgramLifecycle({ program, cards = [],
     },
     awaiting_issuer_authorization: !issuerComplete,
     bin_assignment_pending: !binComplete,
+    // BIN code integration with bin-authority.js: the BIN
+    // Authority slot, BIN validation, and the seamless Visa
+    // assignment swap. The stand-in/sample BIN code is labeled
+    // not assigned until Visa assigns the production BIN code.
+    bin_code: {
+      active_bin_code: authority.active_bin,
+      active_bin_code_kind: authority.active_bin_kind,
+      bin_code_assigned: binComplete,
+      bin_code_label: binComplete
+        ? 'visa_assigned_bin_code'
+        : 'stand_in_sample_bin_code_not_assigned',
+      bin_authority_slot_status: authority.slot.status,
+      bin_validation: authority.bin_validation,
+      validate_endpoint: 'POST /v1/cards/bin/validate',
+      bin_authority_readiness: 'GET /v1/cards/bin-authority',
+      assignment_swap: authority.seamless_visa_assignment_swap,
+    },
     active_bin: authority.active_bin,
     active_bin_kind: authority.active_bin_kind,
     bin_assigned: binComplete,
