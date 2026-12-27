@@ -195,10 +195,10 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         destination_kind: k, recipient_reference: body.recipient_reference,
       })).digest('hex');
       const existing = await findByIdempotency(body.idempotency_key);
-      if (existing) {
-        if (existing.payloadHash !== payloadHash) throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
-        return publicRecord(existing);
-      }
+      if (existing && existing.payloadHash !== payloadHash) throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+      if (existing?.status === 'delivered') return publicRecord(existing);
+      // submitted/failed existing record re-dispatches below and is
+      // updated with the new answer; it never strands a retry.
       const ref = executionReference(k, body.idempotency_key);
       // DISPATCH FIRST, direct GMM account -> destination. No settlement
       // record, evidence, funding, sponsor or verification prerequisite.
@@ -211,11 +211,16 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       } catch {
         dispatched = { status: 'failed', reason: 'GMM_DISPATCH_FAILED' };
       }
-      const dStatus = String(dispatched?.status ?? dispatched?.state ?? 'submitted').toLowerCase();
+      const dStatus = String(dispatched?.status ?? dispatched?.state ?? 'failed').toLowerCase();
       const externalReference = dispatched?.external_reference ?? dispatched?.provider_reference ?? dispatched?.providerReference ?? null;
       const delivered = ['delivered','settled','paid','credited','completed','received','success','succeeded'].includes(dStatus) && Boolean(externalReference);
       const failed = ['failed','rejected','declined','returned','reversed','cancelled','canceled'].includes(dStatus);
-      const record = await insert({
+      const record = existing ? await update(existing.executionReference, {
+        status: delivered ? 'delivered' : 'failed',
+        externalReference: delivered ? externalReference : null,
+        evidenceReference: delivered ? externalReference : null,
+        failureReason: delivered ? null : String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED'),
+      }) : await insert({
         executionReference: ref, idempotencyKey: body.idempotency_key,
         transferId: body.transfer_id, kind: k, amountMinor: body.amount_minor,
         recipientReference: body.recipient_reference,

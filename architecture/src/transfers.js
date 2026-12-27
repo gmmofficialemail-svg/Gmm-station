@@ -9,7 +9,7 @@ const TRANSITIONS = {
   submitted_externally: ['settled','failed','returned','reversed'],
   submitted: ['processing','settled','failed','ambiguous'],
   processing: ['settled','failed','ambiguous'], ambiguous: ['processing','settled','failed'],
-  settled: ['returned','reversed'], failed: [], cancelled: [], returned: [], reversed: []
+  settled: ['returned','reversed'], failed: ['authorizing'], cancelled: [], returned: [], reversed: []
 };
 const digits = value => String(value ?? '').replace(/\D/g, '');
 const normalizeKind = value => {
@@ -90,7 +90,10 @@ export class TransferService {
     // Claim before network work so concurrent callers cannot dispatch twice.
     const t = await this.store.transact(async tx => {
       const current = tx.transfers.get(transferId); if (!current) throw new Error('TRANSFER_NOT_FOUND');
-      if (current.state !== 'created') return null;
+      if (!['created','failed'].includes(current.state)) return null;
+      // Retry of a plain-failed transfer re-dispatches: reservation was
+      // released, nothing debited, stale reference/error cleared.
+      current.providerReference = null; current.lastErrorCode = null;
       this.#transition(current, 'authorizing'); return structuredClone(current);
     });
     if (!t) return this.get(transferId);

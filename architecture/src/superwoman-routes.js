@@ -387,7 +387,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         // after deliver: settled = delivered/Complete, else submitted.
         const current = transfer;
         const settled = current.state === 'settled';
-        return response(200, { transfer_id: current.id, status: settled ? 'delivered' : current.state, provider_reference: current.providerReference ?? null, amount_minor: current.amountMinor, currency: current.currency ?? 'USD', destination_kind: current.destinationKind ?? current.destination?.kind ?? null, destination_last4: current.destinationLast4 ?? transfer.destinationLast4 ?? null, recipient_reference: current.providerRecipientReference ?? null, dispatch_first: true, settlement_in_front_of_dispatch: false });
+        return response(200, { transfer_id: current.id, status: settled ? 'delivered' : current.state, error: settled ? null : (current.lastErrorCode ?? null), provider_reference: current.providerReference ?? null, amount_minor: current.amountMinor, currency: current.currency ?? 'USD', destination_kind: current.destinationKind ?? current.destination?.kind ?? null, destination_last4: current.destinationLast4 ?? transfer.destinationLast4 ?? null, recipient_reference: current.providerRecipientReference ?? null, dispatch_first: true, settlement_in_front_of_dispatch: false });
       }
 
 

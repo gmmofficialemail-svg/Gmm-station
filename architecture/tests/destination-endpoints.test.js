@@ -98,7 +98,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
       headers, body, rawBody,
     });
     assert.equal(dup.body.provider_reference, r.body.provider_reference);
-    assert.equal(dup.body.duplicate, true);
+    assert.equal(dup.body.status, 'failed'); // not-delivered retry re-executes, never replays stranded failed
 
     const statusPayload = JSON.stringify({
       provider_reference: r.body.provider_reference,

@@ -8606,7 +8606,20 @@ async function submitDelivery(record, recipientWhole) {
   }
   ensureExecutionCommandId(record);
   record.attempts = (record.attempts || 0) + 1;
-  if (!record.stage_api_delivered && !record.stage_rail_submitted) record.delivery_status = 'submitting';
+  // Try again on a not-delivered send re-dispatches for real: stale
+  // stage flags / failed transfer id from an earlier attempt must never
+  // strand the retry (stage_api_delivered=true made delivered=null ->
+  // GMM_NOT_DELIVERED without ever calling the API). Delivered/settled
+  // returned above; nothing was debited on a failed attempt.
+  if (!record.bound_evidence) {
+    record.stage_api_delivered = false;
+    record.stage_api_created = false;
+    record.superwoman_transfer_id = null;
+    record.provider_reference = null;
+    record.reference = null;
+    record.last_error = null;
+  }
+  record.delivery_status = 'submitting';
 
   const railConfigured = false; // direct GMM/Superwoman dispatch only; rail env never diverts/gates
   // Superwoman API / Welcome outgoing path is configured in code
@@ -8639,7 +8652,7 @@ async function submitDelivery(record, recipientWhole) {
       if (resolved?.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
     }
     const deliveryKey = crypto.createHash('sha256')
-      .update('delivery:' + record.idempotency_key).digest('hex');
+      .update('delivery:' + record.idempotency_key + ':' + record.attempts).digest('hex');
     // Same delivery idempotency key replays safely in the API; no
     // outcome-unknown/reconciliation loop in front of dispatch.
     let transferId = record.superwoman_transfer_id || null;
@@ -8698,7 +8711,7 @@ async function submitDelivery(record, recipientWhole) {
       if (createdJson.status) record.delivery_status = createdJson.status;
       record.stage_api_created = true; saveRecords();
     }
-    const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key).digest('hex');
+    const deliverKey = crypto.createHash('sha256').update('deliver:' + record.idempotency_key + ':' + record.attempts).digest('hex');
     let delivered = null;
     if (!record.stage_api_delivered) {
       try {
@@ -8751,8 +8764,8 @@ async function submitDelivery(record, recipientWhole) {
       record.provider_reference = deliveredRef;
       record.reference = record.reference || deliveredRef;
     }
-    record.delivery_status = deliveredJson.status || (record.delivery_status !== 'submitting' ? record.delivery_status : 'submitted');
-    record.stage_api_delivered = true;
+    record.delivery_status = deliveredJson.status || 'failed';
+    record.stage_api_delivered = ['delivered','paid','credited','completed','received','settled'].includes(String(record.delivery_status).toLowerCase());
     saveRecords();
     const apiStatus = String(record.delivery_status).toLowerCase();
     if (!delivered && !record.bound_evidence) {
@@ -14745,7 +14758,8 @@ async function handleResume(req, res, id) {
     await readBody(req).catch(() => '');
     return sendJson(res, 202, publicRecord(record));
   }
-  if (record.status === 'processing') {
+  if (['processing', 'failed'].includes(record.status)) {
+    record.status = 'processing';
     let body = {};
     try { body = JSON.parse(await readBody(req) || '{}'); }
     catch (e) {
