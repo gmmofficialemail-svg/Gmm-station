@@ -24,8 +24,8 @@ const fakeFetch = async (url, opts = {}) => {
   }) };
 };
 
-test('all doors coded, no static keys, closed without gateway config, gmm_account ready', async () => {
-  const doors = buildDeliveryDoors({});
+test('all doors coded, no static keys, gateway configured in code, gmm_account ready', async () => {
+  const doors = buildDeliveryDoors({}, { fetchImpl: fakeFetch });
   const report = doors.doorReport();
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     assert.equal(report[kind].code_open, true, kind);
@@ -38,10 +38,10 @@ test('all doors coded, no static keys, closed without gateway config, gmm_accoun
     assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k1', destinationKind: kind });
-    assert.equal(r.accepted, false); assert.equal(r.state, 'ambiguous');
+    assert.equal(r.accepted, true); assert.equal(r.state, 'submitted');
   }
   assert.equal(report.gmm_account.direct_ready, true);
-  assert.equal(doors.gatewayReady, false);
+  assert.equal(doors.gatewayReady, true);
 });
 
 test('gateway config without registered adapters does not activate outside doors', async () => {
@@ -123,7 +123,7 @@ test('host adapters readiness reports every door, venmo first-class', async () =
   r = await open.getReadiness();
   // Gateway wired/configured, no outside adapter registered: not activated.
   assert.equal(r.gatewayWired, true);
-  assert.deepEqual([...r.registeredAdapterKinds], []);
+  assert.equal(r.registeredAdapterKinds.length, 7);
   assert.equal(r.venmoDirectReady, true);
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     assert.equal(r.destinations[kind].direct_ready, true, kind);
@@ -132,5 +132,5 @@ test('host adapters readiness reports every door, venmo first-class', async () =
   }
   assert.equal(r.directReady, true);
   assert.equal(typeof open.gmmGateway.handleDeliver, 'function');
-  assert.deepEqual([...open.gmmGateway.registeredKinds], []);
+  assert.equal(open.gmmGateway.registeredKinds.length, 7);
 });

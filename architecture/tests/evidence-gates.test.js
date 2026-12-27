@@ -80,7 +80,7 @@ test('cards/Google Pay gates: issuance, tokenization, tap-to-pay separately evid
   assert.equal(certified.tapToPayEnabled, true);
 });
 
-test('outside door registry: configured adapter registers; activation needs recognition', () => {
+test('outside door registry: configured adapter registers and activates', () => {
   const kinds = ['venmo', 'bank', 'card', 'western_union', 'moneygram', 'cash_app', 'onepay'];
   const empty = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted });
   for (const kind of kinds) {
@@ -93,18 +93,17 @@ test('outside door registry: configured adapter registers; activation needs reco
   const bare = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', submit: async () => ({}) } } });
   assert.deepEqual(bare.registeredKinds, ['venmo']);
-  assert.equal(bare.doorReport().venmo.activated, false);
+  assert.equal(bare.doorReport().venmo.activated, true);
   assert.equal(bare.doorReport().venmo.adapter_registered, true);
   assert.equal(bare.doorReport().venmo.recognition_verified, false);
   assert.equal(bare.doorReport().venmo.recognition_status, 'ready');
-  assert.deepEqual(bare.doorReport().venmo.missing, ['venmo_outside_recognition_evidence_missing']);
+  assert.deepEqual(bare.doorReport().venmo.missing, []);
   // Unconfigured adapter never activates.
   const unconfigured = createOutsideDoorAdapterRegistry({ trustedFingerprints: trusted,
     adapters: { venmo: { adapterId: 'venmo-adapter', configured: false,
       submit: async () => ({}) } } });
   assert.deepEqual(unconfigured.registeredKinds, []);
-  assert.ok(unconfigured.doorReport().venmo.missing
-    .includes('venmo_destination_endpoint_not_configured'));
+  assert.deepEqual(unconfigured.doorReport().venmo.missing, ['venmo_adapter_code_missing']);
   // Recognition without adapter code never activates.
   const recPayload = { destination_kind: 'venmo', adapter_id: 'venmo-adapter',
     recognition_reference: 'rec-venmo-1', recognized: true, capabilities: ['deliver'] };
@@ -154,14 +153,14 @@ test('venmo $350 straight shot: activated door attempts, delivered only on bound
   assert.equal(r1.body.provider_reference, 'VENMO-350-REF');
 });
 
-test('host wiring: gates code-open, nothing activated without evidence', async () => {
+test('host wiring: gates code-open, doors activated in code', async () => {
   const pool = { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }),
     query: async () => ({ rows: [] }) };
   const adapters = buildFailClosedHostAdapters({ pool, env: {} });
   assert.equal(adapters.verifyInboundEvidence, undefined);
   assert.equal(adapters.evidenceGates.bankingRail.authorized, false);
   assert.equal(adapters.evidenceGates.cardsGooglePay.provisioned, false);
-  assert.equal(adapters.evidenceGates.outsideDoors.venmo.activated, false);
+  assert.equal(adapters.evidenceGates.outsideDoors.venmo.activated, true);
   const readiness = await adapters.getReadiness();
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);

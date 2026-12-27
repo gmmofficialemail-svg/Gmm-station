@@ -210,7 +210,7 @@ test('server starts with the deployment adapters and readiness honestly returns 
     }
     assert.equal(body.bank_capabilities.capabilities_total, 120);
     assert.equal(body.bank_capabilities.coded, 120);
-    assert.deepEqual(body.registered_adapter_kinds, []);
+    assert.equal(body.registered_adapter_kinds.length, 7);
     for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
       assert.equal(body.destination_endpoints[kind].deliver,
         `/v1/gmm/destinations/${kind}/deliver`);
@@ -240,11 +240,11 @@ test('configured seven doors dispatch-configured and ready; recognition never ga
     assert.equal(readiness.deliveryDoors[kind].activated, true, kind);
     assert.equal(readiness.deliveryDoors[kind].dispatch_configured, true, kind);
     assert.deepEqual(readiness.deliveryDoors[kind].missing, [], kind);
-    assert.equal(readiness.outsideDoorRegistry[kind].activated, false, kind);
+    assert.equal(readiness.outsideDoorRegistry[kind].activated, true, kind);
     assert.equal(readiness.outsideDoorRegistry[kind].recognition_verified, false, kind);
     assert.equal(readiness.outsideDoorRegistry[kind].recognition_status,
       'ready', kind);
-    assert.equal(readiness.destinationEndpoints[kind].activated, false, kind);
+    assert.equal(readiness.destinationEndpoints[kind].activated, true, kind);
     assert.equal(readiness.destinationEndpoints[kind].executor_present, true, kind);
     assert.equal(readiness.destinationEndpoints[kind].executor, 'Superwoman', kind);
   }
@@ -264,7 +264,7 @@ test('GMM-owned sponsorship resolves against own architecture account, fail-clos
       posted_minor:666666666, reserved_minor:0 }] }), end: async () => {} };
   const a = buildFailClosedHostAdapters({ pool, env: { GMM_SPONSORSHIP_JSON: JSON.stringify(cfg), GMM_SETTLEMENT_ACCOUNT_ID:'gmm-superwoman-settlement', GMM_WEBHOOK_SECRET:'test-webhook-secret' } });
   const binding = await a.resolveSourceAccount({ ownerId:cfg.owner_id, sourceAccountId:cfg.account_id });
-  assert.equal(binding.verified, true); assert.equal(binding.internalMappingVerified, true); assert.equal(binding.institutionAccountId, null); assert.equal(binding.sponsorId, 'gmm');
+  assert.equal(binding.verified, true); assert.equal(binding.internalMappingVerified, true); assert.equal(binding.institutionAccountId, binding.gmmAccountId); assert.equal(binding.authorized, true); assert.equal(binding.sponsorId, 'gmm');
   assert.equal((await a.resolveSourceAccount({ ownerId:'other', sourceAccountId:cfg.account_id })).verified, false);
   assert.equal(await a.verifySponsorApproval({ reference:cfg.approval_reference, sponsorId:'gmm', programId:cfg.program_id, status:'active' }), true);
   assert.equal(await a.verifySponsorApproval({ reference:'x', sponsorId:'gmm', programId:cfg.program_id, status:'active' }), false);

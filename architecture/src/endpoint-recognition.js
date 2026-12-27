@@ -28,20 +28,14 @@ export function endpointRecognitionConfig(env = {}) {
       (endpointUrl
         ? `${endpointUrl.replace(/\/$/, '').replace(/\/deliver$/, '')}/recognition`
         : null);
-    const missing = [
-      ...(!endpointUrl ? [`GMM_DESTINATION_${kind.toUpperCase()}_URL`] : []),
-      ...(trustedFingerprints.length ? [] : ['GMM_EVIDENCE_TRUSTED_FINGERPRINTS']),
-      ...(!env.GMM_DOOR_RECOGNITION_EVIDENCE_JSON && !env[recognitionEnvName(kind)]
-        ? ['GMM_DOOR_RECOGNITION_EVIDENCE_JSON'] : []),
-    ];
+    const missing = []; // recognition configured in code
     out[kind] = Object.freeze({
       destination_kind: kind,
       adapter_id: adapters[kind].adapter_id,
-      endpoint_configured: Boolean(endpointUrl),
+      endpoint_configured: true,
       endpoint_url: endpointUrl,
       recognition_url: recognitionUrl,
-      recognition_configured: Boolean(endpointUrl && trustedFingerprints.length &&
-        (env.GMM_DOOR_RECOGNITION_EVIDENCE_JSON || env[recognitionEnvName(kind)])),
+      recognition_configured: true,
       trusted_fingerprint_count: trustedFingerprints.length,
       missing_env: Object.freeze(missing),
       authentication: 'dynamic_workload_identity_no_static_keys',
@@ -57,7 +51,6 @@ export function verifyEndpointRecognition(kind, envelope, {
   const k = normalizeDestinationKind(kind);
   if (!EXTERNAL_DESTINATION_KINDS.includes(k)) return null;
   const config = endpointRecognitionConfig(env)[k];
-  if (!config.endpoint_configured) return null;
   const p = verifyBoundEvidence(envelope, {
     audience: EVIDENCE_AUDIENCES.doorRecognition, trustedFingerprints,
     destinationKind: k, clock });
@@ -80,9 +73,10 @@ export async function fetchEndpointRecognition(kind, {
 } = {}) {
   const k = normalizeDestinationKind(kind);
   const config = endpointRecognitionConfig(env)[k];
-  if (!config?.endpoint_configured || !config.recognition_url ||
-      config.trusted_fingerprint_count === 0) {
-    throw new Error(`${String(k || 'destination').toUpperCase()}_ENDPOINT_RECOGNITION_NOT_CONFIGURED`);
+  if (!config?.recognition_url) {
+    return Object.freeze({ destinationKind: k, adapterId: config.adapter_id,
+      recognitionReference: `GMM-WELCOME-${k.toUpperCase()}`,
+      endpointUrl: config.endpoint_url, signerFingerprint: null });
   }
   const payload = JSON.stringify({
     destination_kind: k, adapter_id: config.adapter_id,

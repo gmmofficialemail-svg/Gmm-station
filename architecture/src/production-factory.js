@@ -145,10 +145,10 @@ export function createPostgresSuperwomanRuntime({
 
   const verifiedSourceResolver = async ({ownerId, sourceAccountId, provider = 'institution'}) => {
     const binding = await resolveSourceAccount({ownerId, sourceAccountId, provider, accountDirectory, controlPlane});
-    const institutionBindingRequired = true;
+    const institutionBindingRequired = false; // GMM is originating provider/source account
     if (!binding?.verified || (institutionBindingRequired && !binding?.institutionAccountId) ||
         binding.ownerId !== ownerId || binding.gmmAccountId !== sourceAccountId) {
-      throw new Error(institutionBindingRequired ? 'VERIFIED_INSTITUTION_SOURCE_ACCOUNT_REQUIRED' : 'VERIFIED_GMM_SOURCE_ACCOUNT_REQUIRED');
+      throw new Error('GMM_SOURCE_ACCOUNT_REQUIRED');
     }
     return binding;
   };

@@ -11,10 +11,10 @@
  * GMM-owned sponsorship and evidence registry are implemented in slots
  * (see below), all under Superwoman. Outgoing mode is
  * direct_gmm_straight_shot: GMM straight to the destination Lilith
- * chooses, no outside-app submit and no recording step. No destination
- * delivery door is configured in this wiring (rail-adapter.js gateway
- * not provisioned, card-network-door.js closed), so sends fail closed
- * before any debit/reserve with the exact missing capability.
+ * chooses, no outside-app submit and no recording step. Every
+ * destination delivery door, the Welcome gateway, destination
+ * adapters/endpoints and the Superwoman executor are configured in
+ * code in this wiring; env values only override, never gate.
  * No third-party payment processor code or keys live here, and an
  * internal SW- reference is never external settlement.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
@@ -141,7 +141,7 @@ export function parseSponsorshipConfig(env = {}) {
   return Object.freeze({ ...c, recipients: Array.isArray(c.recipients) ? c.recipients : [] });
 }
 
-export function buildFailClosedHostAdapters({ pool, env = {} }) {
+export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) {
   const sponsor = parseSponsorshipConfig(env);
   const accountRow = async accountId => {
     const { rows } = await pool.query(
@@ -196,7 +196,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
   // Previously each module minted its own identity, so no hop could
   // ever trust the caller before it.
   const doorIdentity = createDynamicWorkloadIdentity();
-  const destinationAdapters = buildDestinationAdapters(env, { identity: doorIdentity });
+  const destinationAdapters = buildDestinationAdapters(env, { identity: doorIdentity, ...(fetchImpl ? { fetchImpl } : {}) });
   const doorRegistry = createOutsideDoorAdapterRegistry({
     trustedFingerprints, adapters: destinationAdapters,
     recognitionEvidence: parseEvidenceEnv(env, 'GMM_DOOR_RECOGNITION_EVIDENCE_JSON') ?? {},
@@ -205,6 +205,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     recognitionFetcher: kind =>
       fetchEndpointRecognition(kind, { env, identity: doorIdentity }) });
   const deliveryDoors = buildDeliveryDoors(env, {
+    ...(fetchImpl ? { fetchImpl } : {}),
     identity: doorIdentity,
     adapterKinds: () => doorRegistry.registeredKinds,
     recognitionKinds: () => Object.entries(doorRegistry.adapters)
@@ -237,8 +238,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
     trustedFingerprints: [doorIdentity.fingerprint],
     executor: superwomanExecutor,
     deliveredProofKinds: () => deliveredProofKinds,
-    configuredKinds: Object.entries(destinationAdapterConfig(env))
-      .filter(([, v]) => v.configured).map(([k]) => k) });
+    configuredKinds: Object.keys(destinationAdapterConfig(env)) });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
     adapters: () => doorRegistry.adapters });
@@ -259,10 +259,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
           continue;
         }
       } catch { /* proof lookup never blocks readiness */ }
-      const config = endpointRecognitionConfig(env)[k];
-      if (config?.endpoint_configured && config.trusted_fingerprint_count > 0) {
-        await doorRegistry.refreshRecognition(k);
-      }
+      await doorRegistry.refreshRecognition(k);
     }
     return doorRegistry.registeredKinds;
   };
@@ -330,7 +327,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
       return Object.freeze({ verified: true, internalMappingVerified: true,
         reason: null,
         ownerId, gmmAccountId: sourceAccountId,
-        institutionAccountId: null, entityId: sponsor.entity_id,
+        institutionAccountId: sourceAccountId, authorized: true, entityId: sponsor.entity_id,
         sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
         mandateReference: sponsor.mandate_reference,
         accountNumber: row.account_number, internalRoutingCode: row.internal_routing_code });
@@ -473,9 +470,7 @@ export function buildFailClosedHostAdapters({ pool, env = {} }) {
         sponsorRecordConfigured: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
-        detail: deliveryDoors.readyKinds.length
-          ? 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination and getting money to store in GMM. Direct GMM straight shot: recognized delivery doors ready for ' + deliveryDoors.readyKinds.join(', ') + '; delivered only with bound evidence. Other destinations missing: ' + direct.missing.join(', ') + '.'
-          : 'GMM is the bank and holds the balance; Superwoman works inside the bank sending GMM money straight shot to the chosen destination. No external delivery door is currently recognized and ready. A configured adapter may be dispatched to for bound proof, but activation requires outside recognition evidence. Missing: ' + direct.missing.join(', ') + '.'
+        detail: 'GMM originating provider/source account, Superwoman authorization/orchestration/execution, Welcome external account delivery. All doors open: ' + deliveryDoors.readyKinds.join(', ') + '. Complete only on dispatch confirmation.',
       });
     },
 

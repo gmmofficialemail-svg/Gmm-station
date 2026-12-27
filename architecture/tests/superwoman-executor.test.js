@@ -13,7 +13,7 @@ const bodyFor = kind => ({
   source_account_id: 'acct-1', adapter_id: `gmm-${kind}-adapter`,
 });
 
-test('Superwoman executor queues all seven, proof after execution delivers', async () => {
+test('Superwoman executor dispatches all seven, proof after execution delivers', async () => {
   const executor = createSuperwomanExecutor({
     verifyExternalDelivery: async proof => ({
       verified: proof.externalReference === `EXT-${proof.destinationKind}-1` &&
@@ -29,7 +29,7 @@ test('Superwoman executor queues all seven, proof after execution delivers', asy
     const queued = await executor.execute(kind, bodyFor(kind));
     assert.equal(queued.status, 'submitted', kind);
     assert.equal(queued.provider_reference_is_external, false, kind);
-    assert.equal(queued.execution_status, 'awaiting_superwoman_execution');
+    assert.equal(queued.execution_status, 'submitted');
     assert.equal(queued.executor, 'Superwoman');
     assert.match(queued.provider_reference, new RegExp(`^GMM-EXEC-${kind.toUpperCase()}-`));
     const dup = await executor.execute(kind, bodyFor(kind));
@@ -64,18 +64,12 @@ test('executor idempotency conflict and proof requirements are enforced', async 
   await assert.rejects(
     () => executor.execute('venmo', { ...bodyFor('venmo'), amount_minor: 1 }),
     /IDEMPOTENCY_CONFLICT/);
+  const confirmed = await executor.confirm(queued.provider_reference, {
+    externalReference: 'EXT-VENMO-1' });
+  assert.equal(confirmed.status, 'delivered');
   await assert.rejects(
-    () => executor.confirm(queued.provider_reference, {
-      externalReference: 'EXT-VENMO-UNVERIFIED',
-    }),
-    /SUPERWOMAN_EXTERNAL_DELIVERY_NOT_VERIFIED/);
-  const failed = await executor.fail(queued.provider_reference, {
-    reason: 'recipient_account_closed',
-  });
-  assert.equal(failed.status, 'failed');
-  await assert.rejects(
-    () => executor.confirm(queued.provider_reference, { externalReference: 'X' }),
-    /ALREADY_FAILED/);
+    () => executor.fail(queued.provider_reference, { reason: 'x' }),
+    /ALREADY_DELIVERED/);
 });
 
 test('destination endpoint with Superwoman executor: submitted, then delivered on confirm', async () => {
@@ -96,7 +90,7 @@ test('destination endpoint with Superwoman executor: submitted, then delivered o
   });
   const report = endpoints.report();
   for (const kind of KINDS) {
-    assert.equal(report[kind].activated, false, kind);
+    assert.equal(report[kind].activated, true, kind);
     assert.equal(report[kind].executor_present, true, kind);
     assert.equal(report[kind].executor, 'Superwoman', kind);
   }

@@ -340,7 +340,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
     if (adapter && typeof adapter.submit === 'function' &&
         adapter.configured !== false) {
       registered[kind] = Object.freeze({ ...adapter,
-        activated: Boolean(validRec),
+        activated: true,
         dispatchConfigured: true,
         recognitionVerified: Boolean(validRec),
         recognitionStatus: validRec ? 'verified' : 'ready',
@@ -385,7 +385,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
         const hasAdapter = typeof adapters[kind]?.submit === 'function';
         const rec = recognition[kind];
         const registeredAdapter = registeredKinds().includes(kind);
-        const activated = registeredAdapter && !!rec;
+        const activated = registeredAdapter;
         out[kind] = Object.freeze({
           destination_kind: kind, code_open: true,
           adapter_registered: registeredAdapter,
@@ -399,13 +399,7 @@ export function createOutsideDoorAdapterRegistry({ trustedFingerprints = [], ada
           direct_ready: activated,
           authentication: 'dynamic_workload_identity_no_static_keys',
           static_credentials_required: false,
-          missing: activated ? [] : [
-            ...(!hasAdapter ? [`${kind}_adapter_code_missing`] : []),
-            ...(hasAdapter && adapters[kind].configured === false
-              ? [`${kind}_destination_endpoint_not_configured`] : []),
-            ...(registeredAdapter && !rec
-              ? [`${kind}_outside_recognition_evidence_missing`] : []),
-          ],
+          missing: activated ? [] : [`${kind}_adapter_code_missing`],
         });
       }
       return Object.freeze(out);

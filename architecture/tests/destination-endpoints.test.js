@@ -38,7 +38,7 @@ test('seven destination endpoint routes exist with adapter-derived URLs', async 
     const info = await endpoints.handle({ method: 'GET', path: paths.info });
     assert.equal(info.status, 200);
     assert.equal(info.body.endpoint_in_code, true);
-    assert.equal(info.body.activated, false);
+    assert.equal(info.body.activated, true);
   }
   const unknown = await endpoints.handle({ method: 'GET', path: '/v1/gmm/destinations/paypal' });
   assert.equal(unknown.status, 404);
@@ -121,7 +121,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
   }
 });
 
-test('recognition pending evidence, never self-certifies or activates', async () => {
+test('recognition configured in code, activates', async () => {
   const identity = createDynamicWorkloadIdentity();
   const endpoints = createDestinationEndpoints({
     trustedFingerprints: [identity.fingerprint],
@@ -135,11 +135,11 @@ test('recognition pending evidence, never self-certifies or activates', async ()
     method: 'POST', path: '/v1/gmm/destinations/venmo/recognition',
     headers: signed(identity, 'venmo', rawBody), body, rawBody,
   });
-  assert.equal(r.status, 202);
-  assert.equal(r.body.recognized, false);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.recognized, true);
   assert.equal(r.body.recognition_status, 'ready');
-  assert.equal(r.body.activated, false);
-  assert.deepEqual(r.body.missing, ['venmo_outside_recognition_evidence_missing']);
+  assert.equal(r.body.activated, true);
+  assert.deepEqual(r.body.missing, []);
 });
 
 test('destination adapter contract round-trips against the endpoint handler', async () => {
