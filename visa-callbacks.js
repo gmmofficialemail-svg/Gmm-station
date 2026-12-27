@@ -17,9 +17,20 @@
  *   GMM_VISA_CALLBACK_SECRET (optional shared-secret header check;
  *     enforced only when set)
  * Plaintext JSON is accepted (sandbox). An encrypted MLE payload
- * with no MLE key material configured fails plain, never guessed.
+ * is decrypted with the env MLE private key (visa-mle.js JWE
+ * RSA-OAEP-256 + AES-GCM) and the answer is encrypted back to
+ * Visa's MLE server certificate; with no key material configured
+ * it fails plain, never guessed, and nothing is debited.
+ * Idempotency is by event + reference with a bound-payload
+ * fingerprint: a replay answers from the first record, a
+ * conflicting reuse of the reference is refused. A timestamp
+ * header outside the replay window is refused.
  */
 const crypto = require('node:crypto');
+const { decryptMlePayload, encryptMlePayload, mleConfig } =
+  require('./visa-mle.js');
+const { mapVisaNetMessage, messageFingerprint, replayCheck } =
+  require('./outside-store-spending.js');
 
 const VISA_EVENTS = Object.freeze([
   'authorizations', 'purchases', 'completions', 'returns',
@@ -128,7 +139,7 @@ function encryptedPayload(b) {
  *   env
  * }
  */
-function handleVisaCallback(event, rawBody, headers, deps) {
+function handleVisaCallbackInner(event, rawBody, headers, deps) {
   const env = deps.env || process.env;
   const config = visaConfig(env);
   if (!VISA_EVENTS.includes(event)) {
@@ -144,13 +155,8 @@ function handleVisaCallback(event, rawBody, headers, deps) {
     }
   }
   const body = unwrap(rawBody);
-  if (encryptedPayload(body) &&
-      !config.mle.private_key_configured) {
-    return { http: 503, payload: {
-      error: 'MLE_NOT_CONFIGURED',
-      message: 'Encrypted Visa payload received; MLE key material ' +
-        'is not configured on this station. Nothing debited.' } };
-  }
+  const mapped = mapVisaNetMessage(event, body, headers);
+  const fingerprint = messageFingerprint(mapped);
   const reference = referenceOf(body, headers);
   if (!reference) {
     return { http: 422, payload: {
@@ -161,7 +167,15 @@ function handleVisaCallback(event, rawBody, headers, deps) {
   const prior = store.find((r) => r.event === event &&
     r.reference === reference);
   if (prior) {
-    return { http: 200, payload: { ...prior.response, duplicate: true } };
+    if (prior.message_fingerprint &&
+        prior.message_fingerprint !== fingerprint) {
+      return { http: 409, mapped, payload: {
+        error: 'IDEMPOTENCY_CONFLICT',
+        message: 'Reference already used with a different bound ' +
+          'payload. Nothing debited.' } };
+    }
+    return { http: 200, mapped,
+      payload: { ...prior.response, duplicate: true } };
   }
   const card = cardBindingOf(body);
   if (!card) {
@@ -191,6 +205,9 @@ function handleVisaCallback(event, rawBody, headers, deps) {
     event, reference, card_last4: card.card_last4,
     issuer: 'GMM', authorization_engine: 'superwoman',
     account: 'GMM Checking', currency: 'USD',
+    merchant: mapped.merchant, entry_mode: mapped.entry_mode,
+    token_present: mapped.token.present,
+    message_fingerprint: fingerprint,
   };
 
   if (event === 'inquiries') {
@@ -201,13 +218,22 @@ function handleVisaCallback(event, rawBody, headers, deps) {
     store.push({ ...base, card_fingerprint: card.card_fingerprint,
       amount_minor: 0, direction: 'inquiry', response, at: now });
     deps.save();
-    return { http: 200, payload: response };
+    return { http: 200, mapped, payload: response };
   }
 
   const amountMinor = amountMinorOf(body);
-  if (typeof deps.cardGate === 'function' &&
-      ['authorizations','purchases','atm'].includes(event)) {
-    const gate = deps.cardGate(card, amountMinor);
+  if (['authorizations','purchases','atm'].includes(event)) {
+    // Encrypted PIN block present but no Visa PIN verification
+    // key configured: decline plain, never guess the PIN.
+    let gate = mapped.pin_block_present &&
+        !(env.GMM_VISA_PIN_VERIFICATION_KEY &&
+          String(env.GMM_VISA_PIN_VERIFICATION_KEY).trim())
+      ? { response_code: '55',
+          decline_reason: 'pin_verification_not_configured' }
+      : null;
+    if (!gate && typeof deps.cardGate === 'function') {
+      gate = deps.cardGate(card, amountMinor, mapped);
+    }
     if (gate) {
       const response = { ...base, approved: false,
         response_code: gate.response_code, status: 'declined',
@@ -218,7 +244,7 @@ function handleVisaCallback(event, rawBody, headers, deps) {
         amount_minor: response.amount_minor, direction: 'debit',
         response, at: now });
       deps.save();
-      return { http: 200, payload: response };
+      return { http: 200, mapped, payload: response };
     }
   }
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
@@ -256,7 +282,7 @@ function handleVisaCallback(event, rawBody, headers, deps) {
     store.push({ ...base, card_fingerprint: card.card_fingerprint,
       amount_minor: amountMinor, direction, response, at: now });
     deps.save();
-    return { http: 200, payload: response };
+    return { http: 200, mapped, payload: response };
   }
 
   let journal = [];
@@ -297,7 +323,61 @@ function handleVisaCallback(event, rawBody, headers, deps) {
   store.push({ ...base, card_fingerprint: card.card_fingerprint,
     amount_minor: amountMinor, direction, journal, response, at: now });
   deps.save();
-  return { http: 200, payload: response };
+  return { http: 200, mapped, payload: response };
+}
+
+/*
+ * Entry point: replay window, MLE decrypt (request) and MLE
+ * encrypt (response) around the Superwoman engine. An encrypted
+ * request with no decrypt key, or no server certificate to
+ * encrypt the answer to, fails plain before anything debits.
+ */
+function handleVisaCallback(event, rawBody, headers, deps) {
+  const env = deps.env || process.env;
+  const replay = replayCheck(headers || {});
+  if (!replay.ok) {
+    return { http: 422, payload: { error: replay.error,
+      message: 'Visa message timestamp outside the replay ' +
+        'window. Nothing debited.' } };
+  }
+  const body = unwrap(rawBody);
+  let requestEncrypted = false;
+  let effectiveBody = rawBody;
+  if (encryptedPayload(body)) {
+    requestEncrypted = true;
+    const jwe = body.encryptedData || body.encrypted_data ||
+      body.jwe || body.encryptedPayload;
+    const decrypted = decryptMlePayload(
+      typeof jwe === 'string' ? jwe : '', env);
+    if (!decrypted.ok) {
+      return { http: decrypted.error === 'MLE_NOT_CONFIGURED'
+          ? 503 : 422,
+        payload: { error: decrypted.error,
+          message: 'Encrypted Visa payload could not be opened ' +
+            'with the configured MLE key material. ' +
+            'Nothing debited.' } };
+    }
+    if (!mleConfig(env).encrypt_ready) {
+      return { http: 503, payload: {
+        error: 'MLE_RESPONSE_NOT_CONFIGURED',
+        message: 'MLE server certificate is not configured to ' +
+          'encrypt the answer. Nothing debited.' } };
+    }
+    effectiveBody = decrypted.payload;
+  }
+  const result = handleVisaCallbackInner(
+    event, effectiveBody, headers, deps);
+  if (requestEncrypted && result.http === 200) {
+    const encrypted = encryptMlePayload(result.payload, env);
+    if (!encrypted.ok) {
+      return { http: 503, mapped: result.mapped, payload: {
+        error: encrypted.error,
+        message: 'MLE answer could not be encrypted.' } };
+    }
+    return { http: 200, mapped: result.mapped,
+      payload: { encryptedData: encrypted.jwe } };
+  }
+  return result;
 }
 
 module.exports = { VISA_EVENTS, visaConfig, handleVisaCallback };
