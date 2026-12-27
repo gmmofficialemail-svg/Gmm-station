@@ -18,6 +18,27 @@ test('default: manual download, nothing configured to submit, no secrets in view
   assert.equal(v.configured, false);
   assert.equal(v.adapters.paypal_capability_only.paypal_authority, false);
   assert.equal(v.adapters.paypal_capability_only.submits, false);
+  // Unit/PayPal/Stripe replaced by architecture slots: never
+  // selectable, never configured, UNIT_* env selects nothing.
+  for (const id of ['unit_ach', 'paypal_capability_only']) {
+    assert.equal(v.adapters[id].replaced_by_architecture, true, id);
+    assert.equal(v.adapters[id].selectable, false, id);
+    assert.equal(v.adapters[id].configured, false, id);
+    assert.ok(!v.allowed_adapters.includes(id), id);
+    const sel = welcomeRailView(
+      { GMM_WELCOME_RAIL_ADAPTER: id, UNIT_API_TOKEN: 'x' });
+    assert.equal(sel.selected_adapter, null, id);
+    assert.equal(sel.selection_invalid, true, id);
+    assert.equal(sel.selection_replaced_by_architecture, true, id);
+    assert.equal(sel.configured, false, id);
+  }
+  const legacyUnit = welcomeRailView({ UNIT_API_TOKEN: 'x',
+    UNIT_ENVIRONMENT: 'live' });
+  assert.equal(legacyUnit.selected_adapter, null);
+  assert.equal(legacyUnit.selection_replaced_by_architecture, true);
+  assert.equal(legacyUnit.configured, false);
+  assert.equal(welcomeRailView({ GMM_WELCOME_RAIL_ADAPTER: 'stripe' })
+    .selection_invalid, true);
   assert.equal(v.adapters.ach_nacha_sftp.transport_implemented, true);
   assert.throws(() => buildRailSubmission({}, packet),
     /WELCOME_RAIL_ADAPTER_NOT_CONFIGURED/);

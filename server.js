@@ -8144,6 +8144,20 @@ function steelHighRiskGate(req, res, action, body = {}) {
   }
   return true;
 }
+// Map slots 13/20: public health output is minimal; private
+// diagnostics require authorization. This boolean check lets the
+// root route serve the detailed readiness document only to a
+// caller already authorized by workload identity or owner PIN
+// session, without sending an error response to public callers.
+function isAuthorizedRequest(req) {
+  const expected = process.env.GMM_WORKLOAD_IDENTITY;
+  if (!expected) return false;
+  const match = /^Bearer\s+(.+)$/.exec(req.headers.authorization || '');
+  if (!match) return false;
+  const presented = match[1].trim();
+  return tokenMatches(presented, expected) ||
+    pinSessionValid(presented);
+}
 function authorize(req, res) {
   const ip = clientIp(req);
   const now = Date.now();
@@ -17556,6 +17570,15 @@ const server = http.createServer(async (req, res) => {
       return handleApkDownload(req, res, 1049);
     }
     if (req.method === 'GET' && pathname === '/') {
+      // Public root is minimal (map slots 13/20): service, status
+      // and build marker only. Detailed readiness, persistence,
+      // carrier, card and download diagnostics below are private
+      // and served only to an authorized caller (workload identity
+      // or owner PIN session). /healthz stays { ok: true }.
+      if (!isAuthorizedRequest(req)) {
+        return sendJson(res, 200, { service: SERVICE_NAME,
+          status: 'ok', build: BUILD });
+      }
       return sendJson(res, 200, { service: SERVICE_NAME, status: 'ok', build: BUILD,
         app_download: { version: 1051,
           url: '/download/superwoman-gmm-1051.apk',
@@ -17609,6 +17632,7 @@ const server = http.createServer(async (req, res) => {
         circulation: { endpoint: 'GET /v1/superwoman/circulation',
           architectures_placed: 31, brain: 'Superwoman',
           heart: 'gmm_ledger_inside_welcome_external_bank_outside',
+          station_mappings_preserved: 15,
           arms_workers_remaining: 14,
           arms_collecting_now: armsView().collecting_now,
           cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger' },

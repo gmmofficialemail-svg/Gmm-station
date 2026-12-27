@@ -31,6 +31,7 @@ test('arms: 14 workers, 90 grab / 90 rest, staggered so circulation never stops'
     const arms = armsView(at);
     assert.equal(arms.workers_remaining, 14);
     assert.equal(arms.stations_original, 15);
+    assert.equal(arms.station_mappings_preserved, 15);
     assert.equal(arms.converted_to_welcome, 1);
     assert.equal(arms.arms.length, 14);
     assert.ok(arms.collecting_now >= 5, 'some arms always collecting');
@@ -71,9 +72,11 @@ test.before(async () => {
 test.after(() => server.close());
 
 test('v45 live wiring: root circulation summary, auth-gated endpoint, normal app', async () => {
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/', { headers:
+    { Authorization: 'Bearer test-identity-value' } })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.circulation.architectures_placed, 31);
+  assert.equal(root.circulation.station_mappings_preserved, 15);
   assert.equal(root.circulation.arms_workers_remaining, 14);
   assert.ok(root.circulation.arms_collecting_now >= 5);
   const unauth = await fetch(base + '/v1/superwoman/circulation');

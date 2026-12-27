@@ -5,8 +5,9 @@
  * Welcome to Any and Everything Banking is the outside external
  * bank in the pathway out. This module is the connection from
  * Welcome to the outside carrier that actually transmits to the
- * receiving bank (ODFI Nacha HTTPS/SFTP, Unit ACH underneath
- * Welcome, RTP, FedNow, wire, or an external generic bank API).
+ * receiving bank (ODFI Nacha HTTPS/SFTP, RTP, FedNow, wire,
+ * or an external generic bank API). Unit/PayPal/Stripe are
+ * replaced by architecture slots and are never carriers.
  *
  * Truth rules, fail-closed:
  * - Her own services (gmm-station, superwoman-gmm-api, public
@@ -14,8 +15,8 @@
  *   pointing at her own station are internal acceptance only.
  * - Configured is not connected. Connected requires a bound
  *   handshake answer from the carrier itself (signed probe echo
- *   for HTTPS carriers, customer+deposit-account fetch for
- *   Unit, pinned-host SFTP listing for SFTP), fresh, and bound
+ *   for HTTPS carriers, pinned-host SFTP listing for SFTP),
+ *   fresh, and bound
  *   to the current adapter + endpoint host fingerprint.
  * - A handshake moves no money and claims no destination
  *   credit. Settlement funding is claimed only when the carrier
@@ -33,7 +34,7 @@ const { resolveWelcomeRail, isOwnServiceUrl, validateRailUrl,
   require('./welcome-rail-adapters.js');
 
 const CARRIER_ADAPTER_IDS = Object.freeze([
-  'ach_nacha_https', 'ach_nacha_sftp', 'unit_ach',
+  'ach_nacha_https', 'ach_nacha_sftp',
   'generic_bank_api', 'venmo_ach_direct_deposit',
   'rtp_https', 'fednow_https', 'wire_https']);
 const HANDSHAKE_FRESH_MS = 24 * 60 * 60 * 1000;
@@ -188,7 +189,7 @@ function carrierConnectionView(env = {}, persisted = null,
             'connection to the receiving bank. Configure ONE ' +
             'carrier with values it issued (names in options: ' +
             'ODFI Nacha HTTPS/SFTP + ODFI-issued company ID, ' +
-            'Unit live under Welcome, RTP/FedNow/wire, or an ' +
+            'RTP/FedNow/wire, or an ' +
             'external bank API) plus a funded Welcome ' +
             'settlement account. Code cannot manufacture ' +
             'carrier approval, issued credentials, or ' +

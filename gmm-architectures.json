@@ -13,14 +13,15 @@
     "no_institution_behind_or_instead_of_welcome": true,
     "pin_not_sign_in": true,
     "no_silent_implementation": true,
-    "builder_cannot_self_approve_high_risk": true
+    "builder_cannot_self_approve_high_risk": true,
+    "unit_paypal_stripe_replaced_by_architectures": true
   },
   "model": {
     "gmm": "inside; processes after stations fund",
     "superwoman": "controls everything; authorizes and executes; sends or chooses",
     "welcome": "Welcome to Any and Everything Banking; outside; external bank in the pathway out; sole prop/DBA; not a designated bank; not interface-only; holds GMM money and sends out to the destination; external evidence approver by URL, no allowlist",
     "route": "GMM inside -> Welcome to Any and Everything Banking outside -> destination",
-    "stations": "passive-income arms; grab 90 minutes, rest 90, collect to ledger; 14 station workers remain after Welcome promotion"
+    "stations": "15 station-to-ledger mappings preserved (map slot 15); 14 working arms grab 90 minutes, rest 90, collect to ledger; 1 mapping is Welcome outside"
   },
   "capability_areas_from_enforcement_package": [
     {
@@ -122,7 +123,7 @@
     {
       "id": "01",
       "name": "Increase Superwoman architecture",
-      "purpose": "Account, ledger, payment, control, reconciliation and recovery capabilities inside GMM",
+      "purpose": "GMM banking/provider and account capability slot. Increase is a legacy registry label only, not a provider or authority to substitute another provider.",
       "module": "increase-capabilities.js",
       "under": "Superwoman"
     },
@@ -191,7 +192,7 @@
     },
     {
       "id": "11",
-      "name": "Superwoman architecture — delivery, webhooks and lifecycle",
+      "name": "Superwoman architecture \u2014 delivery, webhooks and lifecycle",
       "purpose": "Delivery lifecycle, webhooks, status and verified evidence",
       "module": "Superwoman API deliveries + payouts/deliver (internal-external joined); webhooks.js",
       "under": "Superwoman"

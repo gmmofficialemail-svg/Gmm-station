@@ -45,11 +45,13 @@ services:
       - key: GMM_STATE_ENCRYPTION_KEY
         sync: false
       # Welcome rail adapters (v38): names only, values set in
-      # Render env. GMM_WELCOME_RAIL_ADAPTER selects manual_nacha_
-      # download (default, server submits nothing), ach_nacha_https,
-      # generic_bank_api, venmo_ach_direct_deposit, unit_ach (Unit
-      # rail underneath Welcome; Welcome remains external bank in pathway out),
-      # or paypal_capability_only (never submits). URLs must be public HTTPS;
+      # Render env. GMM_WELCOME_RAIL_ADAPTER selects ONE route:
+      # manual_nacha_download (default, server submits nothing),
+      # ach_nacha_https, ach_nacha_sftp, generic_bank_api,
+      # venmo_ach_direct_deposit (Venmo recipient destination
+      # only), rtp_https, fednow_https or wire_https. Unit,
+      # PayPal and Stripe are replaced by architecture slots and
+      # are NOT selectable. URLs must be public HTTPS;
       # HMAC signs timestamp.body. Unset = packet-ready Nacha
       # download, never submitted/settled. Legacy GMM_OUTSIDE_
       # DISPATCH_* map to generic_bank_api. Loopback test opt-in is
@@ -86,6 +88,10 @@ services:
         sync: false
       - key: GMM_OUTSIDE_DISPATCH_TIMEOUT_MS
         sync: false
+      # UNIT_* below are legacy/replaced-by-architecture: do not
+      # set them; remove any existing values from Render. They
+      # are declared only so legacy config is recognized and
+      # fails closed. Same for any PayPal/Stripe provider keys.
       - key: UNIT_ENVIRONMENT
         sync: false
       - key: UNIT_API_TOKEN
@@ -97,8 +103,8 @@ services:
       - key: UNIT_WEBHOOK_SECRET
         sync: false
       # Backend-ops: generic/ACH rail status polling template
-      # ({reference}/{ack_reference}), public origin for Unit
-      # webhook registration, rotating local backup tuning.
+      # ({reference}/{ack_reference}), public origin,
+      # rotating local backup tuning.
       - key: GMM_WELCOME_RAIL_STATUS_URL
         sync: false
       # Welcome carrier connection (v59): optional probe URL

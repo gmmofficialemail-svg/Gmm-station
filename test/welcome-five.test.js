@@ -168,7 +168,7 @@ test('step1-2 manual default: packet-ready not submitted, authorization bound, e
   assert.equal(welcomeAcct().balance_minor, before - 10000);
 });
 
-test('step1 explicit unit partial config blocks before reserve with exact missing names', async () => {
+test('step1 legacy unit env replaced by architectures blocks before reserve', async () => {
   clearRailEnv();
   process.env.UNIT_API_TOKEN = 'mock-token';
   const before = welcomeAcct().balance_minor;
@@ -179,8 +179,7 @@ test('step1 explicit unit partial config blocks before reserve with exact missin
     account_number: '444555666777',
     idempotency_key: 'five-unit-partial-001' });
   assert.equal(st, 409);
-  assert.equal(j.error, 'UNIT_RAIL_NOT_CONFIGURED');
-  assert.ok(JSON.stringify(j).includes('UNIT_ENVIRONMENT'));
+  assert.equal(j.error, 'WELCOME_RAIL_ADAPTER_INVALID');
   assert.ok(!JSON.stringify(j).includes('mock-token'));
   assert.equal(welcomeAcct().balance_minor, before);
   assert.equal(srv._records().length, recordsBefore);
@@ -265,7 +264,7 @@ test('steps 3-5 generic loopback rail: bound ack accepted, bound evidence settle
   } finally { mock.close(); clearRailEnv(); }
 });
 
-test('unit rail under Welcome: Pending not accepted, status Sent accepted, webhook Returned releases reserve', async () => {
+test('unit replaced by architectures: selection fails closed, no reserve, no Unit call', async () => {
   clearRailEnv();
   Object.assign(process.env, { GMM_WELCOME_RAIL_ADAPTER: 'unit_ach',
     UNIT_ENVIRONMENT: 'sandbox', UNIT_API_TOKEN: 'mock-token',
@@ -279,49 +278,14 @@ test('unit rail under Welcome: Pending not accepted, status Sent accepted, webho
     recipient_name: 'Dest Person', routing_number: '021000021',
     account_number: '444555666777',
     idempotency_key: 'five-unit-001' });
-  assert.equal(st, 200);
-  assert.equal(j.status, 'submitted_pending_rail_acceptance');
-  assert.equal(j.welcome_dispatch.rail_adapter, 'unit_ach');
-  assert.equal(j.welcome_dispatch.rail_under_welcome, true);
-  assert.equal(j.welcome_dispatch.rail_accepted, false);
-  assert.equal(j.external_settled, false);
-  assert.equal(j.destination_credited_minor, 0);
-  assert.equal(welcomeAcct().balance_minor, before - 7000);
+  // Unit/PayPal/Stripe are replaced by architecture slots: the
+  // selection is invalid, blocked before any reserve, and no
+  // Unit endpoint is ever called. No settlement is claimed.
+  assert.notEqual(st, 200);
+  assert.notEqual(j.external_settled, true);
+  assert.equal(welcomeAcct().balance_minor, before);
+  assert.equal(unitHits.length, 0);
   assert.ok(!JSON.stringify(j).includes('mock-token'));
-  unitPaymentStatus = 'Sent';
-  const [sst, sj] = await post(
-    '/v1/superwoman/welcome-send-out/status',
-    { idempotency_key: 'five-unit-001' });
-  assert.equal(sst, 200);
-  assert.equal(sj.status, 'submitted_pending_destination_credit');
-  assert.equal(sj.welcome_dispatch.rail_accepted, true);
-  assert.equal(sj.external_settled, false);
-  // Webhook: bad signature refused, signed Returned releases exact.
-  const payload = JSON.stringify({ data: [{ id: 'evt-unit-1',
-    type: 'event', attributes: { eventType: 'payment.returned',
-      status: 'Returned', amount: 7000 },
-    relationships: { payment: { data: { id: 'pay-mock-1' } } } }] });
-  let r = await realFetch(base +
-    '/v1/superwoman/welcome-unit-webhook', { method: 'POST',
-      headers: { 'Content-Type': 'application/json',
-        'x-unit-signature': 'bad' }, body: payload });
-  assert.equal(r.status, 401);
-  const sig = crypto.createHmac('sha1', 'mock-webhook-secret')
-    .update(payload).digest('base64');
-  r = await realFetch(base + '/v1/superwoman/welcome-unit-webhook',
-    { method: 'POST', headers: { 'Content-Type': 'application/json',
-        'x-unit-signature': sig }, body: payload });
-  assert.equal(r.status, 200);
-  const wj = await r.json();
-  assert.equal(wj.applied, true);
-  assert.equal(wj.results[0].status, 'returned_reserve_released');
-  assert.equal(welcomeAcct().balance_minor, before);
-  r = await realFetch(base + '/v1/superwoman/welcome-unit-webhook',
-    { method: 'POST', headers: { 'Content-Type': 'application/json',
-        'x-unit-signature': sig }, body: payload });
-  const dup = await r.json();
-  assert.equal(dup.results[0].duplicate, true);
-  assert.equal(welcomeAcct().balance_minor, before);
   clearRailEnv();
 });
 

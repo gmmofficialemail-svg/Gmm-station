@@ -57,7 +57,8 @@ test('unlock attempts nothing without institution, names missing',
     // No institution named: no package fabricated.
     assert.equal(uj.carrier_destination_access.requests_total,
       0);
-    const root = await (await fetch(base + '/')).json();
+    const root = await (await fetch(base + '/', { headers:
+      { Authorization: 'Bearer test-identity-value' } })).json();
     assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
     assert.equal(root.readiness.carrier_outgoing_rail_access
       .established, false);

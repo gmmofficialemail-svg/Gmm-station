@@ -8,8 +8,11 @@
  * Welcome to a real rail. It never claims delivery: `submitted`
  * requires a bound acknowledgement (see validateRailAck), and
  * destination credit / settled still requires bound destination
- * evidence elsewhere. PayPal is capability-source only: its adapter
- * refuses submission by construction (paypal_authority: false).
+ * evidence elsewhere. Unit, PayPal and Stripe are replaced by
+ * GMM architecture slots (map slot 02 No payment processor; slots
+ * 08-14, 29, 30): their adapters are not selectable and never
+ * submit. Venmo is a recipient destination only, reached by ACH
+ * to the recipient's direct-deposit numbers, never a processor.
  *
  * No secret values are returned by any view function: env NAMES and
  * missing-name lists only. Full account numbers appear only in the
@@ -35,7 +38,17 @@ const ADAPTER_IDS = Object.freeze([
   'paypal_capability_only',
 ]);
 
-// Unit is ONLY an ACH rail/capability underneath Welcome. Welcome to
+// Replaced by architecture slots: kept in the registry only so
+// legacy records/config are recognized and fail closed. They are
+// never selectable as the outgoing route (see selectAdapterId).
+const REPLACED_BY_ARCHITECTURE_ADAPTERS = Object.freeze([
+  'unit_ach', 'paypal_capability_only']);
+const SELECTABLE_ADAPTER_IDS = Object.freeze(ADAPTER_IDS.filter(
+  (id) => !REPLACED_BY_ARCHITECTURE_ADAPTERS.includes(id)));
+
+// Legacy Unit env names, recognized only to report them as
+// replaced-by-architecture; they no longer select or configure
+// an outgoing route. Welcome to
 // Any and Everything Banking remains the external bank in the pathway out (not a designated bank, not interface-only) identity
 // that holds GMM money and sends; Unit never replaces that identity,
 // and no Unit value (token/customer/deposit/webhook secret) is ever
@@ -93,23 +106,20 @@ const ADAPTERS = Object.freeze({
       'Nothing is submitted by this server in this mode.',
   }),
   unit_ach: Object.freeze({
-    label: 'Unit ACH rail underneath Welcome (Welcome remains ' +
-      'the external bank in the pathway out)',
-    submits: true,
+    label: 'Unit (replaced by GMM architecture slots; not selectable)',
+    submits: false,
+    replaced_by_architecture: true,
     rail_under_welcome: true,
     external_bank_identity:
       'welcome_to_any_and_everything_banking',
     required: [...UNIT_ENV_NAMES],
     optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
     body: 'JSON:API counterparty + achPayment (Credit)',
-    exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=unit_ach and ' +
-      'UNIT_ENVIRONMENT (sandbox or live), UNIT_API_TOKEN, ' +
-      'UNIT_CUSTOMER_ID, UNIT_DEPOSIT_ACCOUNT_ID and ' +
-      'UNIT_WEBHOOK_SECRET from a Unit account approved for ACH ' +
-      'origination, with the Welcome deposit account funded. ' +
-      'Unit is the rail underneath Welcome; Welcome stays the ' +
-      'external bank. Code cannot grant Unit approval, a ' +
-      'customer, a deposit account, or funding.',
+    exact_next_step: 'Unit is replaced by GMM architecture ' +
+      'slots and is not selectable. UNIT_* env values are ' +
+      'ignored for route selection; remove them from Render. ' +
+      'External credit still requires recipient-institution ' +
+      'evidence and is not claimed by internal architecture.',
   }),
   ach_nacha_https: Object.freeze({
     label: 'ACH/Nacha file submission to ODFI/bank HTTPS file endpoint',
@@ -219,15 +229,17 @@ const ADAPTERS = Object.freeze({
       'reference) is submission only, credit only on bound evidence.',
   }),
   paypal_capability_only: Object.freeze({
-    label: 'PayPal capability source only (never a dispatch rail)',
+    label: 'PayPal (replaced by GMM architecture slots; ' +
+      'recipient destination only, never a dispatch rail)',
     submits: false,
+    replaced_by_architecture: true,
     paypal_authority: false,
     required: [],
     optional: [],
-    exact_next_step: 'No env connects PayPal as a rail: PayPal ' +
-      'capabilities are copycatted inside GMM/Welcome, PayPal holds ' +
-      'no money and does no payouts for GMM. Selecting this adapter ' +
-      'submits nothing; use an ACH/generic rail or manual download.',
+    exact_next_step: 'PayPal is replaced by GMM architecture ' +
+      'slots and is not selectable as a rail or processor. ' +
+      'PayPal may only be a recipient destination. Internal ' +
+      'architecture does not claim external settlement.',
   }),
 });
 
@@ -394,7 +406,9 @@ function adapterConfig(id, env = {}) {
         if (!missing.includes(name)) missing.push(name);
     }
   }
-  const configured = !!spec.submits && missing.length === 0;
+  const configured = !!spec.submits &&
+    !REPLACED_BY_ARCHITECTURE_ADAPTERS.includes(id) &&
+    missing.length === 0;
   return { id, spec, url, url_env_name: urlEnvName, url_valid: urlValid,
     loopback_local_test_only: loopback, signingKey, bearerToken,
     unit, sftp: typeof sftp !== 'undefined' ? sftp : null,
@@ -411,8 +425,9 @@ function adapterConfig(id, env = {}) {
 // receiving bank. A submission URL pointing back at that rail is
 // internal acceptance only, never external submission. External
 // origination exists only when a real outside transport is
-// configured (ODFI Nacha HTTPS/SFTP, Unit under Welcome, RTP,
-// FedNow, wire, or a generic bank API that is not her own station).
+// configured (ODFI Nacha HTTPS/SFTP, RTP, FedNow, wire, or a
+// generic bank API that is not her own station). Unit/PayPal/
+// Stripe are replaced by architecture slots, never transports.
 const OWN_SERVICE_HOSTS = new Set([
   'gmm-station.onrender.com', 'superwoman-gmm-api.onrender.com']);
 function isOwnServiceUrl(url, env = {}) {
@@ -434,7 +449,7 @@ function isOwnStationRailUrl(url, env = {}) {
   return isOwnServiceUrl(url, env);
 }
 function externalOriginationView(env = {}) {
-  const externalIds = ['unit_ach', 'ach_nacha_https',
+  const externalIds = ['ach_nacha_https',
     'ach_nacha_sftp', 'rtp_https', 'fednow_https', 'wire_https'];
   const configured = externalIds.filter((id) => {
     const c = adapterConfig(id, env);
@@ -465,7 +480,7 @@ function externalOriginationView(env = {}) {
       : 'No external origination transport is configured. ' +
         'Welcome rail acceptance inside the station does not ' +
         'reach the receiving bank. Configure an ODFI Nacha ' +
-        'HTTPS/SFTP endpoint (or Unit/RTP/FedNow/wire under ' +
+        'HTTPS/SFTP endpoint (or RTP/FedNow/wire under ' +
         'Welcome) with issued auth and a funded Welcome ' +
         'settlement account; code cannot manufacture ODFI ' +
         'acceptance or settlement funds.',
@@ -475,12 +490,17 @@ function externalOriginationView(env = {}) {
 function selectAdapterId(env = {}) {
   const wanted = String(env.GMM_WELCOME_RAIL_ADAPTER || '').trim()
     .toLowerCase();
-  if (wanted) return ADAPTER_IDS.includes(wanted) ? wanted : null;
-  // Any Unit env present selects the Unit rail so a partial Unit
-  // config fails closed with exact missing names instead of
-  // silently falling back to manual.
+  // Unit/PayPal (and Stripe, which has no adapter here) are
+  // replaced by architecture slots: selecting one is invalid and
+  // fails closed before any reserve. UNIT_* env alone no longer
+  // selects anything.
+  if (wanted) return SELECTABLE_ADAPTER_IDS.includes(wanted)
+    ? wanted : null;
+  // Legacy UNIT_* env with no explicit selectable adapter is a
+  // replaced-by-architecture configuration: fail closed instead
+  // of silently falling back to a manual packet reserve.
   if (UNIT_ENV_NAMES.some((n) => String(env[n] || '').trim()))
-    return 'unit_ach';
+    return null;
   // Any rail-specific env present selects that rail so a partial
   // config fails closed with exact missing names instead of
   // silently falling back to manual (which submits nothing).
@@ -538,6 +558,9 @@ function resolveWelcomeRail(env = process.env) {
               'POST /v1/superwoman/welcome-unit-webhook',
             webhook_signature:
               'hmac_sha1_raw_body_base64_x_unit_signature' } : {}),
+      ...(REPLACED_BY_ARCHITECTURE_ADAPTERS.includes(id)
+        ? { replaced_by_architecture: true, selectable: false }
+        : { selectable: true }),
       exact_next_step: c.spec.exact_next_step,
     };
   }
@@ -546,7 +569,15 @@ function resolveWelcomeRail(env = process.env) {
     selected_adapter: selectedId,
     selection_env_name: 'GMM_WELCOME_RAIL_ADAPTER',
     selection_invalid: selectedId === null,
-    allowed_adapters: [...ADAPTER_IDS],
+    selection_replaced_by_architecture:
+      REPLACED_BY_ARCHITECTURE_ADAPTERS.includes(
+        String(env.GMM_WELCOME_RAIL_ADAPTER || '').trim()
+          .toLowerCase()) ||
+      (!String(env.GMM_WELCOME_RAIL_ADAPTER || '').trim() &&
+        UNIT_ENV_NAMES.some((n) => String(env[n] || '').trim())),
+    replaced_by_architecture_adapters:
+      [...REPLACED_BY_ARCHITECTURE_ADAPTERS],
+    allowed_adapters: [...SELECTABLE_ADAPTER_IDS],
     // `configured` = the selected adapter can actually submit now.
     // Manual/PayPal/SFTP-config-only never report configured.
     configured: !!(selected && selected.configured),
@@ -1079,7 +1110,8 @@ function submitSftpNacha({ env = {}, packet, execImpl } = {}) {
   });
 }
 
-module.exports = { ADAPTER_IDS, ADAPTERS, ACK_CONTRACT,
+module.exports = { ADAPTER_IDS, SELECTABLE_ADAPTER_IDS,
+  REPLACED_BY_ARCHITECTURE_ADAPTERS, ADAPTERS, ACK_CONTRACT,
   UNIT_ENV_NAMES, UNIT_BASE_URLS, nachaCompanyIdGate,
   resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   isOwnStationRailUrl, isOwnServiceUrl, externalOriginationView,

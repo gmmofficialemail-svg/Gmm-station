@@ -3486,7 +3486,7 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
   const welcome = coll.accounts.find((x) =>
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 200000; delete welcome.welcome_capability;
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/', { headers: auth })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.direct_ready, true);
   let res = await fetch(base + '/v1/superwoman/welcome-routing-account',
@@ -3649,7 +3649,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
 
 
 test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/', { headers: auth })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
@@ -4088,7 +4088,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
 });
 
 test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gates', async () => {
-  let res = await fetch(base + '/');
+  let res = await fetch(base + '/', { headers: auth });
   let j = await res.json();
   assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.dashboard.page, 'GET /superwoman/dashboard');
@@ -4191,7 +4191,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
 });
 
 test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async () => {
-  let res = await fetch(base + '/');
+  let res = await fetch(base + '/', { headers: auth });
   let j = await res.json();
   assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.blueprint.json, 'GET /v1/superwoman/blueprint-v36');
@@ -4491,7 +4491,7 @@ test('v36 phone alias: all 21 sections GET, guards exact', async () => {
     'invoices', 'payment-links', 'contacts', 'notifications',
     'statements', 'disputes', 'refunds', 'recurring', 'savings',
     'settings', 'security', 'help'];
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/', { headers: auth })).json();
   assert.equal(root.blueprint.phone_section_alias,
     'GET/POST /v1/superwoman/blueprint-v36/{section}');
   assert.deepEqual(root.blueprint.phone_sections, sections);
@@ -5243,7 +5243,7 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
 });
 
 test('v38 catalog + identity: all external capabilities route through Welcome', async () => {
-  const root = await (await fetch(base + '/')).json();
+  const root = await (await fetch(base + '/', { headers: auth })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.welcome_identity.role, 'external_account');
   assert.equal(root.welcome_identity.third_party, true);

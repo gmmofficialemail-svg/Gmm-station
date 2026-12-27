@@ -276,7 +276,8 @@ function welcomeSetupReadinessView({ env = {}, build = null,
       'Select and configure ONE rail transport under Welcome ' +
       '(manual_nacha_download default submits nothing). Exact ' +
       'missing env names are in rail_adapters; code cannot grant ' +
-      'bank/Unit approval, funding, or credentials.',
+      'bank approval, funding, or credentials. Unit/PayPal/' +
+      'Stripe are replaced by architecture slots.',
       { selected_rail_adapter: dispatch.selected_rail_adapter || null,
         missing_env_names: dispatch.missing_env_names || [],
         rail_adapters: rail }),
@@ -285,21 +286,18 @@ function welcomeSetupReadinessView({ env = {}, build = null,
       RAIL_STATUS_ENV + ' to the bank status URL template ' +
       '({reference}/{ack_reference}) so outcome-unknown and ' +
       'acked dispatches can be reconciled without reposting. ' +
-      'Unit polls by payment id and needs no status URL.',
+      'Replaced-by-architecture providers need no status URL.',
       { env_names: [RAIL_STATUS_ENV],
         required_for_welcome_send_out: false,
         rail_status: status,
         reconciliation_endpoint:
           'POST /v1/superwoman/welcome-reconciliation/run' }),
-    item('unit_webhook_registered',
-      !!(rail.adapters && rail.adapters.unit_ach &&
-        rail.adapters.unit_ach.configured) && publicBaseValid,
-      'If unit_ach is the rail: set UNIT_* env (names in ' +
-      'rail_adapters.unit_ach), set GMM_PUBLIC_BASE_URL to the ' +
-      'station public HTTPS origin, and register ' +
-      (publicBaseValid ? publicBase.replace(/\/+$/, '') : '<origin>') +
-      '/v1/superwoman/welcome-unit-webhook with Unit. Code ' +
-      'cannot register the webhook or approve the Unit account.',
+    item('unit_webhook_registered', false,
+      'Unit is replaced by GMM architecture slots: no Unit ' +
+      'webhook registration is required or authorized. UNIT_* ' +
+      'env values are ignored for route selection and should ' +
+      'be removed from Render. The legacy webhook endpoint ' +
+      'remains only for in-flight legacy records.',
       { env_names: ['UNIT_ENVIRONMENT', 'UNIT_API_TOKEN',
           'UNIT_CUSTOMER_ID', 'UNIT_DEPOSIT_ACCOUNT_ID',
           'UNIT_WEBHOOK_SECRET', 'GMM_PUBLIC_BASE_URL'],
@@ -308,8 +306,8 @@ function welcomeSetupReadinessView({ env = {}, build = null,
         webhook_url: publicBaseValid
           ? publicBase.replace(/\/+$/, '') +
             '/v1/superwoman/welcome-unit-webhook' : null,
-        required_for_welcome_send_out:
-          dispatch.selected_rail_adapter === 'unit_ach' }),
+        required_for_welcome_send_out: false,
+        replaced_by_architecture: true }),
     item('welcome_evidence_approver_url_configured',
       evidenceGate.welcome_evidence_approver_url_configured,
       'Owner PIN unlock generates Welcome evidence-approver key ' +

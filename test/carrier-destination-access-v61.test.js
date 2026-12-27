@@ -112,7 +112,8 @@ test('package, letter, gates fail closed in module', async () => {
 
 test('endpoints inside only; readiness names gate; no money',
   async () => {
-    const root = await (await fetch(base + '/')).json();
+    const root = await (await fetch(base + '/',
+      { headers: auth() })).json();
     assert.equal(root.build,
       'gmm-carrier-auto-establish-v63');
     assert.ok(root.readiness.blocker_gates.includes(

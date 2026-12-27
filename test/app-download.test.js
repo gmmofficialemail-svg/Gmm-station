@@ -16,8 +16,9 @@ test.before(async () => {
   base = 'http://127.0.0.1:' + server.address().port;
 });
 test.after(() => server.close());
-test('root advertises 1051 and download bytes match sha256', async () => {
-  const root = await (await fetch(base + '/')).json();
+test('authorized root advertises 1051 and download bytes match sha256', async () => {
+  const root = await (await fetch(base + '/', { headers:
+    { Authorization: 'Bearer test-identity-value' } })).json();
   assert.equal(root.app_download.version, 1051);
   assert.equal(root.app_download.url, '/download/superwoman-gmm-1051.apk');
   const r = await fetch(base + root.app_download.url);
