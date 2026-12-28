@@ -7754,7 +7754,9 @@ function loadState() {
     return { records: Array.isArray(parsed.records) ? parsed.records : [], collections: coll,
       processedEvents: Array.isArray(parsed.processed_events) ? parsed.processed_events.slice(-5000) : [],
       accountIdentity: (parsed.account_identity && typeof parsed.account_identity === 'object')
-        ? parsed.account_identity : null };
+        ? parsed.account_identity : null,
+      ownerPinRecord: (parsed.owner_pin && typeof parsed.owner_pin.pin_hash === 'string' &&
+        parsed.owner_pin.pin_hash.startsWith('scrypt$')) ? parsed.owner_pin : null };
   } catch (e) {
     if (e && e.code !== 'ENOENT') {
       try { fs.renameSync(DATA_FILE, DATA_FILE + '.corrupt-' + Date.now()); } catch {}
@@ -7768,6 +7770,8 @@ const loadedState = loadState();
 let records = loadedState.records;
 let collections = loadedState.collections;
 let accountIdentityRegistry = loadedState.accountIdentity;
+// Owner PIN set/changed in the app (scrypt hash only, never the PIN).
+let ownerPinRecord = loadedState.ownerPinRecord || null;
 let processedEvents = loadedState.processedEvents || [];
 // Synchronous atomic save before any success response: a crash/restart must
 // not lose a settlement the app was told about. Full card/account values are
@@ -7788,7 +7792,7 @@ function saveRecords() {
   const tmp = DATA_FILE + '.tmp-' + process.pid;
   const fd = fs.openSync(tmp, 'w', 0o600);
   try {
-    fs.writeSync(fd, JSON.stringify({ records, collections, account_identity: accountIdentityRegistry, processed_events: processedEvents.slice(-5000) }, null, 2));
+    fs.writeSync(fd, JSON.stringify({ records, collections, account_identity: accountIdentityRegistry, owner_pin: ownerPinRecord, processed_events: processedEvents.slice(-5000) }, null, 2));
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, DATA_FILE);
@@ -7817,7 +7821,7 @@ async function restoreStateSyncIfLocalEmpty() {
       ? fs.readFileSync(DATA_FILE, 'utf8').trim() : '';
     const parsed = local ? JSON.parse(local) : null;
     const hasLocal = parsed && ((parsed.records || []).length ||
-      parsed.account_identity);
+      parsed.account_identity || parsed.owner_pin);
     if (hasLocal) { scheduleStateSync(); return; }
     const r = await syncPull(welcomeInsideConfigEnv());
     if (r && r.ok && r.plaintext) {
@@ -7911,8 +7915,15 @@ function pinSessionValid(token) {
     .update(payload).digest('base64url');
   return tokenMatches(parts[3], sig);
 }
+// PIN set in the app (owner_pin record) wins over GMM_OWNER_PIN_HASH
+// provisioning, so an in-app PIN change takes effect without touching
+// Render settings.
+function ownerPinMaterial() {
+  return (ownerPinRecord && ownerPinRecord.pin_hash) ||
+    process.env.GMM_OWNER_PIN_HASH || '';
+}
 function ownerPinMatches(pin) {
-  const hashEnv = process.env.GMM_OWNER_PIN_HASH || '';
+  const hashEnv = ownerPinMaterial();
   if (hashEnv) {
     const parts = hashEnv.split('$');
     if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
@@ -7927,7 +7938,97 @@ function ownerPinMatches(pin) {
   return false; // plaintext PIN env removed: hash only
 }
 function pinConfigured() {
-  return !!process.env.GMM_OWNER_PIN_HASH;
+  return !!ownerPinMaterial();
+}
+function persistOwnerPin(pin) {
+  const salt = crypto.randomBytes(16);
+  const now = new Date().toISOString();
+  const prev = ownerPinRecord;
+  ownerPinRecord = { version: 1,
+    pin_hash: 'scrypt$' + salt.toString('base64') + '$' +
+      crypto.scryptSync(String(pin), salt, 32).toString('base64'),
+    created_at: (prev && prev.created_at) || now, updated_at: now };
+  try { saveRecords(); }
+  catch (e) { ownerPinRecord = prev; throw e; }
+}
+function pinRateLimited(ip, now = Date.now()) {
+  const recent = (pinFailures.get(ip) || [])
+    .filter((t) => now - t < 5 * 60_000);
+  pinFailures.set(ip, recent);
+  return recent.length >= 10;
+}
+function pinFail(ip, now = Date.now()) {
+  const recent = (pinFailures.get(ip) || [])
+    .filter((t) => now - t < 5 * 60_000);
+  recent.push(now); pinFailures.set(ip, recent);
+}
+// First-set only: open while no PIN exists (no app-set record and no
+// GMM_OWNER_PIN_HASH). Once a PIN exists, register is closed.
+async function handlePinRegister(req, res) {
+  const ip = clientIp(req);
+  if (pinRateLimited(ip)) {
+    return sendJson(res, 429, { error: 'RATE_LIMITED',
+      message: 'Too many PIN tries. Wait a few minutes.' },
+      { 'Retry-After': '300' });
+  }
+  if (!pinSessionSecret()) {
+    return sendJson(res, 503, { error: 'STATION_NOT_CONFIGURED',
+      message: 'Station is not configured yet.' });
+  }
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const pin = String(body.pin || '');
+  if (pinConfigured()) {
+    pinFail(ip);
+    return sendJson(res, 409, { error: 'PIN_ALREADY_SET',
+      message: 'Your PIN is already set. Unlock with that PIN.' });
+  }
+  if (!/^\d{4,12}$/.test(pin)) {
+    pinFail(ip);
+    return sendJson(res, 422, { error: 'PIN_INVALID',
+      message: 'PIN needs 4 to 12 digits.' });
+  }
+  try { persistOwnerPin(pin); }
+  catch { return sendJson(res, 500, { error: 'PIN_NOT_SAVED',
+    message: 'PIN could not be saved. Try again.' }); }
+  pinFailures.delete(ip);
+  return sendJson(res, 201, { registered: true, unlocked: true,
+    ...issuePinSession(), build: BUILD });
+}
+// Change requires an owner PIN session and the current PIN.
+async function handlePinChange(req, res) {
+  if (!authorize(req, res)) return;
+  if (req._auth_kind !== 'owner_pin_session') {
+    return sendJson(res, 403, { error: 'OWNER_UNLOCK_REQUIRED',
+      message: 'Unlock with your PIN first.' });
+  }
+  const ip = clientIp(req);
+  if (pinRateLimited(ip)) {
+    return sendJson(res, 429, { error: 'RATE_LIMITED',
+      message: 'Too many PIN tries. Wait a few minutes.' },
+      { 'Retry-After': '300' });
+  }
+  let body;
+  try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
+  const currentPin = String(body.current_pin || '');
+  const newPin = String(body.new_pin || '');
+  if (!/^\d{4,12}$/.test(newPin)) {
+    return sendJson(res, 422, { error: 'PIN_INVALID',
+      message: 'New PIN needs 4 to 12 digits.' });
+  }
+  if (!/^\d{4,12}$/.test(currentPin) || !ownerPinMatches(currentPin)) {
+    pinFail(ip);
+    return sendJson(res, 401, { error: 'PIN_NOT_ACCEPTED',
+      message: 'Current PIN not accepted.' });
+  }
+  try { persistOwnerPin(newPin); }
+  catch { return sendJson(res, 500, { error: 'PIN_NOT_SAVED',
+    message: 'PIN could not be saved. Nothing changed.' }); }
+  pinFailures.delete(ip);
+  return sendJson(res, 200, { changed: true, unlocked: true,
+    ...issuePinSession(), build: BUILD });
 }
 
 // Simple owner money access: unlock -> see money -> amount/destination ->
@@ -18055,6 +18156,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/v1/welcome/architecture-slots') { if (!authorize(req, res)) return; const view = welcomeArchitectureSlotsView(); return sendJson(res, view.filled_inside_app ? 200 : 404, { build: BUILD, ...view }); }
     if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); if (!view.configured) return sendJson(res, 404, { error: 'WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED', build: BUILD, ...view, exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app.' }); return sendJson(res, 200, { build: BUILD, ...view }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/pin-register') { return await handlePinRegister(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/pin-change') { return await handlePinChange(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/my-money') { return await handleMyMoney(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/send') { return await handleMyMoneySend(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/my-money/card-details') { return await handleMyMoneyCardDetails(req, res); }
