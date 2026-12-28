@@ -178,15 +178,20 @@ export function createDestinationEndpoints({
 
     const payloadHash = createHash('sha256').update(String(rawBody ?? '')).digest('hex');
     const existing = store.get(body.idempotency_key);
-    if (existing && existing.status === 'delivered') {
+    if (existing) {
       if (existing.payloadHash !== payloadHash) {
         return response(409, { accepted: false, error: 'DESTINATION_ENDPOINT_IDEMPOTENCY_CONFLICT', status: 'not_sent' });
       }
-      return response(200, { ...boundBody(existing, existing.status),
-        reason: existing.reason, external_delivery: true,
-        duplicate: true });
+      // A key identifies one dispatch attempt, not a retry loop. Replay
+      // its recorded state for every duplicate, including failed and
+      // outcome-unknown attempts. Never dispatch twice under one key.
+      return response(existing.status === 'processing' ? 202 : 200, {
+        ...boundBody(existing, existing.status),
+        reason: existing.reason,
+        external_delivery: existing.status === 'delivered',
+        duplicate: true,
+      });
     }
-    store.delete(body.idempotency_key); // not-delivered retry re-executes
 
     const record = {
       kind,
@@ -200,10 +205,15 @@ export function createDestinationEndpoints({
       internalReference: `gmm-endpoint-${kind}-` +
         createHash('sha256').update(body.idempotency_key).digest('hex').slice(0, 16).toLowerCase(),
       payloadHash,
-      status: 'failed',
-      reason: null,
+      status: 'processing',
+      reason: 'DESTINATION_ENDPOINT_DISPATCH_IN_PROGRESS',
       createdAt: new Date().toISOString(),
     };
+
+    // Persist the idempotency claim before calling the outside executor.
+    // Concurrent duplicates now see this record and cannot dispatch again.
+    if (store.size >= 1000) store.delete(store.keys().next().value);
+    store.set(record.idempotencyKey, record);
 
     const run = executorFor(kind);
     if (run) {
@@ -211,7 +221,7 @@ export function createDestinationEndpoints({
       try {
         result = await run(kind, Object.freeze({ ...body }));
       } catch {
-        record.status = 'failed';
+        record.status = 'outcome_unknown';
         record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_OUTCOME_UNKNOWN';
         if (store.size < 1000) store.set(record.idempotencyKey, record);
         return response(502, { ...boundBody(record, 'failed'),
@@ -226,7 +236,7 @@ export function createDestinationEndpoints({
           || bad(result?.currency, 'USD')
           || bad(normalizeDestinationKind(result?.destination_kind ?? result?.destinationKind ?? kind), kind)
           || bad(result?.recipient_reference ?? result?.recipientReference, record.recipientReference)) {
-        record.status = 'failed';
+        record.status = 'outcome_unknown';
         record.reason = 'DESTINATION_ENDPOINT_UNBOUND_CONFIRMATION';
         if (store.size >= 1000) store.delete(store.keys().next().value);
         store.set(record.idempotencyKey, record);
@@ -241,9 +251,9 @@ export function createDestinationEndpoints({
       } else if (isFailedStatus(record.status)) {
         record.status = 'failed'; record.reason = result?.reason ?? result?.failure_reason ?? 'DESTINATION_ENDPOINT_REJECTED';
       } else {
-        // No submitted/processing/ambiguous loop: dispatch answer is
-        // delivered+reference or plain failed.
-        record.status = 'failed'; record.reason = 'DESTINATION_ENDPOINT_NOT_DELIVERED';
+        // Submitted/processing is not proof of delivery. Preserve the
+        // attempt as outcome-unknown; duplicates must not dispatch again.
+        record.status = 'outcome_unknown'; record.reason = 'DESTINATION_ENDPOINT_NOT_DELIVERED';
       }
     }
 
