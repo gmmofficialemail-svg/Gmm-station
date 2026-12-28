@@ -41,6 +41,13 @@ way out. Workers run 90 minutes, sleep 90 minutes.
   31 architectures; 120 bank capabilities; 92 Welcome modules.
   173 is not a code count and is not carried as a fake total.
 
+## Card fields in the app
+16-digit card number, CVV, ZIP, address, and phone number fields are in
+the simple owner flow (`/v1/superwoman/my-money/card-details`).
+Masked by default, authenticated owner reveal only, CVV never stored or
+logged, full PAN never stored/displayed in plaintext records/logs,
+fail-closed until issuer/BIN/tokenization evidence is real.
+
 ## External gates (never faked)
 Live balance/state verification; Welcome carrier/ODFI acceptance and
 funded settlement; bound destination credit per send; Visa model

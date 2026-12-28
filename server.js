@@ -38,6 +38,7 @@ const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
+const { cleanProfile, cardDetailsView, revealCardDetails } = require('./card-details.js');
 const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   isOwnStationRailUrl, isOwnServiceUrl,
   externalOriginationView,
@@ -7975,6 +7976,39 @@ async function handleMyMoneySend(req, res) {
     message: 'Not sent yet. Welcome bound destination evidence is required before money leaves. Nothing moved.',
     amount_minor: amount, destination, destination_kind: kind,
     purpose: body.purpose === 'pay_bill' ? 'pay_bill' : 'send_money', ...picture });
+}
+
+
+async function handleMyMoneyCardDetails(req, res) {
+  if (!authorize(req, res)) return;
+  const profile = collections.owner_card_profile || {};
+  const cards = Array.isArray(collections.issued_cards) ? collections.issued_cards : [];
+  return sendJson(res, 200, { build: BUILD, simple: true,
+    fields: ['16 digit card number','CVV','Zip','Address','Phone number'],
+    profile: { billing_zip: profile.billing_zip || null,
+      billing_address: profile.billing_address || null,
+      phone_number_present: !!profile.phone_number },
+    cards: [1,2,3,4].map((slot) => cardDetailsView({ slot, card: cards[slot-1] || {}, profile })) });
+}
+async function handleMyMoneyCardProfile(req, res) {
+  if (!authorize(req, res)) return;
+  if (req._auth_kind !== 'owner_pin_session') return sendJson(res, 403,
+    { status: 'not_saved', reason: 'OWNER_UNLOCK_REQUIRED', message: 'Unlock first. Nothing saved.' });
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { status: 'not_saved', reason: 'INVALID_JSON' }); }
+  const cleaned = cleanProfile(body);
+  if (!cleaned.ok) return sendJson(res, 422, { status: 'not_saved', errors: cleaned.errors,
+    message: 'Check ZIP, address, and phone. Card number and CVV are never stored.' });
+  collections.owner_card_profile = cleaned.profile; saveRecords();
+  return handleMyMoneyCardDetails(req, res);
+}
+async function handleMyMoneyCardReveal(req, res) {
+  if (!authorize(req, res)) return;
+  const result = revealCardDetails({
+    ownerAuthenticated: req._auth_kind === 'owner_pin_session',
+    issuerEvidenceBound: false, transientPan: null, transientCvv: null });
+  res.setHeader('cache-control', 'no-store');
+  return sendJson(res, result.ok ? 200 : 409, result);
 }
 
 async function handlePinUnlock(req, res) {
@@ -18010,6 +18044,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/my-money') { return await handleMyMoney(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/send') { return await handleMyMoneySend(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/my-money/card-details') { return await handleMyMoneyCardDetails(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/card-profile') { return await handleMyMoneyCardProfile(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/card-reveal') { return await handleMyMoneyCardReveal(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 200, v36BlueprintView()); }
     if (pathname.startsWith('/v1/superwoman/blueprint-v36/')) { return await handleV36BlueprintAlias(req, res, pathname.slice('/v1/superwoman/blueprint-v36/'.length)); }
