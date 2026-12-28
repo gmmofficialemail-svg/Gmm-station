@@ -26,7 +26,9 @@ process.stdout.write(result.stdout ?? '');
 process.stderr.write(result.stderr ?? '');
 const status = result.status ?? 1;
 if (status !== 0) {
-  const tail = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim().split('\n').slice(-40).join('\n');
+  const lines = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim().split('\n');
+  const hits = lines.filter(l => /not ok|cancelled|failureType|error:|Error/.test(l));
+  const tail = [...hits.slice(0, 30), '---tail---', ...lines.slice(-25)].join('\n');
   const escaped = tail.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
   process.stdout.write(`::error title=${label} failed::${escaped}\n`);
 }
