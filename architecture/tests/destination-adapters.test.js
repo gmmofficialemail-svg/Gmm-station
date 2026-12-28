@@ -3,25 +3,34 @@ import assert from 'node:assert/strict';
 import { buildDestinationAdapters, destinationAdapterConfig } from '../src/destination-adapters.js';
 import { EXTERNAL_DESTINATION_KINDS } from '../src/delivery-doors.js';
 
-test('all destination adapters built, venmo first', () => {
+test('all destination adapters represented, venmo first, none configured without env', () => {
   assert.equal(EXTERNAL_DESTINATION_KINDS.includes('venmo'), true);
   const adapters = buildDestinationAdapters({});
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     assert.equal(adapters[kind].adapterId, `gmm-${kind}-adapter`);
     assert.equal(typeof adapters[kind].submit, 'function');
     assert.equal(typeof adapters[kind].status, 'function');
-    assert.equal(adapters[kind].configured, true);
+    assert.equal(adapters[kind].configured, false, kind);
+    assert.equal(adapters[kind].recognized, false, kind);
+    assert.equal(adapters[kind].activated, false, kind);
   }
-  assert.deepEqual(destinationAdapterConfig({}).venmo.missing_env, []);
+  const cfg = destinationAdapterConfig({}).venmo;
+  assert.deepEqual([...cfg.missing_env], ['GMM_DESTINATION_VENMO_URL']);
+  assert.equal(cfg.url, null);
+  assert.equal(cfg.welcome_in_path, true);
+  assert.equal(cfg.destination_only, true);
+  assert.equal(cfg.authorized, false);
 });
 
-test('adapter configured in code dispatches without env', async () => {
-  const calls=[];
-  const adapters = buildDestinationAdapters({}, { fetchImpl: async (url,opts)=>{calls.push(url);
-    return {ok:true,status:200,json:async()=>({provider_reference:'w1',transfer_id:'t1',amount_minor:35000,currency:'USD',destination_kind:'venmo',recipient_reference:'r1',status:'submitted'})};}});
-  const out=await adapters.venmo.submit({transferId:'t1',idempotencyKey:'k1',amountMinor:35000,destinationKind:'venmo',recipientReference:'r1'});
-  assert.equal(out.status,'submitted');
-  assert.match(calls[0],/superwoman-gmm-api\.onrender\.com\/v1\/gmm\/destinations\/venmo\/deliver/);
+test('adapter without explicit endpoint fails closed, no hardcoded self-loop', async () => {
+  let called = false;
+  const adapters = buildDestinationAdapters({}, { fetchImpl: async () => {
+    called = true; throw new Error('must not fetch'); } });
+  await assert.rejects(
+    () => adapters.venmo.submit({ transferId: 't1', idempotencyKey: 'k1',
+      amountMinor: 35000, destinationKind: 'venmo', recipientReference: 'r1' }),
+    /VENMO_ADAPTER_NOT_CONFIGURED/);
+  assert.equal(called, false);
 });
 
 test('configured adapter returns only bound confirmation', async () => {

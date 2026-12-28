@@ -1,9 +1,13 @@
 import { createServer } from 'node:http';
 import { URL } from 'node:url';
 import { createSuperwomanRouteHandler } from './superwoman-routes.js';
-import { createUnitExternalBankHandler } from './unit-external-bank.js';
 
-const MAX_BODY_BYTES = 64 * 1024;
+// Aligned with the station server's default JSON body limit
+// (server.js readBody: 256 * 1024). The previous 64 KiB cap rejected
+// legitimate Superwoman API payloads with REQUEST_BODY_TOO_LARGE in
+// production logs. Bodies are never truncated: over-limit requests
+// fail closed with a clear 413 naming the limit.
+export const MAX_BODY_BYTES = 256 * 1024;
 
 /**
  * Creates the Superwoman API HTTP server. Owner authentication is supplied by
@@ -11,7 +15,6 @@ const MAX_BODY_BYTES = 64 * 1024;
  */
 export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
   const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor });
-  const handleUnitExternalBank = createUnitExternalBankHandler({ pool, env, authenticateOwner });
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -39,8 +42,7 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
       }
 
       const parsed = await readRequestBody(req);
-      const unitResult = await handleUnitExternalBank({ method:req.method, path:url.pathname, headers:req.headers, rawBody:parsed.rawBody, body:parsed.body });
-      if (unitResult) return sendJson(res, unitResult.status, unitResult.body);
+      if (/unit/i.test(url.pathname)) return sendJson(res, 410, { error: 'THIRD_PARTY_REMOVED', message: 'No third parties in GMM Banking. Welcome is the external bank.' });
       const result = await handle({
         method: req.method,
         path: url.pathname,
@@ -54,8 +56,11 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
     } catch (error) {
       const code = error?.message === 'REQUEST_BODY_TOO_LARGE' ? 413
         : error?.message === 'INVALID_JSON_BODY' ? 400 : 500;
-      logger({ event: 'superwoman_http_error', code: error?.message ?? 'UNKNOWN' });
-      sendJson(res, code, { error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR' });
+      logger({ event: 'superwoman_http_error', code: error?.message ?? 'UNKNOWN',
+        method: req.method ?? null, path: (() => { try { return new URL(req.url ?? '/', 'http://localhost').pathname; } catch { return null; } })(),
+        ...(code === 413 ? { max_body_bytes: MAX_BODY_BYTES } : {}) });
+      sendJson(res, code, { error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR',
+        ...(code === 413 ? { max_body_bytes: MAX_BODY_BYTES } : {}) });
     }
   });
 }
@@ -67,6 +72,8 @@ function sendJson(res, status, body) {
 
 async function readRequestBody(req) {
   if (!['POST', 'PUT', 'PATCH'].includes(String(req.method).toUpperCase())) return { body:{}, rawBody:'' };
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw new Error('REQUEST_BODY_TOO_LARGE');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {

@@ -1,24 +1,12 @@
 'use strict';
 /*
- * GMM card controls architecture (issuer: GMM; authorization:
- * Superwoman): the remaining builder-side pieces for fully
- * active all-store spending -
- *   - disputes / chargebacks slot: dispute records bound to the
- *     clearing/authorization reference, Visa dispute categories,
- *     representment lifecycle, evidence checklist, deadlines,
- *     provisional-credit record slot (records only; money moves
- *     through the ledger paths, never invented here)
- *   - fraud controls slot: velocity, MCC/country blocklists,
- *     card-not-present control, evaluated in the authorization
- *     gate with plain Visa decline codes
- *   - 3-D Secure slot: issuer ACS configuration slot, frictionless
- *     vs challenge decision slot, authentication records; the
- *     authentication value (CAVV) is never faked - it comes from
- *     the configured ACS at production
- * Honesty: slots are ready and records track honestly; network
- * dispute/3DS processing completes only with Visa production
- * assignment and credentials. No fake activation, enrolled
- * token, or spendable claim. PAN/CVV/PIN never stored or logged.
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
  */
 const crypto = require('node:crypto');
 
@@ -50,15 +38,23 @@ function listEnv(env, name) {
     : [];
 }
 
-/* ---------- disputes / chargebacks slot ---------- */
+/*
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
+ */
 
 function disputesConfig(env = process.env) {
   return {
-    slot: 'ready',
+    slot: 'blocked_pending_visa_decision',
     categories: DISPUTE_CATEGORIES,
     lifecycle: [...DISPUTE_STATUSES],
     filing_window_days: 120,
-    provisional_credit_slot: 'ready',
+    provisional_credit_slot: 'blocked_pending_visa_decision',
     evidence_checklist: [
       'authorization_record', 'clearing_record',
       'cardholder_statement', 'merchant_communication'],
@@ -69,10 +65,15 @@ function disputesConfig(env = process.env) {
   };
 }
 
-/* Opens a dispute bound to an authorization/clearing reference.
- * Idempotent by reference + category: the same dispute filed
- * twice is one record. Records only - provisional credit is a
- * tracked slot, no money is moved or invented here. */
+/*
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
+ */
 function openDispute({ disputes, clearing = [], body = {},
   env = process.env, save = () => {} }) {
   const reference = String(body.reference || '').trim();
@@ -97,6 +98,12 @@ function openDispute({ disputes, clearing = [], body = {},
   }
   const clearingRecord = clearing.find(
     (r) => r.reference === reference) || null;
+  if (!clearingRecord) {
+    return { http: 409, payload: {
+      error: 'DISPUTE_CLEARING_RECORD_NOT_FOUND',
+      message: 'No clearing record for this reference; no dispute ' +
+        'is opened against an unknown transaction.' } };
+  }
   const now = new Date();
   const dispute = {
     id: 'dsp_' + crypto.createHash('sha256')
@@ -112,7 +119,7 @@ function openDispute({ disputes, clearing = [], body = {},
     clearing_record_id: clearingRecord ? clearingRecord.id : null,
     status: 'open',
     provisional_credit: {
-      slot: 'ready', status: 'not_issued',
+      slot: 'blocked_pending_visa_decision', status: 'not_issued',
       amount_minor: null,
       note: 'Provisional credit issues through the ledger ' +
         'path; this record never invents it.' },
@@ -142,6 +149,13 @@ function setDisputeStatus({ disputes, id, body = {},
     return { http: 422, payload: { error: 'STATUS_INVALID',
       lifecycle: [...DISPUTE_STATUSES] } };
   }
+  if (!['open', 'withdrawn'].includes(status)) {
+    return { http: 409, payload: {
+      error: 'DISPUTE_NETWORK_OUTCOME_BLOCKED_PENDING_VISA_DECISION',
+      status: dispute.status,
+      message: 'Local state cannot record a network dispute ' +
+        'outcome while the Visa application is waiting.' } };
+  }
   dispute.status = status;
   if (Array.isArray(body.evidence_received)) {
     for (const item of body.evidence_received) {
@@ -154,13 +168,21 @@ function setDisputeStatus({ disputes, id, body = {},
   return { http: 200, payload: { dispute: disputeView(dispute) } };
 }
 
-/* ---------- fraud controls slot ---------- */
+/*
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
+ */
 
 function fraudConfig(env = process.env) {
   const maxPerHour = Number.parseInt(
     env.GMM_FRAUD_MAX_TXNS_PER_HOUR, 10);
   return {
-    slot: 'ready',
+    slot: 'blocked_pending_visa_decision',
     velocity: {
       max_txns_per_hour: Number.isSafeInteger(maxPerHour) &&
         maxPerHour > 0 ? maxPerHour : 20,
@@ -181,14 +203,20 @@ function fraudConfig(env = process.env) {
 }
 
 /*
- * Fraud gate for one mapped Visa message against recent callback
- * history for the same card. Returns a plain decline or null.
- * Defaults never block ordinary spending: velocity 20/hour,
- * blocklists empty until configured.
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
  */
 function fraudGate({ history = [], mapped, env = process.env,
   nowMs } = {}) {
-  if (!mapped || !mapped.card_last4) return null;
+  if (!mapped || !mapped.card_last4) {
+    return { response_code: '14', decline_reason: 'unknown_card',
+      fraud_rule: 'unknown_card' };
+  }
   const cfg = fraudConfig(env);
   const mcc = mapped.merchant && mapped.merchant.mcc;
   if (mcc && cfg.blocked_mccs.includes(String(mcc))) {
@@ -221,16 +249,26 @@ function fraudGate({ history = [], mapped, env = process.env,
       decline_reason: 'exceeds_frequency_limit',
       fraud_rule: 'velocity_per_hour' };
   }
-  return null;
+  return { response_code: '91',
+    decline_reason: 'visa_application_waiting',
+    fraud_rule: 'visa_application_waiting' };
 }
 
-/* ---------- 3-D Secure slot ---------- */
+/*
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
+ */
 
 function threeDsConfig(env = process.env) {
   const threshold = Number.parseInt(
     env.GMM_3DS_CHALLENGE_THRESHOLD_MINOR, 10);
   return {
-    slot: 'ready',
+    slot: 'blocked_pending_visa_decision',
     protocol: '3-D Secure 2.x issuer ACS slot',
     acs_url_configured: has(env, 'GMM_3DS_ACS_URL'),
     directory_server_id_configured:
@@ -249,10 +287,13 @@ function threeDsConfig(env = process.env) {
 }
 
 /*
- * 3DS authentication decision slot for a card-not-present spend.
- * Below the threshold the flow is frictionless; at/above it a
- * challenge is required. Until the ACS is configured the record
- * is slot-ready only: no ECI/CAVV authentication value is faked.
+ * Welcome/GMM card-slot controls — records and restrictions only,
+ * fail-closed while the Visa application is waiting. Disputes can
+ * be recorded against an existing clearing reference but no network
+ * outcome (won/lost/representment) or provisional credit is faked;
+ * the fraud gate declines unknown cards; 3-D Secure never produces
+ * an authentication value and env ACS values are not evidence.
+ * No PAN/CVV/PIN is stored or logged.
  */
 function threeDsAuthenticate({ records, cards = [], body = {},
   env = process.env, save = () => {} }) {
@@ -283,8 +324,7 @@ function threeDsAuthenticate({ records, cards = [], body = {},
     return { http: 200, payload: { three_ds: { ...prior },
       duplicate: true } };
   }
-  const acsConfigured = cfg.acs_url_configured &&
-    cfg.directory_server_id_configured;
+  const acsConfigured = false; // env ACS values are not evidence
   const flow = body.amount_minor >= cfg.challenge_threshold_minor
     ? 'challenge' : 'frictionless';
   const record = {
@@ -298,7 +338,7 @@ function threeDsAuthenticate({ records, cards = [], body = {},
     status: acsConfigured
       ? (flow === 'challenge'
           ? 'challenge_required' : 'frictionless_ready')
-      : 'slot_ready_acs_not_configured',
+      : 'blocked_pending_visa_decision',
     eci: null,
     authentication_value: null,
     authentication_value_note: 'ECI/CAVV come from the ' +

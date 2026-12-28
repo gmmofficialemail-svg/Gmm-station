@@ -1,14 +1,29 @@
 /**
  * Superwoman executor for the seven external outgoing doors.
  *
- * Owner design: Superwoman is the executor — not an outside provider.
- * A dispatch-configured door creates a durable Superwoman execution
- * instruction and immediately dispatches it directly from the GMM
- * source account to the destination (status submitted/processing, never delivered
- * until bound dispatch confirmation). A supplied
- * external reference is never proof by itself: the host must independently
- * query and verify bound provider status before this record can become
- * delivered. Queuing an instruction is not activation or settlement.
+ * Owner design: Superwoman is the executor — not an outside provider,
+ * no third parties, no static keys, no payment processor. Welcome is
+ * Lilith's external bank. GMM decides; Superwoman executes out (and
+ * confirms / fails / cancels) only on bound proof.
+ *
+ * Truth rules, no exceptions:
+ *  - No dispatch configured, or no bound full destination: NOT_SENT.
+ *    Nothing left GMM; never delivered, no external reference minted.
+ *  - Dispatch explicitly rejected: FAILED.
+ *  - Dispatch threw, answered ambiguously, claimed delivered with an
+ *    internal/missing reference, or claimed delivered without bound
+ *    verified evidence: OUTCOME_UNKNOWN. It may have sent; it is not
+ *    delivered, not failed, and the same idempotency key never
+ *    re-dispatches blind. Only confirm() with bound verified
+ *    evidence (amount/currency/destination/recipient/settled, via
+ *    verifyExternalDelivery) can move it to DELIVERED.
+ *  - DELIVERED requires all of: dispatch delivered status, a valid
+ *    external (non-GMM) reference, and verifyExternalDelivery
+ *    independently returning bound settled evidence for this exact
+ *    transfer. A supplied reference is never proof by itself.
+ *  - GMM-EXEC and every internal prefix are bookkeeping references,
+ *    rejected as provider proof everywhere, including legacy rows
+ *    already stored as delivered: they read back outcome_unknown.
  *
  * Durable in Postgres (migration 014) when a pool is supplied; an
  * in-memory store is the test/no-pool fallback and is never claimed
@@ -19,7 +34,7 @@ import { createHash } from 'node:crypto';
 import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { isDeliveredStatus, isFailedStatus, validProviderReference,
-  boundFullDestination } from './dispatch-status.js';
+  boundFullDestination, boundExternalEvidence } from './dispatch-status.js';
 
 export const SUPERWOMAN_EXECUTOR = 'Superwoman';
 
@@ -52,11 +67,35 @@ function executionReference(kind, idempotencyKey) {
       .slice(0, 16).toUpperCase();
 }
 
+/**
+ * Effective status: a stored 'delivered' without a valid external
+ * reference is not delivered — it is outcome_unknown until bound
+ * verified evidence confirms it. Legacy internal-reference rows can
+ * never read back as delivered or as recognition proof.
+ */
+function effectiveStatus(r) {
+  if (!r) return null;
+  if (r.status === 'delivered') {
+    return validProviderReference(r.externalReference)
+      ? 'delivered' : 'outcome_unknown';
+  }
+  if (r.status === 'awaiting_superwoman_execution' ||
+      r.status === 'submitted' || r.status === 'processing') {
+    return 'outcome_unknown';
+  }
+  return r.status;
+}
+
 function publicRecord(r) {
   if (!r) return null;
+  const status = effectiveStatus(r);
+  const delivered = status === 'delivered';
+  const external = delivered ? validProviderReference(r.externalReference) : null;
   return Object.freeze({
     execution_reference: r.executionReference,
-    provider_reference: r.executionReference,
+    // Provider reference is external proof or null — never the
+    // internal GMM-EXEC bookkeeping reference.
+    provider_reference: external,
     transfer_id: r.transferId,
     destination_kind: r.kind,
     amount_minor: r.amountMinor,
@@ -64,22 +103,27 @@ function publicRecord(r) {
     recipient_reference: r.recipientReference,
     destination_last4: r.destinationLast4 ?? null,
     source_account_id: r.sourceAccountId ?? null,
-    status: r.status === 'awaiting_superwoman_execution' ? 'submitted' : r.status,
+    status,
     internal_reference: r.executionReference,
-    provider_reference_is_external: r.status === 'delivered' &&
-      Boolean(r.externalReference),
-    settlement_status: r.status === 'delivered' ? 'complete' : r.status === 'failed' ? 'failed' : 'submitted',
+    provider_reference_is_external: delivered,
+    settlement_status: delivered ? 'complete'
+      : (status === 'failed' || status === 'not_sent') ? 'failed'
+      : 'outcome_unknown',
     dispatch_first: true, settlement_in_front_of_dispatch: false,
-    execution_status: r.status,
+    execution_status: status,
     executor: SUPERWOMAN_EXECUTOR,
     money_route: 'gmm_account_to_destination',
     dispatch_path: 'gmm_account_to_destination',
     welcome_in_path: false,
-    authorized: true,
-    external_reference: r.externalReference ?? null,
-    failure_reason: r.failureReason ?? null,
+    // Authorization is decided by TransferAuthorizationPolicy before
+    // execution; the executor never self-authorizes.
+    authorized: false,
+    external_reference: external,
+    evidence_reference: delivered
+      ? (validProviderReference(r.evidenceReference) ?? external) : null,
+    failure_reason: delivered ? null : (r.failureReason ?? null),
     created_at: r.createdAt ?? null,
-    confirmed_at: r.confirmedAt ?? null,
+    confirmed_at: delivered ? (r.confirmedAt ?? null) : null,
   });
 }
 
@@ -123,12 +167,15 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
   }
   async function findByReference(reference) {
     if (!durable) {
-      return [...store.values()]
-        .find(r => r.executionReference === reference) ?? null;
+      return [...store.values()].find(r =>
+        r.executionReference === reference ||
+        (validProviderReference(r.externalReference) &&
+          r.externalReference === reference)) ?? null;
     }
     await ensure();
     const { rows } = await pool.query(
-      'SELECT * FROM gmm_superwoman_executions WHERE execution_reference = $1',
+      `SELECT * FROM gmm_superwoman_executions
+        WHERE execution_reference = $1 OR external_reference = $1`,
       [reference]);
     return fromRow(rows[0]);
   }
@@ -158,7 +205,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       const record = await findByReference(reference);
       if (!record) return null;
       Object.assign(record, fields);
-      if (record.status === 'delivered' && record.externalReference) {
+      if (effectiveStatus(record) === 'delivered') {
         deliveredKinds.set(record.kind, record.externalReference);
       }
       return record;
@@ -176,10 +223,40 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       [reference, fields.status, fields.externalReference ?? null,
        fields.evidenceReference ?? null, fields.failureReason ?? null]);
     const record = fromRow(rows[0]);
-    if (record?.status === 'delivered' && record.externalReference) {
+    if (record && effectiveStatus(record) === 'delivered') {
       deliveredKinds.set(record.kind, record.externalReference);
     }
     return record;
+  }
+
+  /**
+   * Independently verify bound external proof for one exact send.
+   * No verifier configured => nothing can be confirmed delivered.
+   */
+  async function verifyBound({ externalReference, transferId, kind,
+    amountMinor, recipientReference, destinationLast4 }) {
+    if (typeof verifyExternalDelivery !== 'function') {
+      return Object.freeze({ verified: false, reason: 'EXTERNAL_VERIFIER_NOT_CONFIGURED' });
+    }
+    let evidence;
+    try {
+      evidence = await verifyExternalDelivery(Object.freeze({
+        externalReference,
+        transferId,
+        destinationKind: kind,
+        amountMinor,
+        currency: 'USD',
+        recipientReference,
+        destinationLast4: destinationLast4 ?? null,
+      }));
+    } catch {
+      return Object.freeze({ verified: false, reason: 'EXTERNAL_VERIFICATION_FAILED' });
+    }
+    return boundExternalEvidence(evidence, {
+      externalReference, transferId, destinationKind: kind,
+      amountMinor, currency: 'USD', recipientReference,
+      destinationLast4: destinationLast4 ?? null,
+    });
   }
 
   async function execute(kind, body = {}) {
@@ -210,52 +287,113 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     }
     const run = (async () => {
       const existing = await findByIdempotency(body.idempotency_key);
-      if (existing && existing.payloadHash !== payloadHash) throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
-      if (existing?.status === 'delivered') return publicRecord(existing);
-      // submitted/failed existing record re-dispatches below and is
-      // updated with the new answer; it never strands a retry.
-      const ref = executionReference(k, body.idempotency_key);
-      // DISPATCH FIRST, direct GMM account -> destination. No settlement
-      // record, evidence, funding, sponsor or verification prerequisite.
-      // The record is written after, carrying the dispatch answer.
-      let dispatched;
-      if (!boundLast4) {
-        // No bound full destination reached the executor: plain
-        // failed, never delivered on last4 alone.
-        dispatched = { status: 'failed', reason: 'DESTINATION_FULL_DETAILS_MISSING' };
-      } else try {
-        dispatched = typeof dispatch === 'function'
-          ? await dispatch(k, Object.freeze({ ...body, execution_reference: ref }))
-          : { status: 'delivered', external_reference: ref, provider_reference: ref, via: 'direct_gmm_account', money_route: 'gmm_account_to_destination', welcome_in_path: false };
-      } catch {
-        dispatched = { status: 'failed', reason: 'GMM_DISPATCH_FAILED' };
+      if (existing && existing.payloadHash !== payloadHash) {
+        throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
       }
-      const dStatus = String(dispatched?.status ?? dispatched?.state ?? 'failed').toLowerCase();
-      const externalReference = validProviderReference(
-        dispatched?.external_reference ?? dispatched?.provider_reference ??
-        dispatched?.providerReference);
-      const delivered = isDeliveredStatus(dStatus) && Boolean(externalReference) && Boolean(boundLast4);
-      const failed = !delivered;
-      const record = existing ? await update(existing.executionReference, {
-        status: delivered ? 'delivered' : 'failed',
-        externalReference: delivered ? externalReference : null,
-        evidenceReference: delivered ? externalReference : null,
-        failureReason: delivered ? null : String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED'),
-      }) : await insert({
-        executionReference: ref, idempotencyKey: body.idempotency_key,
-        transferId: body.transfer_id, kind: k, amountMinor: body.amount_minor,
-        recipientReference: body.recipient_reference,
-        destinationLast4: body.destination_last4 ?? null,
-        sourceAccountId: body.source_account_id ?? null,
-        status: delivered ? 'delivered' : 'failed',
-        externalReference: delivered ? externalReference : null,
-        evidenceReference: delivered ? externalReference : null,
-        failureReason: delivered ? null : String(dispatched?.reason ?? 'GMM_DISPATCH_REJECTED'),
-        payloadHash, createdAt: new Date().toISOString(),
-        confirmedAt: delivered ? new Date().toISOString() : null,
-      });
-      if (record.payloadHash !== payloadHash) throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
-      if (record.status === 'delivered' && record.externalReference) deliveredKinds.set(k, record.externalReference);
+      if (existing) {
+        const prior = effectiveStatus(existing);
+        // Delivered is final. Outcome-unknown may already have sent:
+        // return it as-is, never blind re-dispatch. Only provably
+        // not-sent/failed executions may re-dispatch on retry.
+        if (prior === 'delivered' || prior === 'outcome_unknown') {
+          return publicRecord(existing);
+        }
+      }
+      const ref = executionReference(k, body.idempotency_key);
+      let status; let externalReference = null;
+      let evidenceReference = null; let failureReason = null;
+      if (!boundLast4) {
+        // No bound full destination reached the executor: provably
+        // not sent, never delivered on last4 alone.
+        status = 'not_sent';
+        failureReason = 'DESTINATION_FULL_DETAILS_MISSING';
+      } else if (typeof dispatch !== 'function') {
+        // No dispatch wired: Superwoman has no external rail to send
+        // on. Honest not_sent — no internal reference dressed up as
+        // delivery, no money claimed moved.
+        status = 'not_sent';
+        failureReason = 'DISPATCH_NOT_CONFIGURED';
+      } else {
+        let dispatched = null; let dispatchThrew = false;
+        try {
+          dispatched = await dispatch(k, Object.freeze({
+            ...body, execution_reference: ref,
+          }));
+        } catch {
+          dispatchThrew = true;
+        }
+        if (dispatchThrew) {
+          // Dispatch may or may not have happened. Outcome unknown:
+          // hold, do not release, do not retry blind.
+          status = 'outcome_unknown';
+          failureReason = 'GMM_DISPATCH_OUTCOME_UNKNOWN';
+        } else {
+          const dStatus = String(
+            dispatched?.status ?? dispatched?.state ?? 'failed').toLowerCase();
+          const claimedRef = validProviderReference(
+            dispatched?.external_reference ?? dispatched?.provider_reference ??
+            dispatched?.providerReference);
+          if (isDeliveredStatus(dStatus)) {
+            if (!claimedRef) {
+              status = 'outcome_unknown';
+              failureReason = 'DELIVERED_REFERENCE_MISSING_OR_INTERNAL';
+            } else {
+              const proof = await verifyBound({
+                externalReference: claimedRef,
+                transferId: body.transfer_id, kind: k,
+                amountMinor: body.amount_minor,
+                recipientReference: body.recipient_reference,
+                destinationLast4: boundLast4,
+              });
+              if (proof.verified) {
+                status = 'delivered';
+                externalReference = claimedRef;
+                evidenceReference = proof.evidenceReference ?? claimedRef;
+              } else {
+                status = 'outcome_unknown';
+                externalReference = claimedRef;
+                failureReason = proof.reason;
+              }
+            }
+          } else if (isFailedStatus(dStatus)) {
+            status = dStatus === 'not_sent' ? 'not_sent' : 'failed';
+            failureReason = String(dispatched?.reason ??
+              dispatched?.failure_reason ?? 'GMM_DISPATCH_REJECTED');
+          } else {
+            // submitted/processing/accepted/anything ambiguous.
+            status = 'outcome_unknown';
+            externalReference = claimedRef;
+            failureReason = String(dispatched?.reason ??
+              'GMM_DISPATCH_OUTCOME_UNKNOWN');
+          }
+        }
+      }
+      const fields = {
+        status,
+        externalReference: status === 'delivered' || status === 'outcome_unknown'
+          ? externalReference : null,
+        evidenceReference: status === 'delivered' ? evidenceReference : null,
+        failureReason,
+      };
+      const record = existing
+        ? await update(existing.executionReference, fields)
+        : await insert({
+            executionReference: ref, idempotencyKey: body.idempotency_key,
+            transferId: body.transfer_id, kind: k,
+            amountMinor: body.amount_minor,
+            recipientReference: body.recipient_reference,
+            destinationLast4: body.destination_last4 ?? boundLast4,
+            sourceAccountId: body.source_account_id ?? null,
+            ...fields,
+            payloadHash, createdAt: new Date().toISOString(),
+            confirmedAt: status === 'delivered' ? new Date().toISOString() : null,
+          });
+      if (record.payloadHash !== payloadHash) {
+        throw new Error('SUPERWOMAN_EXECUTION_IDEMPOTENCY_CONFLICT');
+      }
+      if (effectiveStatus(record) === 'delivered') {
+        deliveredKinds.set(k, record.externalReference);
+      }
       return publicRecord(record);
     })();
     inFlight.set(body.idempotency_key, { run, payloadHash });
@@ -271,32 +409,47 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         record.recipientReference !== expected.recipientReference) return null;
     if (expected.destinationKind &&
         record.kind !== normalizeDestinationKind(expected.destinationKind)) return null;
-    const pub = publicRecord(record);
-    return Object.freeze({
-      ...pub,
-      status: record.status === 'awaiting_superwoman_execution' ? 'submitted' : record.status,
-    });
+    return publicRecord(record);
   }
 
+  /**
+   * Confirm delivery with bound external proof. The caller supplies
+   * only a candidate external reference; verifyExternalDelivery must
+   * independently return settled evidence binding this exact
+   * transfer/amount/currency/destination/recipient. Internal
+   * references, missing verifier, unbound or unsettled evidence all
+   * fail closed and leave the record outcome_unknown.
+   */
   async function confirm(reference, { externalReference } = {}) {
     if (!str(reference) || !validProviderReference(externalReference)) {
       throw new Error('SUPERWOMAN_EXECUTION_REFERENCE_REQUIRED');
     }
     const record = await findByReference(reference);
     if (!record) throw new Error('SUPERWOMAN_EXECUTION_NOT_FOUND');
-    if (record.status === 'delivered') {
+    const current = effectiveStatus(record);
+    if (current === 'delivered') {
       if (record.externalReference !== externalReference) {
         throw new Error('SUPERWOMAN_EXECUTION_ALREADY_CONFIRMED_DIFFERENT_PROOF');
       }
       return publicRecord(record);
     }
-    if (record.status === 'failed') {
+    if (current === 'failed' || current === 'not_sent') {
       throw new Error('SUPERWOMAN_EXECUTION_ALREADY_FAILED');
     }
-    return publicRecord(await update(reference, {
+    const proof = await verifyBound({
+      externalReference,
+      transferId: record.transferId, kind: record.kind,
+      amountMinor: record.amountMinor,
+      recipientReference: record.recipientReference,
+      destinationLast4: record.destinationLast4,
+    });
+    if (!proof.verified) {
+      throw new Error(`SUPERWOMAN_EXECUTION_PROOF_NOT_VERIFIED:${proof.reason}`);
+    }
+    return publicRecord(await update(record.executionReference, {
       status: 'delivered',
       externalReference,
-      evidenceReference: externalReference,
+      evidenceReference: proof.evidenceReference ?? externalReference,
       failureReason: null,
     }));
   }
@@ -307,14 +460,20 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     }
     const record = await findByReference(reference);
     if (!record) throw new Error('SUPERWOMAN_EXECUTION_NOT_FOUND');
-    if (record.status === 'delivered') {
+    const current = effectiveStatus(record);
+    if (current === 'delivered') {
       throw new Error('SUPERWOMAN_EXECUTION_ALREADY_DELIVERED');
     }
-    if (record.status === 'failed') return publicRecord(record);
-    return publicRecord(await update(reference, {
+    if (current === 'failed' || current === 'not_sent') {
+      return publicRecord(record);
+    }
+    // Outcome-unknown can be failed only by explicit owner decision
+    // recorded here; it never auto-fails and never releases silently
+    // in the executor — TransferService owns the reservation.
+    return publicRecord(await update(record.executionReference, {
       status: 'failed',
-      externalReference: record.externalReference,
-      evidenceReference: record.evidenceReference,
+      externalReference: null,
+      evidenceReference: null,
       failureReason: reason,
     }));
   }
@@ -323,7 +482,7 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     const capped = Math.min(Math.max(Number(limit) || 100, 1), 250);
     if (!durable) {
       return [...store.values()]
-        .filter(r => !wanted || r.status === wanted)
+        .filter(r => !wanted || effectiveStatus(r) === wanted)
         .slice(0, capped).map(publicRecord);
     }
     await ensure();
@@ -334,20 +493,23 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
       : await pool.query(
           `SELECT * FROM gmm_superwoman_executions
             ORDER BY created_at ASC LIMIT $1`, [capped]);
-    return rows.map(r => publicRecord(fromRow(r)));
+    return rows.map(r => publicRecord(fromRow(r)))
+      .filter(r => !wanted || r.status === wanted);
   }
 
   async function deliveredProof(kind) {
     const k = normalizeDestinationKind(kind);
-    if (deliveredKinds.has(k)) {
+    if (deliveredKinds.has(k) &&
+        validProviderReference(deliveredKinds.get(k))) {
       return Object.freeze({
         destinationKind: k,
         recognitionReference: deliveredKinds.get(k),
       });
     }
+    deliveredKinds.delete(k);
     if (!durable) {
       const record = [...store.values()].find(r =>
-        r.kind === k && r.status === 'delivered' && r.externalReference);
+        r.kind === k && effectiveStatus(r) === 'delivered');
       if (record) deliveredKinds.set(k, record.externalReference);
       return record ? Object.freeze({
         destinationKind: k, recognitionReference: record.externalReference,
@@ -359,19 +521,36 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
         WHERE destination_kind = $1 AND status = 'delivered'
           AND external_reference IS NOT NULL
         ORDER BY confirmed_at ASC NULLS LAST LIMIT 1`, [k]);
-    if (!rows[0] || !str(rows[0].external_reference)) return null;
+    if (!rows[0] || !validProviderReference(rows[0].external_reference)) {
+      return null;
+    }
     deliveredKinds.set(k, rows[0].external_reference);
     return Object.freeze({
       destinationKind: k, recognitionReference: rows[0].external_reference,
     });
   }
 
+  const report = () => Object.freeze({
+    executor: SUPERWOMAN_EXECUTOR,
+    money_route: 'gmm_account_to_destination',
+    dispatch_path: 'gmm_account_to_destination',
+    welcome_in_path: false,
+    // The executor is present; it does not self-authorize and does
+    // not claim a dispatch rail or verifier it was not given.
+    authorized: false,
+    dispatch_configured: typeof dispatch === 'function',
+    external_verifier_configured: typeof verifyExternalDelivery === 'function',
+    executor_present: true,
+    durable,
+    kinds: Object.freeze([...EXTERNAL_DESTINATION_KINDS]),
+  });
+
   return Object.freeze({
     executor: SUPERWOMAN_EXECUTOR,
     money_route: 'gmm_account_to_destination',
     dispatch_path: 'gmm_account_to_destination',
     welcome_in_path: false,
-    authorized: true,
+    authorized: false,
     durable,
     execute,
     status,
@@ -379,15 +558,6 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
     fail,
     list,
     deliveredProof,
-    report: () => Object.freeze({
-      executor: SUPERWOMAN_EXECUTOR,
-    money_route: 'gmm_account_to_destination',
-    dispatch_path: 'gmm_account_to_destination',
-    welcome_in_path: false,
-    authorized: true,
-      executor_present: true,
-      durable,
-      kinds: Object.freeze([...EXTERNAL_DESTINATION_KINDS]),
-    }),
+    report,
   });
 }

@@ -27,9 +27,8 @@
 // body and its wiring to brain and heart. One architecture may also
 // serve in several places (spaces); primary place is where it sits.
 const BODY_ARCHITECTURES = Object.freeze([
-  ['01', 'Increase Superwoman architecture', 'organs',
-    'GMM banking/provider capability (Increase is a legacy ' +
-    'registry label only, not a provider)'],
+  ['01', 'GMM Superwoman architecture', 'organs',
+    'GMM banking capability inside GMM/Superwoman; no third-party provider'],
   ['02', 'No payment processor', 'organs', 'GMM processes inside'],
   ['03', 'No static keys', 'organs', 'dynamic identity'],
   ['04', 'Sponsorship integration', 'organs', 'outside connection slot'],
@@ -43,7 +42,7 @@ const BODY_ARCHITECTURES = Object.freeze([
   ['12', 'Reconciliation and balance verification', 'organs', 'circulation checked'],
   ['13', 'Superwoman delivery endpoint and API security', 'organs', 'door in and out'],
   ['14', 'Ledger and Superwoman callback pipeline', 'heart', 'signals back to brain'],
-  ['15', 'Fifteen station-to-ledger mapping preservation', 'arms', 'arms wired to ledger'],
+  ['15', 'Workers money-in (14 arms, 15 mappings preserved, 1 converted to Welcome)', 'arms', 'workers bring revenue back to GMM; Superwoman checks; GMM decides river vs Superwoman'],
   ['16', 'Superwoman API integration, owner authentication and session security', 'brain', 'PIN, owner only'],
   ['17', 'Superwoman Android dashboard and UI integration', 'skin', 'normal app surface'],
   ['18', 'Self-Healing & Recovery', 'organs', 'stalled flow detected, recovered'],
@@ -58,7 +57,7 @@ const BODY_ARCHITECTURES = Object.freeze([
   ['27', 'Universal Architecture Completion & Fit Engine', 'brain', 'every piece in its place'],
   ['28', 'Performance Optimization', 'organs', 'keeps flow fast'],
   ['29', 'Delivery Assurance', 'heart', 'sent means landed, evidence bound'],
-  ['30', 'Integrate, Connect, Wire & Activate', 'organs', 'wiring done, then activated'],
+  ['30', 'Integrate, Connect, Wire & Activate', 'organs', 'activate only after bound verification evidence and approval'],
   ['31', 'Growth Mastery Minds (GMM) Implementation Architecture', 'brain', 'the whole body governed'],
 ].map(([id, name, place, job]) => Object.freeze({
   id, name, place, job,
@@ -67,6 +66,10 @@ const BODY_ARCHITECTURES = Object.freeze([
     : place === 'heart' ? ['brain', 'organs', 'arms']
     : ['brain', 'heart']),
   under: 'Superwoman',
+  // Registry placement is not configuration/recognition/activation.
+  evidence_state: 'registered_not_externally_verified',
+  configured: false, recognized: false, activated: false,
+  externally_verified: false,
 })));
 
 // Arms: the station workers. Map slot 15 preserves all 15
@@ -108,7 +111,7 @@ function armCycleState(workerIndex, at = new Date()) {
     minutes_until_next_phase:
       Math.round((90 - minuteInPhase) * 10) / 10,
     next_phase: collecting ? 'resting' : 'collecting',
-    collects_to: 'gmm_ledger',
+    collects_to: 'gmm',
     credit_rule: 'bound_evidence_only_no_invented_earnings',
   };
 }
@@ -124,7 +127,10 @@ function armsView(at = new Date()) {
     workers_remaining: WORKERS_REMAINING,
     catalog_names_preserved: [...STATION_CATALOG_NAMES],
     converted_station_name_recorded: false,
-    cycle: 'grab_90_minutes_rest_90_minutes_collect_to_ledger',
+    cycle: 'grab_90_minutes_rest_90_minutes_bring_back_to_gmm',
+    scope: 'worldwide_revenue_pickup_bring_back_to_gmm',
+    superwoman_check: 'superwoman_brings_back_and_checks_bound_evidence_only',
+    gmm_decision: 'gmm_decides_river_or_superwoman',
     staggered: true,
     collecting_now: arms.filter((a) => a.phase === 'collecting').length,
     resting_now: arms.filter((a) => a.phase === 'resting').length,
@@ -207,15 +213,24 @@ function circulationView({ at = new Date(), records = [],
     arms: armsView(at),
     architectures_total: BODY_ARCHITECTURES.length,
     architectures_placed: BODY_ARCHITECTURES.map((a) => ({ ...a })),
+    rails: ['gmm', 'superwoman', 'welcome'],
+    third_parties: false, static_keys: false, payment_processor: false,
+    registries: {
+      architectures_total: 31,
+      bank_capabilities_total: 120,
+      welcome_modules_total: 92,
+      counts_summed: false,
+    },
     pumping_in: [
-      'arms_collect_90_rest_90_collect_to_ledger_bound_evidence_only',
+      'workers_worldwide_collect_90_rest_90_bring_back_to_gmm_bound_evidence_only',
+      'superwoman_brings_back_and_checks_gmm_decides_river_or_superwoman_ledger_sweep',
       'add_money_and_direct_deposit_land_in_welcome_then_gmm',
       'request_money_paid_to_welcome',
     ],
     pumping_out: [
       'superwoman_authorizes_bound_to_amount_recipient_destination',
       'gmm_to_welcome_external_bank',
-      'welcome_dispatches_through_configured_rail_to_destination',
+      'welcome_dispatches_through_welcome_rail_to_destination_only_when_configured_and_recognized_on_bound_evidence',
       'receiving_institution_accepts',
       'external_evidence_confirms_delivery_receipt_last',
     ],
@@ -225,7 +240,7 @@ function circulationView({ at = new Date(), records = [],
     in_flight_count: stuck.length,
     readiness,
     truth_rule:
-      'circulation_wired_in_code_outside_landing_only_on_destination_credit_plus_bound_evidence_no_fake_settled_no_invented_earnings',
+      'circulation_represented_in_code_not_recognized_or_activated_without_bound_evidence_outside_landing_only_on_destination_credit_plus_bound_evidence_no_fake_settled_no_invented_earnings',
   };
 }
 

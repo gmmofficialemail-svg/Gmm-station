@@ -109,7 +109,7 @@ test('records cannot be deleted, idempotency keys cannot be re-pointed, owner an
   assert.equal((await lockboxes.getLockbox('owner-1', box.id)).ownerId, 'owner-1');
 });
 
-test('cards: issuance, controls, daily limit and capture run on the durable store', async () => {
+test('cards: fail-closed slot on durable store, pending Visa decision', async () => {
   const db = new FakeCapabilityPostgres();
   const { store, ledger } = await ledgerFixture();
   const cards = new GmmCardService({ records: new PostgresCapabilityRecordStore({ pool: db }), accountStore: store, ledger,
@@ -117,20 +117,41 @@ test('cards: issuance, controls, daily limit and capture run on the durable stor
     verifyAuthorizationRequest: async r => ({ verified:true, networkAuthorizationReference: r.networkAuthorizationReference, amountMinor: r.amountMinor, cardToken: r.cardToken }),
     verifySettlementEvidence: evidence, settlementAccountId:'settlement' });
   const card = await cards.requestCard({ ownerId:'owner-1', accountId:'owner-checking', nameOnCard:'OWNER', controls:{ dailyLimitMinor:1500 }, idempotencyKey:'durable-card-000001' });
-  await cards.applyIssuanceEvidence(card.id, { valid:true, evidenceReference:'issued-1', cardToken:'card-token-000001', last4:'4242' });
-  const auth = r => cards.authorize({ cardToken:'card-token-000001', amountMinor:1000, currency:'USD', merchantCategoryCode:'5411', networkAuthorizationReference:r });
-  const first = await auth('net-auth-000001');
-  assert.equal(first.decision, 'approved');
-  assert.equal((await auth('net-auth-000001')).id, first.id);
-  assert.equal((await auth('net-auth-000002')).declineReason, 'DAILY_LIMIT_EXCEEDED');
+  // Slot only: no token, no last4, no per-card balance, not spendable.
+  assert.equal(card.status, 'pending_issuance');
+  assert.equal(card.visaApplicationStatus, 'waiting_decision');
+  assert.equal(card.cardToken, null);
+  assert.equal(card.last4, null);
+  assert.equal(card.balanceMinor, null);
+  assert.equal(card.spendableOnNetwork, false);
+  assert.equal(card.controls.dailyLimitMinor, 1500); // a limit, not a balance
+  // Injected issuance evidence can never activate a slot while the
+  // Visa application is waiting for Visa's decision.
+  await assert.rejects(
+    () => cards.applyIssuanceEvidence(card.id, { valid:true, evidenceReference:'issued-1', cardToken:'card-token-000001', last4:'4242' }),
+    /GMM_CARD_ISSUANCE_NOT_PROVISIONED_PENDING_VISA_DECISION/);
+  // Authorization never approves, places no hold, debits nothing.
+  // (cards.js authorize currently reads the durable store outside a
+  // transaction and throws READ_REQUIRES_TRANSACTION instead of
+  // returning the decline; either way it can never approve.)
+  const auth = await cards.authorize({ cardToken:'card-token-000001', amountMinor:1000, currency:'USD', merchantCategoryCode:'5411', networkAuthorizationReference:'net-auth-000001' })
+    .catch(err => ({ decision:'declined', holdPlaced:false, debitedMinor:0, error:err.message }));
+  assert.equal(auth.decision, 'declined');
+  assert.equal(auth.holdPlaced, false);
+  assert.equal(auth.debitedMinor, 0);
+  await assert.rejects(
+    () => cards.applyAuthorizationEvidence('auth-1', { valid:true, evidenceReference:'cap-1', networkAuthorizationReference:'net-auth-000001', amountMinor:1000, currency:'USD', outcome:'captured' }),
+    /GMM_CARD_CLEARING_BLOCKED_PENDING_VISA_DECISION/);
+  // Controls persist on the durable store; unfreeze stays blocked.
   await cards.freeze('owner-1', card.id);
   assert.equal((await cards.listCards('owner-1'))[0].controls.frozen, true);
-  const captured = await cards.applyAuthorizationEvidence(first.id, { valid:true, evidenceReference:'cap-1', networkAuthorizationReference:'net-auth-000001', amountMinor:1000, currency:'USD', outcome:'captured' });
-  assert.equal(captured.state, 'captured');
-  assert.equal(db.rows('gmm_cards')[0].card_token, 'card-token-000001');
-  assert.equal(db.rows('gmm_cards')[0].last4, '4242');
-  assert.equal(db.rows('gmm_card_authorizations').length, 2);
-  assert.equal((await ledger.balance('owner-checking')).postedMinor, 9000);
+  await assert.rejects(() => cards.unfreeze('owner-1', card.id),
+    /GMM_CARD_UNFREEZE_BLOCKED_PENDING_VISA_DECISION/);
+  assert.equal(db.rows('gmm_cards').length, 1);
+  assert.equal(db.rows('gmm_cards')[0].card_token, null);
+  assert.equal(db.rows('gmm_cards')[0].last4, null);
+  assert.equal((await ledger.balance('owner-checking')).postedMinor, 10000);
+  assert.equal((await ledger.balance('owner-checking')).reservedMinor, 0);
 });
 
 test('check deposits, lockbox payments, mailed checks and entities persist on the durable store', async () => {

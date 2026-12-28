@@ -6,6 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
+// Owner PIN unlock (hash only): high-risk issuance requires her
+// PIN session; a workload bearer + body flag never approves.
+process.env.GMM_OWNER_PIN_HASH =
+  'scrypt$Z21tLXRlc3Qtc2FsdC0xNg==$' +
+  '3nfy53oZ0w5nAnyc4ON4ojU+YP5yPzqiA4R0iHSoJGM=';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-issue-')), 'data.json');
 
@@ -20,6 +25,19 @@ test.before(async () => {
 test.after(() => server.close());
 const auth = { 'Authorization': 'Bearer ' + process.env.GMM_WORKLOAD_IDENTITY,
   'Content-Type': 'application/json' };
+let ownerAuth = null;
+async function unlockOwner() {
+  if (ownerAuth) return ownerAuth;
+  const r = await fetch(base + '/v1/superwoman/pin-unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '2468' }) });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.ok(j.session_token);
+  ownerAuth = { Authorization: 'Bearer ' + j.session_token,
+    'Content-Type': 'application/json' };
+  return ownerAuth;
+}
 
 test('issued routing is checksum-valid, unassigned 99 prefix', () => {
   for (const which of ['gmm', 'welcome']) {
@@ -40,8 +58,18 @@ test('issued account is 12 digits with Luhn check digit', () => {
 });
 
 test('issue both inside app clears numbers gates, masked only', async () => {
+  // Workload identity + body flag alone is builder self-approval:
+  // refused. Her PIN unlock is the approval, and it issues both
+  // numbers inside the app automatically.
   let res = await fetch(base + '/v1/superwoman/number-issuance/issue', {
     method: 'POST', headers: auth,
+    body: JSON.stringify({ superwoman_authorized: true,
+      institution: 'both' }) });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error, 'STEEL_ENFORCER_BLOCKED');
+  const owner = await unlockOwner();
+  res = await fetch(base + '/v1/superwoman/number-issuance/issue', {
+    method: 'POST', headers: owner,
     body: JSON.stringify({ superwoman_authorized: true,
       institution: 'both' }) });
   assert.equal(res.status, 200);
@@ -59,7 +87,7 @@ test('issue both inside app clears numbers gates, masked only', async () => {
 
   // Idempotent: second issue returns same last4, no silent replace.
   res = await fetch(base + '/v1/superwoman/number-issuance/issue', {
-    method: 'POST', headers: auth,
+    method: 'POST', headers: owner,
     body: JSON.stringify({ superwoman_authorized: true,
       institution: 'both' }) });
   const j2 = await res.json();
@@ -82,8 +110,9 @@ test('issuance requires auth and Superwoman authorization', async () => {
     body: JSON.stringify({ superwoman_authorized: true,
       institution: 'both' }) });
   assert.equal(res.status, 401);
+  const owner = await unlockOwner();
   res = await fetch(base + '/v1/superwoman/number-issuance/issue', {
-    method: 'POST', headers: auth,
+    method: 'POST', headers: owner,
     body: JSON.stringify({ institution: 'both' }) });
   assert.equal(res.status, 422);
 });

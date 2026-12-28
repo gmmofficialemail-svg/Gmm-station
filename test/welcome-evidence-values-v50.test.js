@@ -47,7 +47,11 @@ test('v50 render.yaml declares her own-service copy names only', () => {
   const yaml = fs.readFileSync(path.join(__dirname, '..',
     'render.yaml'), 'utf8');
   for (const name of ['DATABASE_URL', 'GMM_DESTINATION_BANK_URL',
-    'GMM_DESTINATION_VENMO_URL', 'GMM_CARD_ISSUER_NAME',
-    'GMM_CARD_ISSUER_PROGRAM_ID'])
+    'GMM_DESTINATION_VENMO_URL'])
     assert.match(yaml, new RegExp('- key: ' + name + '\\n\\s+sync: false'));
+  // No external issuer / third party: issuer copy names are gone.
+  for (const name of ['GMM_CARD_ISSUER_NAME',
+      'GMM_CARD_ISSUER_PROGRAM_ID'])
+    assert.ok(!yaml.includes('- key: ' + name),
+      name + ' not declared');
 });

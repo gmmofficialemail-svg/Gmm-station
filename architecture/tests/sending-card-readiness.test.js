@@ -98,29 +98,24 @@ test('card: implemented, not configured/activated without issuer env; no card cr
   assert.throws(() => new HttpCardIssuerAdapter({ env: {}, tokenProvider }), /CARD_ISSUER_NOT_CONFIGURED/);
 });
 
-test('card: configured by env, usable only on network confirmation; auth checks external funds', async () => {
-  const fetchImpl = jsonFetch(url => {
-    if (url.endsWith('/cards')) return { card_token: 'tok_test_1', last4: '4242', status: 'pending_network_confirmation', network_confirmation: null };
-    if (url.endsWith('/cards/activate')) return { status: 'active', network_confirmation: evidence({ cardRef: 'c1' }) };
-    if (url.endsWith('/cards/freeze')) return { frozen: true, status: 'active' };
-    throw new Error(`unexpected ${url}`);
-  });
-  const adapter = new HttpCardIssuerAdapter({ env: cardEnv, fetchImpl, tokenProvider });
-  const cap = new CardCapability({ env: cardEnv, adapter });
-  assert.equal(cap.readiness().configured, true);
+test('card: env/adapter never configure or activate; auth declines', async () => {
+  assert.throws(() => new HttpCardIssuerAdapter(
+    { env: cardEnv, fetchImpl: async () => { throw new Error('must not fetch'); }, tokenProvider }),
+    /CARD_ISSUER_NOT_CONFIGURED/);
+  const cap = new CardCapability({ env: cardEnv, adapter: {} });
+  assert.equal(cap.readiness().configured, false);
   assert.equal(cap.readiness().activated, false);
+  assert.equal(cap.readiness().card_usable, false);
+  assert.equal(cap.readiness().visa_application_status, 'waiting_decision');
+  assert.equal(cap.readiness().sponsor_credit_limit_status, 'NOT_ACTIVE');
   const created = await cap.requestCard({ cardRef: 'c1', ownerId: 'o1', accountId: 'a1', nameOnCard: 'LILITH' });
-  assert.equal(created.created, true); assert.equal(created.card_usable, false);
-  const activated = await cap.activateCard({ cardRef: 'c1', cardToken: 'tok_test_1' });
-  assert.equal(activated.activated, true); assert.equal(activated.card_usable, true);
-  assert.equal((await cap.freezeCard({ cardRef: 'c1', cardToken: 'tok_test_1' })).frozen, true);
-
-  const card = { cardRef: 'c1', status: 'active', frozen: false, networkConfirmation: evidence({ cardRef: 'c1' }), perAuthorizationLimitMinor: 1000, dailyLimitMinor: 2000 };
+  assert.equal(created.created, false); assert.equal(created.pan_returned, false);
+  assert.equal((await cap.activateCard({ cardRef: 'c1', cardToken: 'tok_test_1' })).activated, false);
+  const card = { cardRef: 'c1', status: 'active', frozen: false, networkConfirmation: evidence({ cardRef: 'c1' }) };
   const request = { cardToken: 'tok_test_1', amountMinor: 500, networkAuthorizationReference: 'net-1' };
   const verify = req => ({ verified: true, networkAuthorizationReference: req.networkAuthorizationReference, amountMinor: req.amountMinor, cardToken: req.cardToken });
-  assert.equal(cap.authorize({ request, verifyNetworkRequest: verify, card, internalMinor: 999999, externallyVerifiedMinor: 100 }).decision, 'declined');
-  const ok = cap.authorize({ request, verifyNetworkRequest: verify, card, externallyVerifiedMinor: 5000 });
-  assert.equal(ok.decision, 'approved'); assert.equal(ok.hold_placed, true);
-  assert.equal(cap.authorize({ request, verifyNetworkRequest: verify, card: { ...card, frozen: true }, externallyVerifiedMinor: 5000 }).reason, 'CARD_FROZEN');
+  const declined = cap.authorize({ request, verifyNetworkRequest: verify, card, externallyVerifiedMinor: 5000 });
+  assert.equal(declined.decision, 'declined'); assert.equal(declined.hold_placed, false);
+  assert.equal(cap.authorize({ request: {}, card }).reason, 'UNKNOWN_CARD_BLOCKED');
   assert.throws(() => cap.authorize({ request: { ...request, card_number: 'x' }, verifyNetworkRequest: verify, card }), /FULL_CARD_NUMBER_FORBIDDEN/);
 });

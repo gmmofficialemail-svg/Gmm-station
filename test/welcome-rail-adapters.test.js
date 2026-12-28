@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { welcomeRailView, resolveWelcomeRail, buildRailSubmission,
-  validateRailAck, validateRailUrl } =
+  validateRailAck, validateRailUrl, verifyWorkloadAssertion,
+  unitRailView, submitUnitAchPayment } =
   require('../welcome-rail-adapters.js');
 const srv = require('../server.js');
 
@@ -39,6 +40,13 @@ test('default: manual download, nothing configured to submit, no secrets in view
   assert.equal(legacyUnit.configured, false);
   assert.equal(welcomeRailView({ GMM_WELCOME_RAIL_ADAPTER: 'stripe' })
     .selection_invalid, true);
+  // Unit path removed: no base URL, never called, stub fails closed.
+  assert.equal(unitRailView({ UNIT_API_TOKEN: 'x' }).base_url, null);
+  assert.equal(unitRailView({}).unit_called, false);
+  assert.equal(v.adapters.unit_ach.unit_adapter_path_removed, true);
+  assert.equal(v.static_credentials_accepted, false);
+  assert.equal(v.auth_mode,
+    'none_authenticated_download_only_packet_ready_not_sent');
   assert.equal(v.adapters.ach_nacha_sftp.transport_implemented, true);
   assert.throws(() => buildRailSubmission({}, packet),
     /WELCOME_RAIL_ADAPTER_NOT_CONFIGURED/);
@@ -55,51 +63,89 @@ test('default: manual download, nothing configured to submit, no secrets in view
     /WELCOME_RAIL_ADAPTER_NOT_CONFIGURED/);
 });
 
-test('legacy dispatch env maps to generic_bank_api; view leaks no values', () => {
-  const env = { GMM_OUTSIDE_DISPATCH_URL: 'https://bank.example/dispatch',
+test('legacy dispatch URL maps to generic; static key fails closed, dynamic assertion instead', async () => {
+  const staticEnv = {
+    GMM_OUTSIDE_DISPATCH_URL: 'https://bank.example/dispatch',
     GMM_OUTSIDE_DISPATCH_SIGNING_KEY: 'secret-value-never-shown' };
-  const v = welcomeRailView(env);
+  let v = welcomeRailView(staticEnv);
   assert.equal(v.selected_adapter, 'generic_bank_api');
-  assert.equal(v.configured, true);
+  // No static keys: a signing-key env name is never used; the
+  // route is packet-ready/not-sent with the exact remove reason.
+  assert.equal(v.configured, false);
+  assert.deepEqual(v.missing_env_names,
+    ['REMOVE_STATIC_CREDENTIAL_ENV:' +
+     'GMM_OUTSIDE_DISPATCH_SIGNING_KEY']);
   assert.ok(!JSON.stringify(v).includes('secret-value-never-shown'));
   assert.ok(!JSON.stringify(v).includes('bank.example'));
+  assert.throws(() => buildRailSubmission(staticEnv, packet),
+    /STATIC_CREDENTIAL_NOT_ACCEPTED_REMOVE_ENV/);
+  const unitResult = await submitUnitAchPayment(
+    { env: { UNIT_API_TOKEN: 'x' } });
+  assert.equal(unitResult.outcome, 'definite_not_submitted');
+  assert.equal(unitResult.unit_called, false);
+
+  const env = {
+    GMM_OUTSIDE_DISPATCH_URL: 'https://bank.example/dispatch' };
+  v = welcomeRailView(env);
+  assert.equal(v.selected_adapter, 'generic_bank_api');
+  assert.equal(v.configured, true);
+  assert.equal(v.auth_mode,
+    'dynamic_workload_identity_ed25519_assertion');
   const sub = buildRailSubmission(env, packet,
     new Date('2026-12-25T00:00:00Z'));
   assert.equal(sub.adapter, 'generic_bank_api');
-  const expected = 'sha256=' + crypto.createHmac('sha256',
-    'secret-value-never-shown')
-    .update('2026-12-25T00:00:00.000Z.' + sub.body).digest('hex');
-  assert.equal(sub.headers['X-GMM-Dispatch-Signature'], expected);
-  assert.equal(sub.headers['X-GMM-Dispatch-Reference'], packet.reference);
+  assert.equal(sub.headers.Authorization, undefined);
+  assert.equal(sub.headers['X-GMM-Dispatch-Signature'], undefined);
+  assert.equal(sub.headers['X-GMM-Dispatch-Reference'],
+    packet.reference);
+  const lower = {};
+  for (const [k, val] of Object.entries(sub.headers))
+    lower[k.toLowerCase()] = val;
+  const verified = verifyWorkloadAssertion(
+    { headers: lower, rawBody: sub.body,
+      now: Date.parse('2026-12-25T00:00:30Z') });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.claims.reference, packet.reference);
+  assert.equal(verified.claims.amount_minor, packet.amount_minor);
+  // Single-use: replaying the same assertion is refused.
+  assert.equal(verifyWorkloadAssertion(
+    { headers: lower, rawBody: sub.body,
+      now: Date.parse('2026-12-25T00:00:30Z') }).ok, false);
 });
 
-test('ach_nacha_https: file body, bearer auth, exact missing names', () => {
+test('ach_nacha_https: file body, dynamic assertion, exact missing names', () => {
   let v = welcomeRailView({ GMM_WELCOME_RAIL_ADAPTER: 'ach_nacha_https' });
   assert.equal(v.configured, false);
   assert.deepEqual(v.missing_env_names,
-    ['GMM_WELCOME_ACH_FILE_URL', 'GMM_WELCOME_ACH_SIGNING_KEY',
-     'GMM_WELCOME_ACH_BEARER_TOKEN',
+    ['GMM_WELCOME_ACH_FILE_URL',
      'GMM_WELCOME_NACHA_COMPANY_ID']);
   const env = { GMM_WELCOME_RAIL_ADAPTER: 'ach_nacha_https',
     GMM_WELCOME_ACH_FILE_URL: 'https://odfi.example/nacha',
-    GMM_WELCOME_ACH_BEARER_TOKEN: 'bank-issued-token',
     GMM_WELCOME_NACHA_COMPANY_ID: '123456789' };
   v = welcomeRailView(env);
   assert.equal(v.configured, true);
-  assert.equal(v.auth_mode, 'bearer_token_issued_by_bank');
-  assert.ok(!JSON.stringify(v).includes('bank-issued-token'));
+  assert.equal(v.auth_mode,
+    'dynamic_workload_identity_ed25519_assertion');
   const sub = buildRailSubmission(env, packet);
   assert.equal(sub.body, packet.nacha_file);
   assert.match(sub.headers['Content-Type'], /text\/plain/);
-  assert.equal(sub.headers.Authorization, 'Bearer bank-issued-token');
+  assert.equal(sub.headers.Authorization, undefined);
+  assert.ok(sub.headers['X-GMM-Workload-Assertion']);
   assert.equal(sub.headers['X-GMM-Dispatch-Nacha-Sha256'],
     packet.nacha_sha256);
+  // A bearer-token env name fails closed, never sent.
+  const bearerEnv = { ...env,
+    GMM_WELCOME_ACH_BEARER_TOKEN: 'bank-issued-token' };
+  v = welcomeRailView(bearerEnv);
+  assert.equal(v.configured, false);
+  assert.ok(v.missing_env_names.includes(
+    'REMOVE_STATIC_CREDENTIAL_ENV:GMM_WELCOME_ACH_BEARER_TOKEN'));
+  assert.ok(!JSON.stringify(v).includes('bank-issued-token'));
 });
 
 test('venmo adapter rides ACH transport; handle-only has no env path', () => {
   const env = { GMM_WELCOME_RAIL_ADAPTER: 'venmo_ach_direct_deposit',
     GMM_WELCOME_ACH_FILE_URL: 'https://odfi.example/nacha',
-    GMM_WELCOME_ACH_SIGNING_KEY: 'k',
     GMM_WELCOME_NACHA_COMPANY_ID: '123456789' };
   const v = welcomeRailView(env);
   assert.equal(v.configured, true);

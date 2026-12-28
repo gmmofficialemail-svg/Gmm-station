@@ -12,8 +12,7 @@ const path = require('node:path');
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-v59-')), 'data.json');
-process.env.GMM_OWNER_PIN = '2468';
-delete process.env.GMM_OWNER_PIN_HASH;
+process.env.GMM_OWNER_PIN_HASH = 'scrypt$Z21tLXRlc3Qtc2FsdC0xNg==$3nfy53oZ0w5nAnyc4ON4ojU+YP5yPzqiA4R0iHSoJGM=';
 for (const n of Object.keys(process.env))
   if (n.startsWith('GMM_WELCOME_') || n.startsWith('UNIT_') ||
       n.startsWith('GMM_OUTSIDE_DISPATCH_'))
@@ -52,7 +51,6 @@ test('own service is never a carrier, configured is not connected', () => {
   const ext = carrierConnectionView({
     GMM_WELCOME_RAIL_ADAPTER: 'ach_nacha_https',
     GMM_WELCOME_ACH_FILE_URL: 'https://odfi.example.com/ach',
-    GMM_WELCOME_ACH_BEARER_TOKEN: 'x',
     GMM_WELCOME_NACHA_COMPANY_ID: '123456789' });
   assert.equal(ext.selected_is_external_carrier, true);
   assert.equal(ext.connected, false);
@@ -62,17 +60,17 @@ test('own service is never a carrier, configured is not connected', () => {
   assert.ok(ext.options.length >= 7);
 });
 
-test('probe is signed, no-money, handshake must be bound', () => {
+test('probe is no-money, no static credential, handshake must be bound', () => {
   const env = { GMM_WELCOME_RAIL_ADAPTER: 'generic_bank_api',
-    GMM_WELCOME_BANK_API_URL: 'https://bank.example.com/api',
-    GMM_WELCOME_BANK_API_SIGNING_KEY: 'test-key' };
+    GMM_WELCOME_BANK_API_URL: 'https://bank.example.com/api' };
   const probe = buildCarrierProbe(env,
     { probeReference: 'WELCOME-CARRIER-TEST1' });
   const body = JSON.parse(probe.body);
   assert.equal(body.amount_minor, 0);
   assert.equal(body.money_moved, false);
-  assert.ok(probe.headers['X-GMM-Carrier-Signature']
-    .startsWith('sha256='));
+  // No static keys: no HMAC signature, no bearer token on probe.
+  assert.equal(probe.headers['X-GMM-Carrier-Signature'], undefined);
+  assert.equal(probe.headers.Authorization, undefined);
   assert.equal(validateCarrierHandshake(
     { status: 'connected', carrier_reference: 'c1' },
     { probe_reference: 'WELCOME-CARRIER-TEST1' }).ok, false);

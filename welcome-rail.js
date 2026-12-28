@@ -10,8 +10,9 @@
  * contract, signed status polling pointed at a template nothing
  * answered, and an ack webhook with nothing to send it. This
  * module is the other end, complete:
- *  - signed submission intake (HMAC timestamp.body or bearer,
- *    keys created inside the app; real env wins)
+ *  - submission intake authenticated by short-lived Ed25519
+ *    dynamic workload assertion (architecture 03, no static
+ *    keys: no bearer token, no HMAC signing key is accepted)
  *  - packet validation: reference, idempotency, amount, currency,
  *    destination routing ABA checksum + account, Nacha hash echo
  *  - idempotent acceptance: bound ack_reference + trace number +
@@ -34,6 +35,8 @@
  * No secret values are returned by any view.
  */
 const crypto = require('node:crypto');
+const { verifyWorkloadAssertion } =
+  require('./welcome-rail-adapters.js');
 
 const RAIL_ID = 'welcome_rail';
 const RAIL_IDENTITY = 'welcome_to_any_and_everything_banking';
@@ -69,49 +72,25 @@ function nextBankingDay(from = new Date(), offsetDays = 1) {
   }
   return d.toISOString().slice(0, 10);
 }
-function tokenEq(a, b) {
-  const x = Buffer.from(String(a || ''));
-  const y = Buffer.from(String(b || ''));
-  return x.length > 0 && x.length === y.length &&
-    crypto.timingSafeEqual(x, y);
-}
 /*
- * Authenticate a rail caller. Signing key: HMAC-SHA256 over
- * timestamp.body (POST) or timestamp.path (GET status), 5-minute
- * freshness, same contract dispatch/status polling already use.
- * Bearer: the inside-created rail bearer token. Either suffices;
- * neither configured = fail closed.
+ * Authenticate a rail caller by dynamic workload assertion
+ * only. Legacy signingKey/bearerToken parameters are accepted
+ * for caller compatibility and deliberately never used: a
+ * static credential proves nothing here and is not accepted.
+ * The assertion must be bound to this exact body (POST) or
+ * path (GET status), unexpired, single-use, and signed by a
+ * trusted workload fingerprint (this process, or public
+ * fingerprints in GMM_WORKLOAD_TRUSTED_FINGERPRINTS).
  */
 function authenticateRailCaller({ headers = {}, rawBody = '',
-    path = '', signingKey = '', bearerToken = '',
+    path = '', trustedFingerprints = null,
     now = Date.now() } = {}) {
-  const key = String(signingKey || '').trim();
-  const bearer = String(bearerToken || '').trim();
-  if (!key && !bearer)
-    return { ok: false, configured: false,
-      error: 'WELCOME_RAIL_NOT_CONFIGURED' };
-  const auth = String(headers.authorization || '');
-  if (bearer && auth.startsWith('Bearer ') &&
-      tokenEq(auth.slice(7), bearer))
-    return { ok: true, configured: true, mode: 'bearer_token' };
-  if (key) {
-    const ts = String(headers['x-gmm-dispatch-timestamp'] || '');
-    const sig = String(headers['x-gmm-dispatch-signature'] || '')
-      .replace(/^sha256=/, '');
-    const ageMs = Math.abs(now - Date.parse(ts));
-    if (ts && Number.isFinite(ageMs) && ageMs <= 5 * 60 * 1000) {
-      for (const material of [ts + '.' + rawBody,
-          ts + '.' + path]) {
-        const expected = crypto.createHmac('sha256', key)
-          .update(material).digest('hex');
-        if (tokenEq(sig, expected))
-          return { ok: true, configured: true,
-            mode: 'hmac_sha256_timestamp' };
-      }
-    }
-  }
-  return { ok: false, configured: true,
-    error: 'WELCOME_RAIL_SIGNATURE_INVALID' };
+  const lower = {};
+  for (const [k, v] of Object.entries(headers || {}))
+    lower[String(k).toLowerCase()] = v;
+  const result = verifyWorkloadAssertion({
+    headers: lower, rawBody, path, trustedFingerprints, now });
+  return { ...result, static_credentials_accepted: false };
 }
 
 function cleanRef(v) {
@@ -322,7 +301,19 @@ function applyRailEvent(entries, body, { now = new Date() } = {}) {
 
 function welcomeRailReadinessView({ configured = false,
     entries = [], submitUrl = null, statusUrlTemplate = null,
-    eventsUrl = null } = {}) {
+    eventsUrl = null, boundEvidence = null } = {}) {
+  // Recognized/activated/working only on bound destination-credit
+  // evidence supplied by the caller. Configured endpoints and
+  // rail code presence never activate the rail. Authentication
+  // is dynamic workload assertion only; no static credential
+  // is present in or accepted by this module.
+  const evidenceBound = !!(boundEvidence
+    && boundEvidence.verified === true
+    && typeof (boundEvidence.evidenceReference
+      || boundEvidence.evidence_reference) === 'string'
+    && (boundEvidence.evidenceReference
+      || boundEvidence.evidence_reference).trim().length > 0);
+  const activated = !!configured && evidenceBound;
   const counts = {};
   for (const e of entries)
     counts[e.status] = (counts[e.status] || 0) + 1;
@@ -332,8 +323,24 @@ function welcomeRailReadinessView({ configured = false,
     role: 'external_bank_in_pathway_out',
     designated_bank: false, interface_only: false,
     created_inside_app: true,
-    working: true, wired: true, connected: !!configured,
-    configured: !!configured, activated: !!configured,
+    code_present: true,
+    working: activated, wired: !!configured,
+    connected: activated,
+    configured: !!configured,
+    recognized: evidenceBound,
+    activated,
+    direct_ready: activated,
+    evidence_state: activated ? 'bound_evidence_verified'
+      : 'represented_not_externally_verified',
+    rails: ['gmm', 'superwoman', 'welcome'],
+    third_parties: false, payment_processor: false,
+    static_credentials_present: false,
+    static_credentials_accepted: false,
+    no_static_keys_compliant: true,
+    authentication:
+      'dynamic_workload_identity_ed25519_assertion',
+    authentication_note:
+      'dynamic_workload_assertion_only_no_static_keys',
     endpoints: {
       submit: 'POST ' + SUBMIT_PATH, submit_url: submitUrl,
       status: 'GET ' + STATUS_PATH_TEMPLATE,
@@ -344,26 +351,26 @@ function welcomeRailReadinessView({ configured = false,
         'POST /v1/superwoman/welcome-rail-acknowledgement',
     },
     everything_the_rail_has: [
-      'signed_submission_intake_hmac_or_bearer',
+      'submission_intake_dynamic_workload_assertion',
       'packet_validation_reference_idempotency_amount_currency',
       'destination_routing_aba_checksum_same_request',
       'nacha_sha256_binding',
       'idempotent_bound_acknowledgement_with_reference',
       'trace_number_and_effective_date',
-      'signed_status_polling_answers_bound_reference_amount',
-      'signed_return_reject_events_terminal',
-      'signed_destination_credit_evidence_intake_bound_last4',
+      'status_answers_bound_reference_amount_dynamic_assertion',
+      'return_reject_events_terminal_dynamic_assertion',
+      'destination_credit_evidence_intake_bound_last4',
       'masked_last4_only_full_numbers_never_stored',
       'ack_never_destination_credit_never_settled',
     ],
     ledger_entries: entries.length,
     ledger_counts_by_status: counts,
     secrets_returned: false,
-    missing_external: configured
-      ? ['destination_credit_showing_at_receiving_institution_' +
+    missing_external: activated ? []
+      : ['destination_credit_showing_at_receiving_institution_' +
           'on_controlled_send',
-         'welcome_signed_bound_evidence_after_credit']
-      : ['owner_pin_unlock_creates_rail_keys_inside_app'],
+         'welcome_signed_bound_evidence_after_credit',
+         ...(configured ? [] : ['welcome_rail_not_configured'])],
     truth_rule: 'welcome_rail_created_and_given_inside_her_system_' +
       'ack_is_rail_acceptance_pending_destination_credit_' +
       'landed_only_on_destination_credit_plus_welcome_signed_' +

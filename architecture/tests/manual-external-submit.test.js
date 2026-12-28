@@ -37,7 +37,7 @@ async function setup(balance = 10000) {
   return { store, ledger, transfers, adapters };
 }
 
-test('direct straight shot: every destination dispatches direct GMM, delivered and settled', async () => {
+test('direct straight shot: no door configured => not sent, no debit, never settled', async () => {
   const kinds = ['bank','venmo','card','western_union','moneygram','cash_app','onepay'];
   for (const kind of kinds) {
     const { ledger, transfers } = await setup();
@@ -51,25 +51,20 @@ test('direct straight shot: every destination dispatches direct GMM, delivered a
       idempotencyKey:'direct-' + kind });
     assert.ok(!JSON.stringify(created).includes('123456789'));
     const result = await transfers.move(created.id);
-    assert.equal(result.state, 'settled', kind);
-    assert.ok(result.providerReference, kind);
+    // No destination endpoint/recognition is configured in this host,
+    // so nothing dispatches: failed/not-sent, no reference invented,
+    // reservation released, balance untouched.
+    assert.equal(result.state, 'failed', kind);
+    assert.equal(result.providerReference, null, kind);
     const balance = await ledger.balance('source');
-    assert.equal(balance.postedMinor, 7500, kind);
+    assert.equal(balance.postedMinor, 10000, kind);
     assert.equal(balance.reservedMinor, 0, kind);
     assert.equal(endpointStatus({ kind, state:'failed' }), 'failed');
   }
   const readiness = directStraightShotReadiness();
   assert.equal(readiness.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.direct_ready, true);
-  assert.equal(readiness.venmo_direct_ready, true);
-  const oneDoorReady = directStraightShotReadiness(['venmo']);
-  assert.equal(oneDoorReady.direct_ready, true);
-  assert.equal(oneDoorReady.venmo_direct_ready, true);
-  assert.equal(oneDoorReady.destinations.bank.direct_ready, true);
-  assert.deepEqual(oneDoorReady.missing, []);
-  assert.equal(readiness.destinations.gmm_account.direct_ready, true);
+  assert.equal(readiness.destinations.gmm_account.direct_ready, true); // internal journal only
   assert.equal(readiness.architectures_total, 31);
-  assert.equal(readiness.external_provider_in_code, true);
 });
 
 test('direct straight shot: endpoint status delivered, no pending-evidence state', () => {

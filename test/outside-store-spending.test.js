@@ -91,7 +91,9 @@ test('VisaNet adapter maps message and response, drops PAN/PIN', () => {
   assert.strictEqual(resp.approved, false);
   assert.strictEqual(declineCodeFor('card_frozen'), '62');
   assert.strictEqual(declineCodeFor('incorrect_pin'), '55');
-  assert.strictEqual(DECLINE_CODES['00'], 'approved');
+  assert.strictEqual(DECLINE_CODES['00'], undefined);
+  assert.strictEqual(declineCodeFor('approved'), '91');
+  assert.strictEqual(mapVisaNetResponse('purchases', { approved: true, response_code: '00' }).approved, false);
   assert.notStrictEqual(messageFingerprint(mapped),
     messageFingerprint({ ...mapped, amount_minor: 2600 }));
 });
@@ -107,32 +109,20 @@ test('replay window refuses stale timestamps', () => {
       .error, 'TIMESTAMP_OUTSIDE_REPLAY_WINDOW');
 });
 
-test('clearing record balanced, idempotent, interchange not invented',
-  () => {
-    const mapped = mapVisaNetMessage('purchases', {
-      transaction_id: 'txn-2', amount_minor: 1000,
-      card_last4: '2349', merchant_name: 'Store' }, {});
-    const record = buildClearingRecord({ mapped,
-      enginePayload: { approved: true, amount_minor: 1000,
-        direction: 'debit', authorization_code: 'ABC123',
-        response_code: '00' },
-      checkingId: 'checking', clearingId: 'visa-clearing' });
-    assert.strictEqual(record.status, 'captured');
-    assert.strictEqual(record.journal_balanced, true);
-    assert.strictEqual(
-      record.journal.reduce((s, j) => s + j.debit_minor, 0),
-      record.journal.reduce((s, j) => s + j.credit_minor, 0));
-    assert.strictEqual(record.settlement.interchange_minor, null);
-    assert.strictEqual(record.settlement.status,
-      'pending_visa_clearing_file');
-    const store = [];
-    assert.strictEqual(recordClearing(store, record).duplicate, false);
-    assert.strictEqual(recordClearing(store, record).duplicate, true);
-    assert.strictEqual(store.length, 1);
-    assert.strictEqual(buildClearingRecord({ mapped,
-      enginePayload: { approved: false, amount_minor: 1000 },
-      checkingId: 'c', clearingId: 'v' }), null);
-  });
+test('clearing is blocked: no record, no negative clearing', () => {
+  const mapped = mapVisaNetMessage('returns', {
+    transaction_id: 'txn-2', amount_minor: 1000,
+    card_last4: '2349', merchant_name: 'Store' }, {});
+  assert.strictEqual(buildClearingRecord({ mapped,
+    enginePayload: { approved: true, amount_minor: 1000,
+      direction: 'credit', authorization_code: 'ABC123',
+      response_code: '00' },
+    checkingId: 'checking', clearingId: 'visa-clearing' }), null);
+  const store = [];
+  const refused = recordClearing(store, { id: 'clr_fake' });
+  assert.strictEqual(refused.blocked, true);
+  assert.strictEqual(store.length, 0);
+});
 
 test('credential loader validates PEMs, never echoes values', () => {
   const empty = loadProductionCredentials({});
@@ -160,7 +150,9 @@ test('credential loader validates PEMs, never echoes values', () => {
       GMM_VISA_TWO_WAY_SSL_CERT_PEM: pair.cert,
       GMM_VISA_TWO_WAY_SSL_KEY_PEM: pair.key,
     });
-    assert.strictEqual(good.production_credentials_complete, true);
+    assert.strictEqual(good.production_credentials_complete, false);
+    assert.strictEqual(good.environment_is_production, false);
+    assert.ok(good.production_credentials_missing.includes('visa_application_decision'));
     assert.strictEqual(good.slots.mle_cert_key_pair_matches, true);
     assert.strictEqual(good.slots.two_way_ssl_pair_matches, true);
     assert.ok(!JSON.stringify(good).includes('PRIVATE KEY'));
@@ -168,8 +160,8 @@ test('credential loader validates PEMs, never echoes values', () => {
       GMM_VISA_TWO_WAY_SSL_CERT_PEM: pair.cert,
       GMM_VISA_TWO_WAY_SSL_KEY_PEM: pair.key,
     };
-    assert.strictEqual(twoWaySslClientConfig(sslEnv).ready, true);
-    assert.strictEqual(buildTwoWaySslAgent(sslEnv).ok, true);
+    assert.strictEqual(twoWaySslClientConfig(sslEnv).ready, false);
+    assert.strictEqual(buildTwoWaySslAgent(sslEnv).ok, false);
     const other = rsaPair();
     const mismatched = {
       GMM_VISA_TWO_WAY_SSL_CERT_PEM: pair.cert,
@@ -185,9 +177,10 @@ test('credential loader validates PEMs, never echoes values', () => {
 
 test('readiness names exact Visa-assigned missing items', () => {
   const r = outsideStoreReadiness({ env: {}, cards: [] });
-  assert.strictEqual(r.builder_side_complete, true);
+  assert.strictEqual(r.builder_side_complete, false);
+  assert.strictEqual(r.visa_application_status, 'waiting_decision');
   assert.deepStrictEqual(r.missing_visa_assigned, [
-    'visa_assigned_bin', 'visa_bid',
+    'visa_application_decision', 'visa_assigned_bin', 'visa_bid',
     'issuer_authorization_reference', 'production_credentials',
     'google_pay_issuer_id',
   ]);
@@ -198,57 +191,45 @@ test('readiness names exact Visa-assigned missing items', () => {
   assert.strictEqual(
     r.components.visanet_message_adapter.events.length, 7);
   assert.strictEqual(
-    r.components.message_level_encryption.ready, true);
-  assert.strictEqual(r.production_swap.rebuild_required, false);
+    r.components.message_level_encryption.ready, false);
+  assert.strictEqual(r.production_swap.rebuild_required, true);
+  assert.strictEqual(r.production_swap.env_swap_activates, false);
 });
 
-test('tokenization refuses without issuer id, never fakes a token',
-  () => {
-    const cards = [];
-    const issued = issueVirtualCard({ store: cards,
-      body: { cardholder_name: 'Lilith' }, env: {} });
-    const tokens = [];
-    const refused = provisionToken({ tokens, cards,
-      body: { card_id: issued.payload.card.id,
-        token_reference: 'tok-ref-1' }, env: {} });
-    assert.strictEqual(refused.http, 409);
-    assert.strictEqual(refused.payload.error, 'TOKENIZATION_NOT_LIVE');
-    assert.strictEqual(tokens.length, 0);
-    const panToken = provisionToken({ tokens, cards,
-      body: { card_id: issued.payload.card.id,
-        token_reference: '4123456789012349' }, env: {} });
-    assert.strictEqual(panToken.http, 422);
-    assert.strictEqual(tokenizationConfig({}).no_fake_token, true);
-    assert.strictEqual(setTokenStatus({ tokens, id: 'x',
-      status: 'suspended' }).http, 404);
-  });
-
-test('PIN slot: hash only, verify, tries, lock', () => {
-  const cards = [];
-  const issued = issueVirtualCard({ store: cards,
-    body: { cardholder_name: 'Lilith' }, env: {} });
-  const id = issued.payload.card.id;
-  assert.strictEqual(verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} }).http, 409);
-  const set = setCardPin({ cards, id, body: { pin: '1234' },
-    env: {} });
-  assert.strictEqual(set.http, 200);
-  assert.ok(!JSON.stringify(cards).includes('"1234"'));
-  assert.strictEqual(cards[0].pin.hash.length, 64);
-  assert.strictEqual(verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} })
-    .payload.response_code, '00');
-  for (let i = 0; i < 3; i++) {
-    verifyCardPin({ cards, body: { card_id: id, pin: '9999' },
-      env: {} });
-  }
-  const locked = verifyCardPin({ cards,
-    body: { card_id: id, pin: '1234' }, env: {} });
-  assert.strictEqual(locked.payload.response_code, '75');
+test('tokenization refuses caller-supplied token references without issuer proof', () => {
+  const cards = [{ id: 'card-1', card_last4: '1234' }];
+  const tokens = [];
+  const refused = provisionToken({ tokens, cards,
+    body: { card_id: 'card-1', token_reference: 'tok-ref-1' }, env: {} });
+  assert.strictEqual(refused.http, 503);
+  assert.strictEqual(refused.payload.error, 'ISSUER_NETWORK_TOKENIZATION_NOT_CONNECTED');
+  assert.strictEqual(tokens.length, 0);
+  const panToken = provisionToken({ tokens, cards,
+    body: { card_id: 'card-1', token_reference: '4123456789012349' }, env: {} });
+  assert.strictEqual(panToken.http, 503);
+  assert.strictEqual(tokens.length, 0);
+  assert.strictEqual(tokenizationConfig({}).no_fake_token, true);
+  assert.strictEqual(setTokenStatus({ tokens, id: 'x',
+    status: 'suspended' }).http, 404);
 });
 
-test('encrypted Visa authorization decrypts, debits once, ' +
-  'encrypts answer; conflict and replay refused', () => {
+test('local PIN credential is blocked pending Visa decision', () => {
+  const cards = [{ id: 'card-1', card_last4: '9876' }];
+  const set = setCardPin({ cards, id: 'card-1', env: {} });
+  assert.strictEqual(set.http, 503);
+  assert.strictEqual(set.payload.pin_set, false);
+  assert.strictEqual(set.payload.pin_once, null);
+  assert.strictEqual(cards[0].pin, undefined);
+  const verify = verifyCardPin({ cards,
+    body: { card_id: 'card-1', pin: '1234' }, env: {} });
+  assert.strictEqual(verify.payload.verified, false);
+  assert.strictEqual(verify.payload.response_code, '91');
+  assert.strictEqual(verifyCardPin({ cards: [],
+    body: { card_last4: '9999', pin: '1234' }, env: {} })
+    .payload.decline_reason, 'unknown_card');
+});
+
+test('encrypted Visa callbacks cannot debit local balances without issuer auth', () => {
   const { publicKey, privateKey } = rsaPair();
   const env = {
     GMM_VISA_MLE_KEY_ID: 'kid-1',
@@ -265,38 +246,11 @@ test('encrypted Visa authorization decrypts, debits once, ' +
   const enc = encryptMlePayload(message, env);
   const first = handleVisaCallback('purchases',
     { encryptedData: enc.jwe }, {}, deps);
-  assert.strictEqual(first.http, 200);
-  assert.ok(first.payload.encryptedData);
-  const answer = decryptMlePayload(first.payload.encryptedData, env);
-  assert.strictEqual(answer.payload.approved, true);
-  assert.strictEqual(answer.payload.response_code, '00');
-  assert.strictEqual(checking.balance_minor, 95000);
-  // Replay: same answer, no second debit.
-  const replay = handleVisaCallback('purchases',
-    { encryptedData: enc.jwe }, {}, deps);
-  assert.strictEqual(replay.http, 200);
-  assert.strictEqual(checking.balance_minor, 95000);
-  // Same reference, different amount: conflict, no debit.
-  const conflict = handleVisaCallback('purchases',
-    { ...message, amount_minor: 6000 }, {}, deps);
-  assert.strictEqual(conflict.http, 409);
-  assert.strictEqual(conflict.payload.error, 'IDEMPOTENCY_CONFLICT');
-  assert.strictEqual(checking.balance_minor, 95000);
-  // Stale timestamp: refused before anything debits.
-  const stale = handleVisaCallback('purchases',
-    { ...message, transaction_id: 'enc-2' },
-    { 'x-visa-timestamp': '1000000000' }, deps);
-  assert.strictEqual(stale.http, 422);
-  assert.strictEqual(checking.balance_minor, 95000);
-  // PIN block with no verification key: plain decline 55.
-  const pinDecline = handleVisaCallback('atm',
-    { transaction_id: 'atm-1', amount_minor: 2000,
-      card_last4: '2349', pin_block: 'ENCRYPTED-BLOCK' }, {}, deps);
-  assert.strictEqual(pinDecline.payload.response_code, '55');
-  assert.strictEqual(pinDecline.payload.decline_reason,
-    'pin_verification_not_configured');
-  assert.strictEqual(checking.balance_minor, 95000);
-  assert.ok(!JSON.stringify(store).includes('ENCRYPTED-BLOCK'));
+  assert.strictEqual(first.http, 503);
+  assert.strictEqual(first.payload.error, 'VISA_CALLBACK_SECRET_NOT_CONFIGURED');
+  assert.strictEqual(checking.balance_minor, 100000);
+  assert.strictEqual(clearing.balance_minor, 0);
+  assert.strictEqual(store.length, 0);
 });
 
 const { ensureCardProgram, provisionProgramCard,
@@ -313,11 +267,11 @@ test('enrollment architecture: issuer record, four cardholders, ' +
   const tokens = [];
   // Issuer enrollment record exists, steps pending, no fake claim.
   let view = enrollmentView({ program, cards, tokens, env: {} });
-  assert.strictEqual(view.enrollment_architecture_ready, true);
+  assert.strictEqual(view.enrollment_architecture_ready, false);
   assert.strictEqual(view.issuer_enrollment.enrollment_record,
     'created');
   assert.strictEqual(view.issuer_enrollment.status,
-    'enrollment_in_progress');
+    'application_waiting_decision');
   assert.strictEqual(view.issuer_enrollment.enrolled_production,
     false);
   assert.strictEqual(view.cardholder_enrollment.enrolled_count, 0);
@@ -332,40 +286,28 @@ test('enrollment architecture: issuer record, four cardholders, ' +
   // Enroll before provisioning is refused plain.
   assert.strictEqual(enrollCardholder({ program, cards,
     body: { slot: 1 }, env: {} }).http, 409);
-  // Provision all four, enroll all four (integration enrollment).
+  // No cardholder can be enrolled before an issuer creates a real card.
   for (let slot = 1; slot <= 4; slot++) {
     const p = provisionProgramCard({ program, cards,
-      body: { slot, cardholder_name: 'Lilith' }, env: {} });
-    assert.strictEqual(p.http, 201);
+      body: { slot, cardholder_name: 'GMM Cardholder' }, env: {} });
+    assert.strictEqual(p.http, 503);
   }
-  const all = enrollAllCardholders({ program, cards, body: {},
-    env: {} });
+  const all = enrollAllCardholders({ program, cards, body: {}, env: {} });
   assert.strictEqual(all.http, 200);
-  assert.deepStrictEqual(all.payload.results.map((r) => r.status),
-    ['enrolled_integration', 'enrolled_integration',
-     'enrolled_integration', 'enrolled_integration']);
   view = enrollmentView({ program, cards, tokens, env: {} });
-  assert.strictEqual(view.cardholder_enrollment.enrolled_count, 4);
+  assert.strictEqual(view.cardholder_enrollment.enrolled_count, 0);
   assert.strictEqual(view.wallet_enrollment.enrolled_count, 0);
   assert.strictEqual(view.wallet_enrollment.no_fake_token, true);
-  // Lifecycle and readiness carry per-card enrollment status.
   const lc = cardProgramLifecycle({ program, cards, env: {} });
-  assert.strictEqual(
-    lc.enrollment.cardholder_enrollment.enrolled_count, 4);
+  assert.strictEqual(lc.enrollment.cardholder_enrollment.enrolled_count, 0);
   const readiness = outsideStoreReadiness({ env: {}, cards,
     program, enrollment: view });
-  assert.strictEqual(readiness.components.enrollment_architecture
-    .cardholder_enrollment.enrolled_count, 4);
   assert.strictEqual(readiness.spendable_in_outside_stores, false);
-  // Push provisioning blocked plainly with exact missing items.
+  // Push provisioning remains blocked because no issuer card exists.
   const push = walletPushProvision({ program, cards, tokens,
     body: { slot: 1 }, env: {} });
-  assert.strictEqual(push.http, 200);
-  assert.strictEqual(push.payload.push_provisioning.status,
-    'blocked_visa_google_values_pending');
-  assert.ok(push.payload.push_provisioning.missing
-    .includes('google_pay_issuer_id'));
-  assert.strictEqual(push.payload.idv.status, 'step_up_slot_ready');
+  assert.strictEqual(push.http, 409);
+  assert.strictEqual(tokens.length, 0);
   const pushToken = walletPushProvision({ program, cards, tokens,
     body: { slot: 1, token_reference: 'tok-ref-1' }, env: {} });
   assert.strictEqual(pushToken.http, 409);
@@ -400,16 +342,18 @@ test('card controls: disputes, fraud gate, 3DS slot, honest', () => {
     id: opened.payload.dispute.id,
     body: { status: 'representment',
       evidence_received: ['clearing_record'] } });
-  assert.strictEqual(moved.payload.dispute.status, 'representment');
-  assert.strictEqual(moved.payload.dispute.evidence
-    .find((e) => e.item === 'clearing_record').received, true);
+  assert.strictEqual(moved.http, 409);
+  assert.strictEqual(disputes[0].status, 'open');
+  assert.strictEqual(openDispute({ disputes, clearing,
+    body: { reference: 'unknown-ref', category: '13',
+      amount_minor: 100 }, env: {} }).http, 409);
 
   // Fraud defaults never block ordinary spending.
   const mapped = mapVisaNetMessage('purchases', {
     transaction_id: 'f1', amount_minor: 1000, card_last4: '2349',
     merchant_name: 'Store', mcc: '5411' }, {});
-  assert.strictEqual(fraudGate({ history: [], mapped, env: {} }),
-    null);
+  assert.strictEqual(fraudGate({ history: [], mapped, env: {} })
+    .decline_reason, 'visa_application_waiting');
   assert.strictEqual(fraudGate({ history: [], mapped,
     env: { GMM_FRAUD_BLOCKED_MCCS: '5411' } }).response_code, '62');
   const now = Date.now();
@@ -421,27 +365,23 @@ test('card controls: disputes, fraud gate, 3DS slot, honest', () => {
 
   // 3DS: frictionless below threshold, challenge at/above, no
   // faked authentication value without a configured ACS.
-  const cards = [];
-  const issued = issueVirtualCard({ store: cards,
-    body: { cardholder_name: 'Lilith' }, env: {} });
+  const cards = [{ id: 'card-1', card_last4: '1234', status: 'pending' }];
   const records = [];
   const low = threeDsAuthenticate({ records, cards,
-    body: { card_id: issued.payload.card.id, amount_minor: 500,
-      reference: '3ds-1' }, env: {} });
+    body: { card_id: 'card-1', amount_minor: 500, reference: '3ds-1' }, env: {} });
   assert.strictEqual(low.payload.three_ds.flow, 'frictionless');
   assert.strictEqual(low.payload.three_ds.status,
-    'slot_ready_acs_not_configured');
-  assert.strictEqual(low.payload.three_ds.authentication_value,
-    null);
+    'blocked_pending_visa_decision');
+  assert.strictEqual(low.payload.three_ds.authentication_value, null);
   const high = threeDsAuthenticate({ records, cards,
-    body: { card_id: issued.payload.card.id, amount_minor: 50000,
-      reference: '3ds-2' }, env: {} });
+    body: { card_id: 'card-1', amount_minor: 50000, reference: '3ds-2' }, env: {} });
   assert.strictEqual(high.payload.three_ds.flow, 'challenge');
 
   const controls = cardControlsConfig({});
-  assert.strictEqual(controls.disputes_chargebacks.slot, 'ready');
-  assert.strictEqual(controls.fraud_controls.slot, 'ready');
-  assert.strictEqual(controls.three_d_secure.slot, 'ready');
+  assert.strictEqual(controls.disputes_chargebacks.slot,
+    'blocked_pending_visa_decision');
+  assert.strictEqual(fraudGate({ history: [], mapped: {}, env: {} })
+    .decline_reason, 'unknown_card');
   const readiness = outsideStoreReadiness({ env: {}, cards: [] });
   assert.strictEqual(readiness.components.card_controls
     .architecture, 'gmm_card_controls');

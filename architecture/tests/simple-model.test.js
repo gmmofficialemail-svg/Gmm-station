@@ -74,14 +74,14 @@ test('Superwoman transfer: one simple path, unused architectures do not block', 
   });
   assert.equal(done.delivered, true);
   assert.equal(done.decision, 'superwoman_sends_when_she_wants');
-  assert.equal(done.paymentProcessor, 'gmm_inside_architecture_02');
-  assert.equal(done.outDoor, 'already_a_capability');
+  assert.equal(done.paymentProcessor, 'none_no_processor_gmm_decides_architecture_02');
+  assert.equal(done.outDoor, 'internal_ledger_door');
   assert.equal(done.unusedArchitecturesBlockTransfer, false);
   assert.equal(done.receipt.stamped, 'last_after_reconciliation');
   assert.equal((await e.balance(b.accountId)).postedMinor, 2500);
 });
 
-test('external transfer truthful: prepared without pathway, never fake delivered', async () => {
+test('external transfer truthful: third-party pathway not_sent, no pathway prepared, never fake delivered', async () => {
   const e = engine();
   const a = await e.openAccount({ ownerId: 'lilith', idempotencyKey: 'simple-acct-04' });
   await e.collectFromStation({
@@ -89,11 +89,30 @@ test('external transfer truthful: prepared without pathway, never fake delivered
     evidence: evidence({ stationId: 4, amountMinor: 3000, reference: 'collect-4' }),
     at: epoch, epoch, idempotencyKey: 'collect-key-04',
   });
+  // A third-party pathway is forbidden in her bank: plain not_sent
+  // with the exact reason, reservation released, no debit.
   const r = await e.superwomanTransfer({
     ownerId: 'lilith', sourceAccountId: a.accountId, amountMinor: 1000,
     destination: { kind: 'external_bank', source: 'increase' },
     consentReference: 'superwoman-decision-2', idempotencyKey: 'transfer-key-02',
   });
   assert.equal(r.delivered, false); assert.equal(r.settlement_confirmed, false);
-  assert.equal(r.state, 'prepared_awaiting_external_recognition');
+  assert.equal(r.status, 'not_sent'); assert.equal(r.state, 'not_sent');
+  assert.equal(r.reason, 'THIRD_PARTY_PATHWAY_FORBIDDEN_NO_THIRD_PARTIES');
+  assert.equal(r.reservation, 'released'); assert.equal(r.debit, 'none');
+  assert.equal((await e.balance(a.accountId)).availableMinor, 3000);
+  // GMM/Superwoman/Welcome pathway with no dispatch wired: prepared,
+  // not sent, reservation held for resume-or-cancel, never delivered.
+  const prepared = await e.superwomanTransfer({
+    ownerId: 'lilith', sourceAccountId: a.accountId, amountMinor: 1000,
+    destination: { kind: 'external_bank', source: 'welcome' },
+    consentReference: 'superwoman-decision-3', idempotencyKey: 'transfer-key-03',
+  });
+  assert.equal(prepared.delivered, false);
+  assert.equal(prepared.status, 'not_sent');
+  assert.equal(prepared.state, 'prepared_awaiting_external_recognition');
+  assert.equal(prepared.reason, 'approved_external_delivery_pathway_not_wired');
+  assert.equal((await e.balance(a.accountId)).availableMinor, 2000);
+  await e.cancelSend({ intentId: prepared.intentId });
+  assert.equal((await e.balance(a.accountId)).availableMinor, 3000);
 });

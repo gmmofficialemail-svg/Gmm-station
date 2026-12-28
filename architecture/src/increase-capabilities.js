@@ -1,12 +1,14 @@
 /**
- * Internal Increase-capability architecture for GMM.
- * This is a GMM-owned capability composition layer, not an external Increase
- * account, API client, payment processor, credential or authentication target.
+ * GMM internal capability architecture (architecture 01).
+ * This is a GMM-owned composition layer only: no external company, API
+ * client, payment processor, credential or authentication target sits
+ * behind it. Welcome is the external bank; destinations are destinations
+ * only. The legacy class name is kept as an alias for existing imports.
  */
-export class IncreaseCapabilityArchitecture {
+export class GmmInternalCapabilityArchitecture {
   constructor({ accounts, ledger, transfers, authorization, webhooks, reconciliation, recovery, inboundPayments = null, internalTransfers = null, railTransfers = null, checkDeposits = null, checkMailing = null, cards = null, lockboxes = null, entities = null }) {
     const required={accounts,ledger,transfers,authorization,webhooks,reconciliation,recovery};
-    for (const [name,value] of Object.entries(required)) if (!value) throw new Error(`GMM_INCREASE_CAPABILITY_${name.toUpperCase()}_REQUIRED`);
+    for (const [name,value] of Object.entries(required)) if (!value) throw new Error(`GMM_INTERNAL_CAPABILITY_${name.toUpperCase()}_REQUIRED`);
     Object.assign(this,required);
     this.inboundPayments=inboundPayments;
     this.internalTransfers=internalTransfers;
@@ -78,7 +80,11 @@ export class IncreaseCapabilityArchitecture {
 
   inspect() {
     return Object.freeze({
-      architecture:'GMM_INTERNAL_INCREASE_CAPABILITIES',
+      architecture:'GMM_INTERNAL_CAPABILITIES',
+      external_bank:'welcome',
+      destinations_only:true,
+      third_party_dependency:false,
+      third_party_authentication:false,
       external_increase_dependency:false,
       external_increase_authentication:false,
       capabilities:Object.freeze({
@@ -92,12 +98,12 @@ export class IncreaseCapabilityArchitecture {
         webhook_event_intake:'gmm_webhook_inbox',
         reconciliation:'gmm_reconciliation',
         recovery:'gmm_recovery_worker',
-        rail_specific_transfers:this.railTransfers ? 'implemented_source_fail_closed_until_institution' : 'activation_inputs_missing',
+        rail_specific_transfers:this.railTransfers ? 'implemented_source_fail_closed_until_welcome_evidence' : 'activation_inputs_missing',
         check_deposits:this.checkDeposits ? 'implemented_source_requires_verified_evidence' : 'activation_inputs_missing',
-        check_mailing:this.checkMailing ? 'implemented_source_fail_closed_until_institution' : 'activation_inputs_missing',
-        debit_cards_and_controls:this.cards ? 'implemented_source_requires_card_issuer' : 'activation_inputs_missing',
+        check_mailing:this.checkMailing ? 'implemented_source_fail_closed_until_welcome_evidence' : 'activation_inputs_missing',
+        debit_cards_and_controls:this.cards ? 'implemented_source_requires_welcome_card_evidence' : 'activation_inputs_missing',
         lockboxes:this.lockboxes ? 'implemented_source_requires_verified_evidence' : 'activation_inputs_missing',
-        entity_onboarding:this.entities ? 'implemented_source_requires_identity_verifier' : 'activation_inputs_missing'
+        entity_onboarding:this.entities ? 'implemented_source_requires_welcome_identity_evidence' : 'activation_inputs_missing'
       }),
       capability_activation:Object.freeze({
         rail_transfers:this.railTransfers?.inspect() ?? null,
@@ -110,3 +116,6 @@ export class IncreaseCapabilityArchitecture {
     });
   }
 }
+
+/** Legacy import name; internal GMM capabilities only, no external company. */
+export const IncreaseCapabilityArchitecture = GmmInternalCapabilityArchitecture;

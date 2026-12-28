@@ -153,18 +153,25 @@ test('venmo $350 straight shot: activated door attempts, delivered only on bound
   assert.equal(r1.body.provider_reference, 'VENMO-350-REF');
 });
 
-test('host wiring: gates code-open, doors activated in code', async () => {
+test('host wiring: gates code-open, doors NOT activated without evidence', async () => {
   const pool = { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }),
     query: async () => ({ rows: [] }) };
   const adapters = buildFailClosedHostAdapters({ pool, env: {} });
   assert.equal(adapters.verifyInboundEvidence, undefined);
   assert.equal(adapters.evidenceGates.bankingRail.authorized, false);
   assert.equal(adapters.evidenceGates.cardsGooglePay.provisioned, false);
-  assert.equal(adapters.evidenceGates.outsideDoors.venmo.activated, true);
+  assert.equal(adapters.evidenceGates.outsideDoors.venmo.activated, false);
+  assert.equal(adapters.evidenceGates.outsideDoors.venmo.dispatch_configured, false);
+  assert.equal(adapters.evidenceGates.outsideDoors.venmo.recognition_verified, false);
   const readiness = await adapters.getReadiness();
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
-  assert.equal(readiness.directReady, true);
+  assert.equal(readiness.venmoDirectReady, false);
+  assert.deepEqual(readiness.registeredAdapterKinds, []);
+  for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
+    assert.equal(readiness.deliveryDoors[kind].activated, false, kind);
+    assert.equal(readiness.deliveryDoors[kind].direct_ready, false, kind);
+  }
   // With clearing id + trusted registry, inbound verifier wires (still
   // per-payment funded evidence required before any credit).
   const wired = buildFailClosedHostAdapters({ pool, env: {

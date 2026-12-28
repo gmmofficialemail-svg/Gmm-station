@@ -1,131 +1,55 @@
 /**
- * SUPERWOMAN GMM
- * REAL CREDIT CARD ISSUANCE & CREDENTIAL PROVISIONING
+ * Welcome/GMM card slots — no credit-card issuance while the Visa
+ * application is waiting for Visa's decision.
  *
- * Production integration architecture.
- *
- * Issuer supplies:
- * - Card number
- * - Expiration date
- * - CVV/CVC
- * - Card activation
- * - Credit facility
- *
- * GMM does not manufacture card credentials.
+ * GMM does not manufacture card credentials (no local PAN/CVV), has
+ * no external issuer API, and never marks a slot active or usable.
+ * Four slots draw on shared Welcome/GMM Checking (no per-card
+ * balance); $150,000 limits and the NOT_ACTIVE sponsor credit
+ * limit are limits, never balances. Env is never issuer evidence.
  */
-
-export interface GMMCardholder {
-  customerId: string;
-  issuerCustomerId: string;
+export interface GMMCardSlot {
+  slot: 1 | 2 | 3 | 4;
+  status: "BLOCKED_PENDING_VISA_DECISION";
+  last4: null;
+  balanceMinor: null;
+  perTransactionLimitMinor: 15000000;
+  dailyLimitMinor: 15000000;
+  sponsorCreditLimitMinor: 15000000;
+  sponsorCreditLimitStatus: "NOT_ACTIVE";
+  limitsAreBalances: false;
+  spendableOnNetwork: false;
+  googlePayProvisioned: false;
 }
 
-export interface GMMCardProgram {
-  programId: string;
-  issuerId: string;
-  approved: boolean;
-}
-
-export interface CardIssuanceRequest {
-  cardholder: GMMCardholder;
-  program: GMMCardProgram;
-  idempotencyKey: string;
-}
-
-export interface IssuedCard {
-  issuerCardId: string;
-  status: "PENDING" | "ACTIVE" | "DECLINED";
-  last4?: string;
-  expirationMonth?: number;
-  expirationYear?: number;
-  creditLimit?: number;
-  currency: string;
-}
-
-export interface SecureCredentialSession {
-  sessionId: string;
-  presentationUrl: string;
-  expiresAt: string;
-}
-
-export interface RealCardIssuer {
-  verifyProgram(
-    programId: string
-  ): Promise<boolean>;
-
-  issueCard(
-    request: CardIssuanceRequest
-  ): Promise<IssuedCard>;
-
-  activateCard(
-    issuerCardId: string
-  ): Promise<IssuedCard>;
-
-  retrieveCard(
-    issuerCardId: string
-  ): Promise<IssuedCard>;
-
-  createSecureCredentialSession(
-    issuerCardId: string,
-    customerAuthorization: string
-  ): Promise<SecureCredentialSession>;
-}
+export const GMM_CARD_SLOTS: readonly GMMCardSlot[] = Object.freeze(
+  ([1, 2, 3, 4] as const).map((slot) => Object.freeze({
+    slot,
+    status: "BLOCKED_PENDING_VISA_DECISION" as const,
+    last4: null,
+    balanceMinor: null,
+    perTransactionLimitMinor: 15000000 as const,
+    dailyLimitMinor: 15000000 as const,
+    sponsorCreditLimitMinor: 15000000 as const,
+    sponsorCreditLimitStatus: "NOT_ACTIVE" as const,
+    limitsAreBalances: false as const,
+    spendableOnNetwork: false as const,
+    googlePayProvisioned: false as const
+  }))
+);
 
 export class SuperwomanCardIssuance {
-
-  constructor(
-    private readonly issuer: RealCardIssuer
-  ) {}
-
-  async issue(
-    request: CardIssuanceRequest
-  ): Promise<IssuedCard> {
-
-    if (!request.cardholder.issuerCustomerId) {
-      throw new Error("ISSUER_CUSTOMER_REQUIRED");
-    }
-
-    if (!request.program.approved) {
-      throw new Error("CARD_PROGRAM_NOT_APPROVED");
-    }
-
-    const approved =
-      await this.issuer.verifyProgram(
-        request.program.programId
-      );
-
-    if (!approved) {
-      throw new Error("ISSUER_PROGRAM_UNVERIFIED");
-    }
-
-    return this.issuer.issueCard(request);
+  async issue(): Promise<never> {
+    throw new Error("CARD_ISSUANCE_BLOCKED_PENDING_VISA_DECISION");
   }
-
-  async activate(
-    issuerCardId: string
-  ): Promise<IssuedCard> {
-
-    return this.issuer.activateCard(issuerCardId);
+  async activate(): Promise<never> {
+    throw new Error("CARD_ACTIVATION_BLOCKED_PENDING_VISA_DECISION");
   }
-
-  async getCard(
-    issuerCardId: string
-  ): Promise<IssuedCard> {
-
-    return this.issuer.retrieveCard(issuerCardId);
+  async getCard(): Promise<never> {
+    throw new Error("CARD_NOT_ISSUED_VISA_APPLICATION_WAITING");
   }
-
-  async getCredentials(
-    issuerCardId: string,
-    customerAuthorization: string
-  ): Promise<SecureCredentialSession> {
-
-    if (!customerAuthorization) {
-      throw new Error("CARDHOLDER_AUTHORIZATION_REQUIRED");
-    }
-
-    return this.issuer.createSecureCredentialSession(
-      issuerCardId,
-      customerAuthorization
-    );
+  async getCredentials(): Promise<never> {
+    throw new Error("CARD_CREDENTIALS_NOT_ISSUED_NO_LOCAL_PAN_CVV");
   }
+  slots(): readonly GMMCardSlot[] { return GMM_CARD_SLOTS; }
 }

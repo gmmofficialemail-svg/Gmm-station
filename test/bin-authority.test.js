@@ -18,8 +18,10 @@ const PRODUCTION_ENV = {
 };
 
 test('BIN validation: shape only, never assignment', () => {
-  assert.strictEqual(validateBin('41234567').assignable, true);
-  assert.strictEqual(validateBin('412345').assignable, true);
+  assert.strictEqual(validateBin('41234567').shape_valid, true);
+  assert.strictEqual(validateBin('41234567').assignable, false);
+  assert.strictEqual(validateBin('41234567').assigned, false);
+  assert.strictEqual(validateBin('412345').shape_valid, true);
   assert.ok(validateBin('00000000').reasons
     .includes('BIN_SAMPLE_STANDIN_NOT_ASSIGNED'));
   assert.strictEqual(validateBin('00000000').assignable, false);
@@ -35,9 +37,14 @@ test('BIN validation: shape only, never assignment', () => {
 test('stand-in slot: no fake assigned BIN', () => {
   const cfg = binAuthorityConfig({});
   assert.strictEqual(cfg.infrastructure,
-    'production_bin_authority');
+    'welcome_gmm_card_slot_bin_gate');
+  assert.strictEqual(cfg.issuer, 'Welcome/GMM');
+  assert.strictEqual(cfg.visa_application_status, 'waiting_decision');
+  assert.strictEqual(cfg.card_program.slot_count, 4);
+  assert.strictEqual(cfg.card_program.per_card_balance_minor, null);
+  assert.strictEqual(cfg.card_program.sponsor_credit_limit_status, 'NOT_ACTIVE');
+  assert.strictEqual(cfg.card_program.limits_are_balances, false);
   assert.strictEqual(cfg.bin_authority, 'Visa');
-  assert.strictEqual(cfg.issuer, 'GMM');
   assert.strictEqual(cfg.slot.status,
     'stand_in_until_visa_assignment');
   assert.strictEqual(cfg.active_bin, '00000000');
@@ -49,7 +56,8 @@ test('stand-in slot: no fake assigned BIN', () => {
   assert.ok(cfg.production_readiness.missing
     .includes('GMM_BIN_ASSIGNMENT_REF'));
   assert.strictEqual(
-    cfg.seamless_visa_assignment_swap.rebuild_required, false);
+    cfg.seamless_visa_assignment_swap.rebuild_required, true);
+  assert.strictEqual(cfg.seamless_visa_assignment_swap.env_swap_activates, false);
   assert.strictEqual(cfg.secrets_in_code, false);
 });
 
@@ -74,42 +82,40 @@ test('invalid assignment falls back to stand-in', () => {
     .includes('BIN_VISA_PREFIX_REQUIRED'));
 });
 
-test('seamless Visa assignment swap is config only', () => {
+test('configured Visa assignment references remain unverified until external proof exists', () => {
   const cfg = binAuthorityConfig(PRODUCTION_ENV);
-  assert.strictEqual(cfg.slot.status, 'visa_assignment_configured');
-  assert.strictEqual(cfg.active_bin, '41234567');
-  assert.strictEqual(cfg.active_bin_kind, 'visa_assigned');
-  assert.strictEqual(cfg.bin_assigned, true);
-  assert.strictEqual(cfg.production_readiness.ready, true);
-  assert.strictEqual(
-    cfg.production_readiness.spendable_on_network, true);
-  assert.deepStrictEqual(cfg.production_readiness.missing, []);
+  assert.strictEqual(cfg.slot.status, 'assignment_configured_unverified');
+  assert.strictEqual(cfg.active_bin, '00000000');
+  assert.strictEqual(cfg.active_bin_kind, 'stand_in_sample');
+  assert.strictEqual(cfg.bin_assigned, false);
+  assert.strictEqual(cfg.production_readiness.ready, false);
+  assert.strictEqual(cfg.production_readiness.spendable_on_network, false);
+  assert.ok(cfg.production_readiness.missing.includes('bound_visa_bin_assignment_evidence'));
   assert.strictEqual(cfg.slot.assignment_reference_echoed, false);
   assert.ok(!JSON.stringify(cfg).includes('visa-assignment-ref'));
 
   const issuing = cardIssuingConfig(PRODUCTION_ENV);
-  assert.strictEqual(issuing.mode, 'production_configured');
-  assert.strictEqual(issuing.bin, '41234567');
-  assert.strictEqual(issuing.bin_authority.bin_assigned, true);
-  assert.ok(issuing.production_swap.set_environment
-    .includes('GMM_BIN_ASSIGNMENT_REF'));
+  assert.strictEqual(issuing.mode, 'stand_in_until_production');
+  assert.strictEqual(issuing.bin, '00000000');
+  assert.strictEqual(issuing.bin_authority.bin_assigned, false);
+  assert.strictEqual(issuing.spendable_on_network, false);
+  assert.strictEqual(issuing.issuer_adapter_connected, false);
 
   const store = [];
   const issued = issueVirtualCard({ store, env: PRODUCTION_ENV,
-    body: { cardholder_name: 'Valerica Treadway' } });
-  assert.strictEqual(issued.http, 201);
-  assert.ok(issued.payload.pan_once.startsWith('41234567'));
-  assert.strictEqual(issued.payload.bin_assigned, true);
-  assert.strictEqual(issued.payload.spendable_on_network, true);
+    body: { cardholder_name: 'GMM Cardholder' } });
+  assert.strictEqual(issued.http, 503);
+  assert.strictEqual(store.length, 0);
+  assert.strictEqual(issued.payload.pan_returned, false);
 });
-
 test('assigned BIN with credentials pending is not ready', () => {
   const cfg = binAuthorityConfig({
     GMM_CARD_BIN: '41234567',
     GMM_BIN_ASSIGNMENT_REF: 'ref',
   });
-  assert.strictEqual(cfg.bin_assigned, true);
+  assert.strictEqual(cfg.bin_assigned, false);
   assert.strictEqual(cfg.production_readiness.ready, false);
+  assert.ok(cfg.production_readiness.missing.includes('bound_visa_bin_assignment_evidence'));
   assert.ok(cfg.production_readiness.missing
     .includes('GMM_VISA_BID'));
   const issuing = cardIssuingConfig({
@@ -117,6 +123,6 @@ test('assigned BIN with credentials pending is not ready', () => {
     GMM_BIN_ASSIGNMENT_REF: 'ref',
   });
   assert.strictEqual(issuing.mode,
-    'bin_assigned_credentials_pending');
+    'stand_in_until_production');
   assert.strictEqual(issuing.spendable_on_network, false);
 });

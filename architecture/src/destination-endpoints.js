@@ -97,23 +97,43 @@ export function createDestinationEndpoints({
 
   const report = () => Object.freeze(Object.fromEntries(
     EXTERNAL_DESTINATION_KINDS.map(kind => {
-      const configured = true; // endpoints configured in code
+      const executorPresent = Boolean(executorFor(kind));
+      const kindConfigured = Array.isArray(configuredKinds)
+        ? configuredKinds.map(k => normalizeDestinationKind(k)).includes(kind)
+        : false;
+      // Configured requires both an explicitly configured kind and
+      // a real executor behind the endpoint. Recognized/activated
+      // require bound delivered-proof/recognition evidence.
+      const configured = executorPresent && kindConfigured;
+      const recognized = proofKinds().has(kind);
+      const activated = configured && recognized;
+      const missing = [];
+      if (!executorPresent) missing.push(`${kind}_destination_executor_not_configured`);
+      if (!kindConfigured) missing.push(`${kind}_destination_endpoint_not_configured`);
+      if (!recognized) missing.push(`${kind}_outside_recognition_evidence_missing`);
       return [kind, Object.freeze({
         ...destinationEndpointPaths(kind),
         endpoint_in_code: true,
         configured,
-        executor_present: Boolean(executorFor(kind)),
-        executor: executorFor(kind)
+        executor_present: executorPresent,
+        executor: executorPresent
           ? (executor?.executor ?? 'configured_executor') : null,
         recognition_provider_present: typeof recognitionProvider === 'function',
-        recognition_status: 'ready',
-        recognition_verified: proofKinds().has(kind),
+        recognition_status: recognized ? 'bound_evidence_verified' : 'not_recognized',
+        recognition_verified: recognized,
+        recognized,
         dispatch_configured: configured,
-        activated: true,
-        direct_ready: true,
+        activated,
+        direct_ready: activated,
+        evidence_state: activated ? 'bound_evidence_verified'
+          : 'represented_not_externally_verified',
+        rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+        welcome_in_path: true,
+        destination_only: true,
+        third_party_wired: false,
         authentication: 'dynamic_workload_identity_no_static_keys',
         static_credentials_required: false,
-        missing: [],
+        missing: Object.freeze(missing),
       })];
     })));
 
@@ -200,6 +220,19 @@ export function createDestinationEndpoints({
       // Dispatch already happened above; record follows its answer.
       // No settlement/evidence binding gate in front of dispatch.
       const ref = validProviderReference(result?.provider_reference ?? result?.providerReference ?? result?.external_reference);
+      const bad = (a, b) => a != null && a !== b;
+      if (bad(result?.transfer_id ?? result?.transferId, record.transferId)
+          || bad(result?.amount_minor ?? result?.amountMinor, record.amountMinor)
+          || bad(result?.currency, 'USD')
+          || bad(normalizeDestinationKind(result?.destination_kind ?? result?.destinationKind ?? kind), kind)
+          || bad(result?.recipient_reference ?? result?.recipientReference, record.recipientReference)) {
+        record.status = 'failed';
+        record.reason = 'DESTINATION_ENDPOINT_UNBOUND_CONFIRMATION';
+        if (store.size >= 1000) store.delete(store.keys().next().value);
+        store.set(record.idempotencyKey, record);
+        return response(200, { ...boundBody(record, 'failed'),
+          accepted: false, reason: record.reason, external_delivery: false });
+      }
       if (ref) record.providerReference = ref;
       record.status = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
       if (isDeliveredStatus(record.status)) {
@@ -270,20 +303,40 @@ export function createDestinationEndpoints({
     if (!valid) return response(400, { recognized: false, error: 'DESTINATION_ENDPOINT_RECOGNITION_BINDING_INVALID' });
     if (typeof recognitionProvider === 'function') {
       const evidence = await recognitionProvider(kind, Object.freeze({ ...body }));
-      if (evidence) return response(200, evidence);
+      const bound = evidence && evidence.recognized === true
+        && typeof evidence.recognition_reference === 'string'
+        && evidence.recognition_reference.trim().length > 0
+        && evidence.adapter_id === paths.adapter_id
+        && normalizeDestinationKind(evidence.destination_kind ?? kind) === kind
+        && typeof evidence.endpoint_url === 'string'
+        && evidence.endpoint_url.replace(/\/+$/, '').endsWith(paths.deliver);
+      if (bound) {
+        return response(200, {
+          recognized: true,
+          recognition_status: 'bound_evidence_verified',
+          recognition_reference: evidence.recognition_reference,
+          activated: true,
+          direct_ready: true,
+          destination_kind: kind,
+          adapter_id: paths.adapter_id,
+          endpoint_url: body.endpoint_url,
+          missing: [],
+        });
+      }
     }
-    // No self-certification is issued here: without an outside
-    // recognition provider this door is not recognized or activated.
+    // No self-certification: without bound outside recognition
+    // evidence this door is not recognized or activated.
     return response(200, {
-      recognized: true,
-      recognition_status: 'ready',
-      recognition_reference: `gmm-${kind}-adapter`,
-      activated: true,
-      direct_ready: true,
+      recognized: false,
+      recognition_status: 'not_recognized',
+      recognition_reference: null,
+      activated: false,
+      direct_ready: false,
       destination_kind: kind,
       adapter_id: paths.adapter_id,
       endpoint_url: body.endpoint_url,
-      missing: [],
+      evidence_state: 'represented_not_externally_verified',
+      missing: [`${kind}_outside_recognition_evidence_missing`],
     });
   }
 

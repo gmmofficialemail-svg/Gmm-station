@@ -56,10 +56,11 @@ const SELECTABLE_ADAPTER_IDS = Object.freeze(ADAPTER_IDS.filter(
 const UNIT_ENV_NAMES = Object.freeze([
   'UNIT_ENVIRONMENT', 'UNIT_API_TOKEN', 'UNIT_CUSTOMER_ID',
   'UNIT_DEPOSIT_ACCOUNT_ID', 'UNIT_WEBHOOK_SECRET']);
-const UNIT_BASE_URLS = Object.freeze({
-  sandbox: 'https://api.s.unit.sh',
-  live: 'https://api.unit.co',
-});
+// No Unit base URL exists in this module: the Unit adapter path
+// is removed, not merely unselected. Legacy UNIT_* names are
+// recognized only so stale config fails closed with an exact
+// reason and is never called, read for a credential, or echoed.
+const UNIT_BASE_URLS = Object.freeze({});
 
 // A Nacha company ID is issued by the ODFI/bank. The in-code
 // placeholder keeps manual packet generation possible, but it must
@@ -88,11 +89,169 @@ function nachaCompanyIdGate(env = {}) {
         'manual packet download remains truthfully not submitted.' };
 }
 
-// Per-adapter env contract. `required` names must all be set (values
-// live in Render env, never in code/git/chat) before that adapter can
-// submit. `oneOfAuth` = exactly the auth the receiving rail issued:
-// an HMAC signing key (Welcome signs timestamp.body) OR a bearer
-// token the bank issued for its API. Neither is invented here.
+
+/*
+ * No static keys (architecture 03): HTTPS rail submissions carry
+ * a short-lived Ed25519 dynamic workload assertion instead of a
+ * static bearer token or HMAC signing key. The keypair is
+ * ephemeral per process, generated in memory, never configured
+ * by Lilith and never stored. A receiver trusts only public-key
+ * fingerprints registered through GMM's own control plane
+ * (GMM_WORKLOAD_TRUSTED_FINGERPRINTS, public values only) or,
+ * inside this station, this process's own fingerprint. Static
+ * credential env names are recognized only to fail closed with
+ * an exact remove-this-name reason; their values are never
+ * sent, signed with, or returned. Inside-created overlay values
+ * injected by the server (marked _gmm_*_architecture_issued /
+ * _gmm_rail_configured_inside_app) are likewise never sent:
+ * the dynamic assertion replaces them.
+ */
+const STATIC_CREDENTIAL_ENV_NAMES = Object.freeze({
+  ach_nacha_https: Object.freeze(['GMM_WELCOME_ACH_SIGNING_KEY',
+    'GMM_WELCOME_ACH_BEARER_TOKEN']),
+  generic_bank_api: Object.freeze([
+    'GMM_WELCOME_BANK_API_SIGNING_KEY',
+    'GMM_WELCOME_BANK_API_BEARER_TOKEN',
+    'GMM_OUTSIDE_DISPATCH_SIGNING_KEY']),
+  venmo_ach_direct_deposit: Object.freeze([
+    'GMM_WELCOME_BANK_API_SIGNING_KEY',
+    'GMM_WELCOME_BANK_API_BEARER_TOKEN',
+    'GMM_OUTSIDE_DISPATCH_SIGNING_KEY',
+    'GMM_WELCOME_ACH_SIGNING_KEY',
+    'GMM_WELCOME_ACH_BEARER_TOKEN']),
+  rtp_https: Object.freeze(['GMM_WELCOME_RTP_SIGNING_KEY',
+    'GMM_WELCOME_RTP_BEARER_TOKEN']),
+  fednow_https: Object.freeze(['GMM_WELCOME_FEDNOW_SIGNING_KEY',
+    'GMM_WELCOME_FEDNOW_BEARER_TOKEN']),
+  wire_https: Object.freeze(['GMM_WELCOME_WIRE_SIGNING_KEY',
+    'GMM_WELCOME_WIRE_BEARER_TOKEN']),
+});
+const WORKLOAD_ISSUER = 'gmm-superwoman-workload';
+const WORKLOAD_SUBJECT = 'superwoman-workload';
+const ASSERTION_TTL_SECONDS = 60;
+let _workloadPair = null;
+function workloadPair() {
+  if (!_workloadPair)
+    _workloadPair = crypto.generateKeyPairSync('ed25519');
+  return _workloadPair;
+}
+function workloadPublicKey() {
+  return workloadPair().publicKey.export(
+    { type: 'spki', format: 'der' }).toString('base64url');
+}
+function workloadFingerprint(publicKeyB64url) {
+  return crypto.createHash('sha256')
+    .update(Buffer.from(String(publicKeyB64url || ''), 'base64url'))
+    .digest('hex');
+}
+function dynamicWorkloadIdentityView() {
+  const publicKey = workloadPublicKey();
+  return { mode: 'dynamic_workload_identity_ed25519_assertion',
+    issuer: WORKLOAD_ISSUER, subject: WORKLOAD_SUBJECT,
+    public_key: publicKey,
+    fingerprint: workloadFingerprint(publicKey),
+    assertion_ttl_seconds: ASSERTION_TTL_SECONDS,
+    static_credentials_required: false,
+    static_credentials_accepted: false };
+}
+function signWorkloadAssertion({ audience = '', adapter = '',
+    reference = '', idempotencyKey = '', amountMinor = null,
+    currency = 'USD', payload = '', path: payloadPath = '',
+    now = new Date() } = {}) {
+  const material = payloadPath || String(payload || '');
+  const iat = Math.floor(now.getTime() / 1000);
+  const claims = { iss: WORKLOAD_ISSUER, sub: WORKLOAD_SUBJECT,
+    aud: String(audience || ''), iat,
+    exp: iat + ASSERTION_TTL_SECONDS,
+    jti: crypto.randomUUID(), adapter: String(adapter || ''),
+    reference: String(reference || ''),
+    idempotency_key: String(idempotencyKey || ''),
+    amount_minor: amountMinor, currency,
+    payload_sha256: crypto.createHash('sha256')
+      .update(material).digest('hex') };
+  const encoded = Buffer.from(JSON.stringify(claims))
+    .toString('base64url');
+  const signature = crypto.sign(null, Buffer.from(encoded),
+    workloadPair().privateKey).toString('base64url');
+  const publicKey = workloadPublicKey();
+  return { 'X-GMM-Workload-Assertion': encoded + '.' + signature,
+    'X-GMM-Workload-Public-Key': publicKey,
+    'X-GMM-Workload-Fingerprint': workloadFingerprint(publicKey),
+    'X-GMM-Dispatch-Signature-Algorithm':
+      'ed25519-dynamic-workload-assertion' };
+}
+const _assertionReplay = new Map();
+function verifyWorkloadAssertion({ headers = {}, rawBody = '',
+    path: payloadPath = '', trustedFingerprints = null,
+    now = Date.now() } = {}) {
+  const fail = (error) => ({ ok: false, configured: true,
+    mode: 'dynamic_workload_identity_ed25519_assertion', error });
+  const assertion = String(
+    headers['x-gmm-workload-assertion'] || '');
+  const publicKey = String(
+    headers['x-gmm-workload-public-key'] || '');
+  if (!assertion || !publicKey)
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_REQUIRED');
+  const fingerprint = workloadFingerprint(publicKey);
+  const trusted = new Set(trustedFingerprints ||
+    [dynamicWorkloadIdentityView().fingerprint,
+     ...String(process.env.GMM_WORKLOAD_TRUSTED_FINGERPRINTS || '')
+       .split(',').map((x) => x.trim().toLowerCase())
+       .filter((x) => /^[0-9a-f]{64}$/.test(x))]);
+  if (!trusted.has(fingerprint))
+    return fail('WELCOME_RAIL_WORKLOAD_FINGERPRINT_NOT_TRUSTED');
+  const parts = assertion.split('.');
+  if (parts.length !== 2)
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_INVALID');
+  let claims;
+  try {
+    claims = JSON.parse(Buffer.from(parts[0], 'base64url')
+      .toString('utf8'));
+    const key = crypto.createPublicKey({ key:
+      Buffer.from(publicKey, 'base64url'),
+      type: 'spki', format: 'der' });
+    if (!crypto.verify(null, Buffer.from(parts[0]), key,
+        Buffer.from(parts[1], 'base64url')))
+      return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_INVALID');
+  } catch {
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_INVALID');
+  }
+  const nowSec = Math.floor(now / 1000);
+  if (claims.iss !== WORKLOAD_ISSUER ||
+      claims.sub !== WORKLOAD_SUBJECT ||
+      !Number.isFinite(claims.exp) || claims.exp < nowSec ||
+      claims.exp - claims.iat > 120)
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_EXPIRED_OR_INVALID');
+  // POST binds the exact body; GET status binds the path.
+  const material = String(rawBody || '') || payloadPath;
+  const expectedHash = crypto.createHash('sha256')
+    .update(material).digest('hex');
+  if (claims.payload_sha256 !== expectedHash)
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_NOT_BOUND_PAYLOAD');
+  for (const [jti, exp] of _assertionReplay)
+    if (exp < nowSec) _assertionReplay.delete(jti);
+  if (!claims.jti || _assertionReplay.has(claims.jti))
+    return fail('WELCOME_RAIL_DYNAMIC_ASSERTION_REPLAYED');
+  _assertionReplay.set(claims.jti, claims.exp);
+  return { ok: true, configured: true,
+    mode: 'dynamic_workload_identity_ed25519_assertion',
+    fingerprint, claims };
+}
+function staticCredentialNamesPresent(id, env = {}) {
+  // Inside-created overlay credentials are never sent (dynamic
+  // assertion replaces them), so they do not fail the route;
+  // a real static credential in env fails closed by name.
+  if (env._gmm_rail_configured_inside_app ||
+      env._gmm_carrier_credentials_architecture_issued)
+    return [];
+  return (STATIC_CREDENTIAL_ENV_NAMES[id] || []).filter(
+    (n) => String(env[n] || '').trim());
+}
+
+// Per-adapter env contract. `required` names must all be set
+// before that adapter can submit. HTTPS adapters authenticate
+// with the dynamic workload assertion above: no static bearer
+// token, no HMAC signing key, no credential env name at all.
 const ADAPTERS = Object.freeze({
   manual_nacha_download: Object.freeze({
     label: 'Manual Nacha file download (default, configured in code)',
@@ -112,9 +271,9 @@ const ADAPTERS = Object.freeze({
     rail_under_welcome: true,
     external_bank_identity:
       'welcome_to_any_and_everything_banking',
-    required: [...UNIT_ENV_NAMES],
-    optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
-    body: 'JSON:API counterparty + achPayment (Credit)',
+    required: [],
+    optional: [],
+    body: 'none: Unit adapter path removed, never called',
     exact_next_step: 'Unit is replaced by GMM architecture ' +
       'slots and is not selectable. UNIT_* env values are ' +
       'ignored for route selection; remove them from Render. ' +
@@ -126,7 +285,7 @@ const ADAPTERS = Object.freeze({
     submits: true,
     required: ['GMM_WELCOME_ACH_FILE_URL',
       'GMM_WELCOME_NACHA_COMPANY_ID'],
-    oneOfAuth: ['GMM_WELCOME_ACH_SIGNING_KEY', 'GMM_WELCOME_ACH_BEARER_TOKEN'],
+    auth: 'dynamic_workload_identity_ed25519_assertion',
     optional: [
       'GMM_WELCOME_NACHA_COMPANY_NAME', 'GMM_WELCOME_NACHA_SEC_CODE',
       'GMM_WELCOME_NACHA_ENTRY_DESCRIPTION',
@@ -165,17 +324,16 @@ const ADAPTERS = Object.freeze({
     label: 'Generic bank API (signed JSON transfer packet)',
     submits: true,
     required: ['GMM_WELCOME_BANK_API_URL'],
-    oneOfAuth: ['GMM_WELCOME_BANK_API_SIGNING_KEY',
-      'GMM_WELCOME_BANK_API_BEARER_TOKEN'],
+    auth: 'dynamic_workload_identity_ed25519_assertion',
     optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
     // Legacy v34/v38 names map onto this adapter when no adapter is
     // selected explicitly, so existing Render config keeps working.
     legacy: Object.freeze({ url: 'GMM_OUTSIDE_DISPATCH_URL',
-      signing_key: 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY',
       timeout: 'GMM_OUTSIDE_DISPATCH_TIMEOUT_MS' }),
     body: 'application/json welcome_dispatch_packet incl. Nacha file',
     exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=generic_bank_api, ' +
-      'the bank API HTTPS URL, and the auth that bank issued. The ' +
+      'the bank API HTTPS URL. Authentication is the dynamic ' +
+      'workload assertion; no static credential name is set. The ' +
       'endpoint must acknowledge with a bound ack (see ack contract) ' +
       'or nothing is marked submitted.',
   }),
@@ -198,7 +356,7 @@ const ADAPTERS = Object.freeze({
     label: 'RTP instant payment via bank HTTPS API under Welcome',
     submits: true, rail: 'rtp', message_format: 'iso20022_pacs008',
     required: ['GMM_WELCOME_RTP_URL'],
-    oneOfAuth: ['GMM_WELCOME_RTP_SIGNING_KEY', 'GMM_WELCOME_RTP_BEARER_TOKEN'],
+    auth: 'dynamic_workload_identity_ed25519_assertion',
     optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
     body: 'signed JSON pacs.008 credit transfer packet',
     exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=rtp_https, the ' +
@@ -210,7 +368,7 @@ const ADAPTERS = Object.freeze({
     label: 'FedNow instant payment via bank HTTPS API under Welcome',
     submits: true, rail: 'fednow', message_format: 'iso20022_pacs008',
     required: ['GMM_WELCOME_FEDNOW_URL'],
-    oneOfAuth: ['GMM_WELCOME_FEDNOW_SIGNING_KEY', 'GMM_WELCOME_FEDNOW_BEARER_TOKEN'],
+    auth: 'dynamic_workload_identity_ed25519_assertion',
     optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
     body: 'signed JSON pacs.008 credit transfer packet',
     exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=fednow_https, ' +
@@ -221,11 +379,12 @@ const ADAPTERS = Object.freeze({
     label: 'Wire transfer via bank HTTPS API under Welcome',
     submits: true, rail: 'wire', message_format: 'fedwire_funds_service',
     required: ['GMM_WELCOME_WIRE_URL'],
-    oneOfAuth: ['GMM_WELCOME_WIRE_SIGNING_KEY', 'GMM_WELCOME_WIRE_BEARER_TOKEN'],
+    auth: 'dynamic_workload_identity_ed25519_assertion',
     optional: ['GMM_WELCOME_RAIL_TIMEOUT_MS'],
     body: 'signed JSON wire credit transfer packet',
     exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=wire_https, ' +
-      'the bank wire HTTPS URL and issued auth. Ack (IMAD/OMAD ' +
+      'the bank wire HTTPS URL (dynamic workload assertion ' +
+      'auth, no static credential). Ack (IMAD/OMAD ' +
       'reference) is submission only, credit only on bound evidence.',
   }),
   paypal_capability_only: Object.freeze({
@@ -319,20 +478,20 @@ function adapterConfig(id, env = {}) {
   const get = (name) => String(env[name] || '').trim();
   let url = '';
   let urlEnvName = null;
-  let signingKey = '';
-  let bearerToken = '';
-  let unit = null;
+  // Static credential values are never read into a submission:
+  // signingKey/bearerToken stay empty for every adapter so no
+  // caller can HMAC-sign or bearer-authenticate with them.
+  const signingKey = '';
+  const bearerToken = '';
+  const unit = null;
+  const staticPresent = staticCredentialNamesPresent(id, env);
   const missing = [];
   if (id === 'unit_ach') {
-    unit = unitConfig(env);
-    missing.push(...unit.missing_env_names);
-    url = unit.base_url || '';
+    missing.push('UNIT_REPLACED_BY_ARCHITECTURE_NOT_SELECTABLE');
   } else if (['rtp_https','fednow_https','wire_https'].includes(id)) {
     const prefix = id === 'rtp_https' ? 'GMM_WELCOME_RTP'
       : id === 'fednow_https' ? 'GMM_WELCOME_FEDNOW' : 'GMM_WELCOME_WIRE';
     urlEnvName = prefix + '_URL'; url = get(urlEnvName);
-    signingKey = get(prefix + '_SIGNING_KEY');
-    bearerToken = get(prefix + '_BEARER_TOKEN');
   } else if (id === 'ach_nacha_sftp') {
     const host = get('GMM_WELCOME_ACH_SFTP_HOST');
     const user = get('GMM_WELCOME_ACH_SFTP_USERNAME');
@@ -363,8 +522,6 @@ function adapterConfig(id, env = {}) {
   } else if (id === 'ach_nacha_https') {
     urlEnvName = 'GMM_WELCOME_ACH_FILE_URL';
     url = get(urlEnvName);
-    signingKey = get('GMM_WELCOME_ACH_SIGNING_KEY');
-    bearerToken = get('GMM_WELCOME_ACH_BEARER_TOKEN');
   } else if (id === 'generic_bank_api' ||
       id === 'venmo_ach_direct_deposit') {
     // Venmo rides the same transport; its own config is the numbers
@@ -372,30 +529,32 @@ function adapterConfig(id, env = {}) {
     urlEnvName = get('GMM_WELCOME_BANK_API_URL')
       ? 'GMM_WELCOME_BANK_API_URL' : 'GMM_OUTSIDE_DISPATCH_URL';
     url = get('GMM_WELCOME_BANK_API_URL') || get('GMM_OUTSIDE_DISPATCH_URL');
-    signingKey = get('GMM_WELCOME_BANK_API_SIGNING_KEY') ||
-      get('GMM_OUTSIDE_DISPATCH_SIGNING_KEY');
-    bearerToken = get('GMM_WELCOME_BANK_API_BEARER_TOKEN');
     if (id === 'venmo_ach_direct_deposit' && !url &&
         get('GMM_WELCOME_ACH_FILE_URL')) {
       urlEnvName = 'GMM_WELCOME_ACH_FILE_URL';
       url = get(urlEnvName);
-      signingKey = get('GMM_WELCOME_ACH_SIGNING_KEY');
-      bearerToken = get('GMM_WELCOME_ACH_BEARER_TOKEN');
     }
   } else {
     for (const name of spec.required) if (!get(name)) missing.push(name);
   }
-  let urlValid = id === 'unit_ach' ? !!(unit && unit.base_url)
-    : false;
+  let urlValid = false;
   let loopback = false;
+  // A static credential name in env fails closed by exact name:
+  // not sent, packet-ready/not-sent until it is removed. The
+  // dynamic workload assertion needs no credential env at all.
+  for (const n of staticPresent)
+    missing.push('REMOVE_STATIC_CREDENTIAL_ENV:' + n);
   if (urlEnvName) {
     const v = validateRailUrl(url, env);
     urlValid = v.ok; loopback = v.loopback;
     if (!url) missing.push(urlEnvName);
     else if (!urlValid) missing.push(urlEnvName + '_MUST_BE_PUBLIC_HTTPS');
-    if (!signingKey && !bearerToken)
-      missing.push(...(spec.oneOfAuth ||
-        ['GMM_OUTSIDE_DISPATCH_SIGNING_KEY']));
+    // Her own station/API URL is internal acceptance only, never
+    // external origination: packet-ready/not-sent, plain reason.
+    else if (isOwnServiceUrl(url, env))
+      missing.push(
+        'EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
+        'OWN_SERVICE_URL_IS_INTERNAL_ONLY');
     // Nacha file submission (direct, or Venmo riding the file
     // transport) is gated on a real company ID, never the
     // placeholder. Generic JSON transport does not submit a file.
@@ -411,12 +570,14 @@ function adapterConfig(id, env = {}) {
     missing.length === 0;
   return { id, spec, url, url_env_name: urlEnvName, url_valid: urlValid,
     loopback_local_test_only: loopback, signingKey, bearerToken,
+    static_credential_env_names_present: staticPresent,
     unit, sftp: typeof sftp !== 'undefined' ? sftp : null,
-    auth_mode: id === 'unit_ach'
-      ? 'unit_bearer_token_rail_under_welcome'
+    auth_mode: id === 'unit_ach' || id === 'paypal_capability_only'
+      ? 'none_replaced_by_architecture_not_selectable'
+      : id === 'manual_nacha_download'
+        ? 'none_authenticated_download_only_packet_ready_not_sent'
       : id === 'ach_nacha_sftp' ? 'sftp_private_key_file_pinned_host_key'
-      : signingKey ? 'hmac_sha256_timestamp_body'
-      : bearerToken ? 'bearer_token_issued_by_bank' : 'none',
+      : 'dynamic_workload_identity_ed25519_assertion',
     missing, configured, timeout_ms: timeoutMs(env) };
 }
 
@@ -471,9 +632,8 @@ function externalOriginationView(env = {}) {
     internal_acceptance_is_external_submission: false,
     missing_env_names: configured.length ? [] :
       ['GMM_WELCOME_ACH_FILE_URL',
-       'GMM_WELCOME_ACH_SIGNING_KEY or ' +
-       'GMM_WELCOME_ACH_BEARER_TOKEN',
-       'GMM_WELCOME_NACHA_COMPANY_ID (ODFI-issued)'],
+       'GMM_WELCOME_NACHA_COMPANY_ID (ODFI-issued)',
+       'EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED'],
     exact_next_step: configured.length
       ? 'External origination transport is configured; ' +
         'destination credit still requires bound evidence.'
@@ -481,7 +641,8 @@ function externalOriginationView(env = {}) {
         'Welcome rail acceptance inside the station does not ' +
         'reach the receiving bank. Configure an ODFI Nacha ' +
         'HTTPS/SFTP endpoint (or RTP/FedNow/wire under ' +
-        'Welcome) with issued auth and a funded Welcome ' +
+        'Welcome; dynamic workload assertion auth, no static ' +
+        'credential) and a funded Welcome ' +
         'settlement account; code cannot manufacture ODFI ' +
         'acceptance or settlement funds.',
   };
@@ -550,14 +711,13 @@ function resolveWelcomeRail(env = process.env) {
         ? { transport_implemented: !!c.spec.transport_implemented }
         : {}),
       ...(c.spec.rail_under_welcome
-        ? { rail_under_welcome: true,
+        ? { rail_under_welcome: false,
             external_bank_identity: c.spec.external_bank_identity,
-            unit_environment: c.unit ? c.unit.environment : null,
-            unit_base_url: c.unit ? c.unit.base_url : null,
-            webhook_endpoint:
-              'POST /v1/superwoman/welcome-unit-webhook',
-            webhook_signature:
-              'hmac_sha1_raw_body_base64_x_unit_signature' } : {}),
+            unit_adapter_path_removed: true,
+            unit_called: false } : {}),
+      static_credential_env_names_present:
+        c.static_credential_env_names_present || [],
+      static_credentials_accepted: false,
       ...(REPLACED_BY_ARCHITECTURE_ADAPTERS.includes(id)
         ? { replaced_by_architecture: true, selectable: false }
         : { selectable: true }),
@@ -588,6 +748,9 @@ function resolveWelcomeRail(env = process.env) {
     loopback_requires_env_name: 'GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST',
     https_required: true,
     ack_contract: { ...ACK_CONTRACT },
+    dynamic_workload_identity: dynamicWorkloadIdentityView(),
+    static_credentials_accepted: false,
+    third_parties: false, payment_processor: false,
     external_origination: externalOriginationView(env),
     adapters,
     _selected: selected,
@@ -612,17 +775,22 @@ function buildRailSubmission(env, packet, now = new Date()) {
   const r = resolveWelcomeRail(env);
   const c = r._selected;
   if (!c || !c.configured) {
-    const e = new Error('WELCOME_RAIL_ADAPTER_NOT_CONFIGURED');
-    e.code = 'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED';
+    const staticPresent = c &&
+      (c.static_credential_env_names_present || []).length > 0;
+    const code = staticPresent
+      ? 'STATIC_CREDENTIAL_NOT_ACCEPTED_REMOVE_ENV'
+      : 'WELCOME_RAIL_ADAPTER_NOT_CONFIGURED';
+    const e = new Error(code);
+    e.code = code;
     e.adapter = r.selected_adapter;
     e.missing_env_names = r.missing_env_names;
     throw e;
   }
   if (c.id === 'unit_ach') {
-    // Unit is a two-step counterparty -> achPayment submission;
-    // it must never receive the generic dispatch packet.
-    const e = new Error('UNIT_ACH_TWO_STEP_SUBMISSION');
-    e.code = 'UNIT_ACH_TWO_STEP_SUBMISSION';
+    // Unit adapter path removed: never called, never submitted.
+    const e = new Error(
+      'UNIT_REPLACED_BY_ARCHITECTURE_NOT_SELECTABLE');
+    e.code = 'UNIT_REPLACED_BY_ARCHITECTURE_NOT_SELECTABLE';
     e.adapter = c.id;
     throw e;
   }
@@ -670,17 +838,17 @@ function buildRailSubmission(env, packet, now = new Date()) {
     'X-GMM-Dispatch-Adapter': c.id,
     'X-GMM-Dispatch-Timestamp': timestamp,
   };
-  if (c.signingKey) {
-    // Sign timestamp.body so a captured request cannot be replayed
-    // as-is; the receiving rail must reject stale timestamps.
-    headers['X-GMM-Dispatch-Signature'] = 'sha256=' +
-      crypto.createHmac('sha256', c.signingKey)
-        .update(timestamp + '.' + body).digest('hex');
-    headers['X-GMM-Dispatch-Signature-Algorithm'] =
-      'hmac-sha256-over-timestamp-dot-body';
-  }
-  if (c.bearerToken)
-    headers.Authorization = 'Bearer ' + c.bearerToken;
+  // Dynamic workload assertion bound to this exact body,
+  // reference, idempotency key and amount. No bearer token,
+  // no HMAC signing key, nothing static leaves the station.
+  let audience = '';
+  try { audience = new URL(c.url).origin; } catch {}
+  Object.assign(headers, signWorkloadAssertion({
+    audience, adapter: c.id, reference: packet.reference,
+    idempotencyKey: packet.idempotency_key,
+    amountMinor: packet.amount_minor,
+    currency: packet.currency || 'USD', payload: body,
+    now }));
   return { adapter: c.id, url: c.url, method: 'POST', headers, body,
     timeout_ms: c.timeout_ms,
     loopback_local_test_only: c.loopback_local_test_only,
@@ -725,332 +893,61 @@ function validateRailAck(ack, expected) {
 }
 
 /*
- * Unit ACH rail underneath Welcome.
- *
- * Five-step truth: creating a Unit payment is step 3/4 transport
- * only. Pending/PendingReview is submitted-to-rail but NOT
- * accepted and NOT delivered. Sent is rail/network acceptance,
- * still pending destination credit. Destination credited/settled
- * is step 5 and requires bound destination evidence elsewhere;
- * nothing here ever claims it. Full destination numbers exist
- * only in the in-memory counterparty request body of this call.
+ * Unit adapter path REMOVED (no third parties). These exports
+ * remain only as fail-closed compatibility stubs for stale
+ * callers in server.js / welcome-carrier-connection.js: no Unit
+ * URL, token, customer, deposit account or webhook secret is
+ * read, called, signed with, or returned. Welcome to Any and
+ * Everything Banking is the external bank; nothing goes behind
+ * her or instead of her.
  */
+const UNIT_REMOVED = 'UNIT_REPLACED_BY_ARCHITECTURE_NOT_SELECTABLE';
 function unitConfig(env = {}) {
-  const get = (name) => String(env[name] || '').trim();
-  const environmentRaw = get('UNIT_ENVIRONMENT').toLowerCase();
-  const environment = Object.prototype.hasOwnProperty.call(
-    UNIT_BASE_URLS, environmentRaw) ? environmentRaw : null;
-  const missing = [];
-  if (!environmentRaw) missing.push('UNIT_ENVIRONMENT');
-  else if (!environment)
-    missing.push('UNIT_ENVIRONMENT_MUST_BE_SANDBOX_OR_LIVE');
-  for (const name of UNIT_ENV_NAMES.slice(1))
-    if (!get(name)) missing.push(name);
-  return { environment,
-    base_url: environment ? UNIT_BASE_URLS[environment] : null,
-    api_token: get('UNIT_API_TOKEN'),
-    customer_id: get('UNIT_CUSTOMER_ID'),
-    deposit_account_id: get('UNIT_DEPOSIT_ACCOUNT_ID'),
-    webhook_secret: get('UNIT_WEBHOOK_SECRET'),
-    missing_env_names: missing,
-    configured: missing.length === 0,
+  return { environment: null, base_url: null, api_token: '',
+    customer_id: '', deposit_account_id: '', webhook_secret: '',
+    missing_env_names: [UNIT_REMOVED], configured: false,
+    replaced_by_architecture: true, unit_called: false,
     timeout_ms: timeoutMs(env) };
 }
-
-// Public view: environment/base only, never token or account ids.
 function unitRailView(env = {}) {
-  const c = unitConfig(env);
-  return { adapter: 'unit_ach', rail_under_welcome: true,
+  return { adapter: 'unit_ach', rail_under_welcome: false,
     external_bank_identity:
       'welcome_to_any_and_everything_banking',
-    environment: c.environment, base_url: c.base_url,
-    configured: c.configured,
-    required_env_names: [...UNIT_ENV_NAMES],
-    missing_env_names: c.missing_env_names,
-    webhook_endpoint: 'POST /v1/superwoman/welcome-unit-webhook',
-    webhook_signature:
-      'hmac_sha1_raw_body_base64_x_unit_signature',
-    status_rule: 'pending_pendingreview_not_accepted_sent_is_' +
-      'rail_acceptance_pending_destination_credit_never_settled' };
+    environment: null, base_url: null, configured: false,
+    replaced_by_architecture: true, selectable: false,
+    unit_called: false, required_env_names: [],
+    missing_env_names: [UNIT_REMOVED],
+    exact_next_step: 'Unit is replaced by GMM architecture ' +
+      'slots and is not selectable. Remove UNIT_* env names; ' +
+      'Welcome is the external bank and destinations are ' +
+      'destinations only.' };
 }
-
-function unitAccountType(value) {
-  return String(value || '').trim().toLowerCase() === 'savings'
-    ? 'Savings' : 'Checking';
+function buildUnitCounterpartyBody() {
+  return { replaced_by_architecture: true, error: UNIT_REMOVED };
 }
-function unitCounterpartyType(value) {
-  return String(value || '').trim().toLowerCase() === 'business'
-    ? 'Business' : 'Person';
+function buildUnitPaymentBody() {
+  return { replaced_by_architecture: true, error: UNIT_REMOVED };
 }
-function buildUnitCounterpartyBody({ name, routingNumber,
-    accountNumber, accountType, counterpartyType, customerId }) {
-  return { data: { type: 'counterparty',
-    attributes: { name: String(name || '').trim().slice(0, 120),
-      routingNumber: String(routingNumber || ''),
-      accountNumber: String(accountNumber || ''),
-      accountType: unitAccountType(accountType),
-      type: unitCounterpartyType(counterpartyType),
-      permissions: 'CreditOnly' },
-    relationships: { customer: { data: { type: 'customer',
-      id: String(customerId || '') } } } } };
-}
-function buildUnitPaymentBody({ amountMinor, description,
-    idempotencyKey, depositAccountId, counterpartyId }) {
-  const desc = String(description || 'WELCOME')
-    .replace(/[^\x20-\x7e]/g, '').trim().slice(0, 10) || 'WELCOME';
-  return { data: { type: 'achPayment',
-    attributes: { amount: amountMinor, direction: 'Credit',
-      description: desc, idempotencyKey: String(idempotencyKey || '') },
-    relationships: {
-      account: { data: { type: 'depositAccount',
-        id: String(depositAccountId || '') } },
-      counterparty: { data: { type: 'counterparty',
-        id: String(counterpartyId || '') } } } } };
-}
-
 function mapUnitPaymentStatus(status) {
-  const s = String(status || '').trim();
-  const base = { unit_status: s || null,
-    destination_credited: false, settled: false };
-  if (s === 'Pending' || s === 'PendingReview')
-    return { ...base, rail_state: 'pending_not_accepted',
-      submitted_to_rail: true, rail_accepted: false,
-      terminal_failure: false, outcome_unknown: false };
-  if (s === 'Sent')
-    return { ...base,
-      rail_state: 'accepted_pending_destination_credit',
-      submitted_to_rail: true, rail_accepted: true,
-      terminal_failure: false, outcome_unknown: false };
-  if (s === 'Rejected' || s === 'Returned' || s === 'Canceled' ||
-      s === 'Cancelled')
-    return { ...base, rail_state: s.toLowerCase(),
-      submitted_to_rail: true, rail_accepted: false,
-      terminal_failure: true, outcome_unknown: false };
-  return { ...base, rail_state: 'unknown',
-    submitted_to_rail: 'unknown', rail_accepted: false,
-    terminal_failure: false, outcome_unknown: true };
+  return { unit_status: status ? String(status) : null,
+    rail_state: 'not_submitted_unit_removed',
+    submitted_to_rail: false, rail_accepted: false,
+    destination_credited: false, settled: false,
+    terminal_failure: false, outcome_unknown: false };
 }
-
-function parseUnitPayment(json) {
-  const data = json && !Array.isArray(json) ? json.data : null;
-  if (!data || typeof data !== 'object') return null;
-  const attrs = data.attributes || {};
-  const rel = data.relationships || {};
-  const relId = (k) => rel[k] && rel[k].data && rel[k].data.id
-    ? String(rel[k].data.id) : null;
-  return { payment_id: data.id ? String(data.id) : null,
-    status: attrs.status ? String(attrs.status) : null,
-    amount_minor: Number.isSafeInteger(attrs.amount)
-      ? attrs.amount : null,
-    direction: attrs.direction ? String(attrs.direction) : null,
-    description: attrs.description
-      ? String(attrs.description).slice(0, 10) : null,
-    idempotency_key: attrs.idempotencyKey
-      ? String(attrs.idempotencyKey) : null,
-    trace_number: attrs.traceNumber
-      ? String(attrs.traceNumber).slice(0, 40) : null,
-    counterparty_id: relId('counterparty'),
-    account_id: relId('account') };
+function parseUnitPayment() { return null; }
+async function submitUnitAchPayment() {
+  return { outcome: 'definite_not_submitted', stage: 'config',
+    error_code: UNIT_REMOVED, missing_env_names: [UNIT_REMOVED],
+    payment: null, http_status: null, unit_called: false };
 }
-
-async function unitRequest(config, fetchImpl, method, pathSuffix,
-    body) {
-  const resp = await fetchImpl(config.base_url + pathSuffix, {
-    method,
-    headers: { 'Authorization': 'Bearer ' + config.api_token,
-      'Content-Type': 'application/vnd.api+json',
-      'Accept': 'application/vnd.api+json' },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    timeoutMs: config.timeout_ms });
-  let json = null;
-  try { json = JSON.parse(await resp.text() || '{}'); }
-  catch { json = null; }
-  return { http_status: resp.status, ok: !!resp.ok, json };
+async function getUnitPayment() {
+  return { outcome: 'definite_not_submitted', stage: 'config',
+    error_code: UNIT_REMOVED, missing_env_names: [UNIT_REMOVED],
+    payment: null, http_status: null, unit_called: false };
 }
-
-/*
- * Submit one ACH credit through Unit under Welcome. Never throws
- * for a rail outcome; returns an exact classification:
- *  - definite_not_submitted: no payment was created (config /
- *    counterparty validation / payment 4xx validation). Safe to
- *    retry after fixing the named cause, except validation
- *    rejections which the caller releases as terminal failure.
- *  - outcome_unknown: payment POST may have been created
- *    (network/timeout/5xx/unparseable 2xx). Caller must hold
- *    exact and never blind-repost; status-query by payment id
- *    when one is known.
- *  - payment: parsed Unit payment + mapped status.
- * Error details from Unit are never echoed (they can carry
- * destination data); only stage + HTTP status + our code.
- */
-async function submitUnitAchPayment({ env = {}, fetchImpl,
-    recipientName, routingNumber, accountNumber, accountType,
-    counterpartyType, amountMinor, description, idempotencyKey }) {
-  const config = unitConfig(env);
-  if (!config.configured)
-    return { outcome: 'definite_not_submitted', stage: 'config',
-      error_code: 'UNIT_RAIL_NOT_CONFIGURED',
-      missing_env_names: config.missing_env_names,
-      payment: null, http_status: null };
-  const doFetch = fetchImpl || fetch;
-  let counterpartyId = null;
-  try {
-    const cp = await unitRequest(config, doFetch, 'POST',
-      '/counterparties', buildUnitCounterpartyBody({
-        name: recipientName, routingNumber, accountNumber,
-        accountType, counterpartyType,
-        customerId: config.customer_id }));
-    counterpartyId = cp.json && cp.json.data && cp.json.data.id
-      ? String(cp.json.data.id) : null;
-    if (!cp.ok || !counterpartyId) {
-      const validation = [400, 422].includes(cp.http_status);
-      return { outcome: 'definite_not_submitted',
-        stage: 'counterparty',
-        error_code: validation
-          ? 'UNIT_COUNTERPARTY_REJECTED'
-          : 'UNIT_COUNTERPARTY_HTTP_' + cp.http_status,
-        terminal_failure: validation,
-        payment: null, http_status: cp.http_status };
-    }
-  } catch (e) {
-    // No payment POST was made yet: nothing can have moved.
-    return { outcome: 'definite_not_submitted',
-      stage: 'counterparty', error_code: 'UNIT_COUNTERPARTY_NETWORK_ERROR',
-      terminal_failure: false, payment: null, http_status: null };
-  }
-  let pay;
-  try {
-    pay = await unitRequest(config, doFetch, 'POST', '/payments',
-      buildUnitPaymentBody({ amountMinor, description,
-        idempotencyKey,
-        depositAccountId: config.deposit_account_id,
-        counterpartyId }));
-  } catch (e) {
-    return { outcome: 'outcome_unknown', stage: 'payment_create',
-      error_code: 'UNIT_PAYMENT_OUTCOME_UNKNOWN',
-      payment: null, payment_id: null, counterparty_id: counterpartyId,
-      http_status: null };
-  }
-  if (!pay.ok) {
-    if (pay.http_status >= 500 || pay.http_status === 409)
-      return { outcome: 'outcome_unknown', stage: 'payment_create',
-        error_code: 'UNIT_PAYMENT_OUTCOME_UNKNOWN',
-        payment: null, payment_id: null,
-        counterparty_id: counterpartyId,
-        http_status: pay.http_status };
-    const validation = [400, 422].includes(pay.http_status);
-    return { outcome: 'definite_not_submitted',
-      stage: 'payment_create',
-      error_code: validation ? 'UNIT_PAYMENT_REJECTED'
-        : 'UNIT_PAYMENT_HTTP_' + pay.http_status,
-      terminal_failure: validation,
-      payment: null, counterparty_id: counterpartyId,
-      http_status: pay.http_status };
-  }
-  const payment = parseUnitPayment(pay.json);
-  if (!payment || !payment.payment_id || !payment.status ||
-      (payment.amount_minor != null &&
-        payment.amount_minor !== amountMinor) ||
-      (payment.direction && payment.direction !== 'Credit') ||
-      (payment.idempotency_key &&
-        payment.idempotency_key !== String(idempotencyKey || '')))
-    return { outcome: 'outcome_unknown', stage: 'payment_create',
-      error_code: 'UNIT_PAYMENT_RESPONSE_UNBOUND',
-      payment: null,
-      payment_id: payment ? payment.payment_id : null,
-      counterparty_id: counterpartyId,
-      http_status: pay.http_status };
-  return { outcome: 'payment', stage: 'payment_create',
-    error_code: null, payment,
-    mapped: mapUnitPaymentStatus(payment.status),
-    counterparty_id: counterpartyId,
-    http_status: pay.http_status };
-}
-
-async function getUnitPayment({ env = {}, fetchImpl, paymentId }) {
-  const config = unitConfig(env);
-  if (!config.configured)
-    return { outcome: 'definite_not_submitted', stage: 'config',
-      error_code: 'UNIT_RAIL_NOT_CONFIGURED',
-      missing_env_names: config.missing_env_names,
-      payment: null, http_status: null };
-  let resp;
-  try {
-    resp = await unitRequest(config, fetchImpl || fetch, 'GET',
-      '/payments/' + encodeURIComponent(String(paymentId || '')));
-  } catch (e) {
-    return { outcome: 'outcome_unknown', stage: 'payment_status',
-      error_code: 'UNIT_PAYMENT_STATUS_QUERY_FAILED',
-      payment: null, payment_id: String(paymentId || ''),
-      http_status: null };
-  }
-  if (!resp.ok)
-    return { outcome: 'outcome_unknown', stage: 'payment_status',
-      error_code: 'UNIT_PAYMENT_STATUS_HTTP_' + resp.http_status,
-      payment: null, payment_id: String(paymentId || ''),
-      http_status: resp.http_status };
-  const payment = parseUnitPayment(resp.json);
-  if (!payment || payment.payment_id !== String(paymentId || '') ||
-      !payment.status)
-    return { outcome: 'outcome_unknown', stage: 'payment_status',
-      error_code: 'UNIT_PAYMENT_STATUS_RESPONSE_UNBOUND',
-      payment: null, payment_id: String(paymentId || ''),
-      http_status: resp.http_status };
-  return { outcome: 'payment', stage: 'payment_status',
-    error_code: null, payment,
-    mapped: mapUnitPaymentStatus(payment.status),
-    http_status: resp.http_status };
-}
-
-function verifyUnitWebhookSignature(rawBody, signature, secret) {
-  if (!secret || !signature) return false;
-  const provided = String(signature).trim()
-    .replace(/^sha1=/i, '');
-  const expected = crypto.createHmac('sha1', String(secret))
-    .update(String(rawBody || '')).digest('base64');
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-/*
- * Normalize Unit webhook payloads (single object or data array).
- * Only ids/type/status/amount are extracted; raw payloads are
- * never stored or returned.
- */
-function parseUnitWebhookEvents(payload) {
-  if (!payload || typeof payload !== 'object') return [];
-  const items = Array.isArray(payload.data) ? payload.data
-    : payload.data && typeof payload.data === 'object'
-      ? [payload.data]
-      : [payload];
-  return items.map((item) => {
-    if (!item || typeof item !== 'object') return null;
-    const attrs = item.attributes || {};
-    const rel = item.relationships || {};
-    const paymentRel = rel.payment && rel.payment.data;
-    const eventType = String(attrs.eventType || attrs.type ||
-      item.event_type || item.eventType ||
-      (String(item.type || '').includes('.') ? item.type : '') ||
-      '').trim().toLowerCase();
-    const paymentId = paymentRel && paymentRel.id
-      ? String(paymentRel.id)
-      : attrs.paymentId ? String(attrs.paymentId)
-      : item.payment_id ? String(item.payment_id)
-      : eventType.startsWith('payment.') && item.id &&
-          item.type === 'achPayment' ? String(item.id) : null;
-    return { event_id: item.id && paymentId !== String(item.id)
-        ? String(item.id)
-        : String(item.event_id || attrs.eventId || ''),
-      event_type: eventType || null,
-      payment_id: paymentId,
-      status: attrs.status ? String(attrs.status) : null,
-      amount_minor: Number.isSafeInteger(attrs.amount)
-        ? attrs.amount : null,
-      trace_number: attrs.traceNumber
-        ? String(attrs.traceNumber).slice(0, 40) : null };
-  }).filter((e) => e && (e.event_id || e.event_type));
-}
+function verifyUnitWebhookSignature() { return false; }
+function parseUnitWebhookEvents() { return []; }
 
 /* Real SFTP transport via OpenSSH sftp (no bundled dependency).
  * Upload to a temp name then atomic rename; host key pinned via
@@ -1116,6 +1013,9 @@ module.exports = { ADAPTER_IDS, SELECTABLE_ADAPTER_IDS,
   resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   isOwnStationRailUrl, isOwnServiceUrl, externalOriginationView,
   validateRailAck, validateRailUrl, loopbackTestAllowed,
+  STATIC_CREDENTIAL_ENV_NAMES, dynamicWorkloadIdentityView,
+  signWorkloadAssertion, verifyWorkloadAssertion,
+  staticCredentialNamesPresent,
   unitConfig, unitRailView, buildUnitCounterpartyBody,
   buildUnitPaymentBody, mapUnitPaymentStatus, parseUnitPayment,
   submitUnitAchPayment, getUnitPayment,

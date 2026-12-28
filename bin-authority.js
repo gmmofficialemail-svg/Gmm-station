@@ -1,24 +1,40 @@
 'use strict';
 /*
- * Production BIN Authority Infrastructure (issuer: GMM;
- * BIN authority: Visa; authorization: Superwoman).
+ * Welcome/GMM card-slot BIN gate.
  *
- * The BIN Authority slot holds the integration open with a sample
- * stand-in until Visa assigns GMM a production BIN. Assignment is
- * a seamless configuration swap: set the assigned BIN plus the
- * Visa assignment reference (and production credentials) in the
- * environment and readiness flips - no rebuild, no code change,
- * and new virtual cards issue on the assigned BIN automatically.
+ * Welcome is Lilith's external bank and GMM holds exactly four card
+ * slots drawing on shared Welcome/GMM Checking (no per-card balance).
+ * The Visa application is WAITING for Visa's decision: no BIN is
+ * assigned, no card is network-spendable, and Google Pay is closed.
  *
- * Honesty: nothing here invents or claims an assigned BIN. The
- * sample stand-in (00000000) is never assignable, a typed BIN
- * without a Visa assignment reference is never reported assigned,
- * and an invalid assignment value is never used for issuing -
- * issuing stays on the stand-in until the assignment validates.
- * Secrets are never in code; only configured/not flags are shown.
+ * Environment values are NEVER issuer or BIN evidence. A typed BIN,
+ * assignment reference, BID, certificate, or credential-shaped value
+ * in env proves nothing and activates nothing; there is no env swap
+ * that flips readiness or issues cards. The sample stand-in
+ * (00000000) is a label only, never an assigned BIN.
  */
 
 const SAMPLE_BIN_STANDIN = '00000000';
+
+/* The one Welcome/GMM card program shape. $150,000 figures are LIMITS,
+ * never balances: per-card per-transaction/daily limit defaults, and
+ * separately one sponsor credit limit that is NOT_ACTIVE. Cards draw
+ * on shared Welcome/GMM Checking; there is no per-card balance. */
+const WELCOME_GMM_CARD_PROGRAM = Object.freeze({
+  slot_count: 4,
+  funding_account: 'Welcome/GMM Checking (shared)',
+  per_card_balance_minor: null,
+  per_card_per_transaction_limit_minor: 15000000,
+  per_card_daily_limit_minor: 15000000,
+  sponsor_credit_limit_minor: 15000000,
+  sponsor_credit_limit_status: 'NOT_ACTIVE',
+  limits_are_balances: false,
+  visa_application_status: 'waiting_decision',
+  bin_assigned: false,
+  network_spendable: false,
+  google_pay_provisioned: false,
+  env_is_issuer_or_bin_evidence: false,
+});
 
 const BIN_AUTHORITY_ENV = Object.freeze([
   'GMM_CARD_BIN', 'GMM_BIN_ASSIGNMENT_REF',
@@ -50,12 +66,10 @@ function has(env, name) {
 }
 
 /*
- * BIN validation. A production Visa BIN is 6 or 8 digits (8 is the
- * current ISO issuer identification number length), starts with
- * the Visa prefix 4, and is never the sample stand-in or all
- * zeros. Validation alone never assigns anything: assignable
- * means "shaped like a Visa BIN", assignment comes from Visa and
- * is recorded with GMM_BIN_ASSIGNMENT_REF.
+ * BIN shape check only. A Visa-shaped BIN is 6 or 8 digits starting
+ * with 4 and never the sample stand-in or all zeros. Shape is not
+ * assignment and not evidence: assignable/assigned stay false here
+ * whatever is typed or configured.
  */
 function validateBin(input, opts = {}) {
   const raw = input === undefined || input === null
@@ -75,25 +89,25 @@ function validateBin(input, opts = {}) {
       reasons.push('BIN_VISA_PREFIX_REQUIRED');
     }
   }
-  const assignable = reasons.length === 0;
+  const shapeValid = reasons.length === 0;
   return {
     bin: /^\d+$/.test(raw) ? raw : null,
     length: /^\d+$/.test(raw) ? raw.length : 0,
-    network: 'Visa',
-    valid: assignable,
-    assignable,
+    network: 'Visa (application waiting)',
+    valid: shapeValid,
+    shape_valid: shapeValid,
+    // Shape/env is never assignment evidence.
+    assignable: false,
+    assigned: false,
+    assignment_evidence: false,
     stand_in: raw === SAMPLE_BIN_STANDIN || raw === '000000',
     reasons,
   };
 }
 
-function standinBin(env) {
-  const v = validateBin(env && env.GMM_CARD_BIN_STANDIN,
-    { requireVisaPrefix: false });
-  // A stand-in is an integration placeholder only: 6/8 digits,
-  // never reported assigned whatever value is configured.
-  return v.bin && [6, 8].includes(v.length)
-    ? v.bin : SAMPLE_BIN_STANDIN;
+function standinBin() {
+  // Env cannot shape even the stand-in label.
+  return SAMPLE_BIN_STANDIN;
 }
 
 function credentialsState(env) {
@@ -113,29 +127,38 @@ function binAuthorityConfig(env = process.env) {
   const validation = validateBin(assignedRaw);
   const assignmentRefConfigured = has(env, 'GMM_BIN_ASSIGNMENT_REF');
   const effectiveDateConfigured = has(env, 'GMM_BIN_EFFECTIVE_DATE');
-  const binAssigned = validation.assignable && assignmentRefConfigured;
+  const assignmentConfigured = validation.shape_valid && assignmentRefConfigured;
+  // An environment string is not external Visa evidence. This repo has no
+  // verifier wired to validate a Visa BIN assignment, so never mark it live.
+  const binAssigned = false;
   const credentials = credentialsState(env);
-  const productionReady = binAssigned && credentials.complete;
+  const productionReady = false;
 
   const missing = [];
-  if (!validation.assignable) missing.push('visa_assigned_bin');
+  missing.push('visa_application_decision');
+  if (!validation.shape_valid) missing.push('visa_assigned_bin');
   if (!assignmentRefConfigured) {
     missing.push('GMM_BIN_ASSIGNMENT_REF');
   }
+  if (assignmentConfigured) missing.push('bound_visa_bin_assignment_evidence');
+  else if (!validation.shape_valid || !assignmentRefConfigured) missing.push('bound_visa_bin_assignment_evidence');
   missing.push(...credentials.missing);
 
-  const status = binAssigned
-    ? 'visa_assignment_configured'
+  const status = assignmentConfigured
+    ? 'assignment_configured_unverified'
     : assignedRaw
       ? 'assignment_incomplete_or_invalid'
       : 'stand_in_until_visa_assignment';
 
   return {
-    infrastructure: 'production_bin_authority',
-    issuer: 'GMM',
+    infrastructure: 'welcome_gmm_card_slot_bin_gate',
+    issuer: 'Welcome/GMM',
+    card_program: WELCOME_GMM_CARD_PROGRAM,
+    visa_application_status: 'waiting_decision',
+    env_is_issuer_or_bin_evidence: false,
     bin_authority: 'Visa',
     authorization_engine: 'superwoman',
-    product: 'VisaNet Connect - Issuing',
+    product: 'Welcome/GMM card slots (Visa application waiting)',
     project: 'Gmm',
     slot: {
       status,
@@ -145,8 +168,10 @@ function binAuthorityConfig(env = process.env) {
       // Reference value itself is not echoed back.
       assignment_reference_echoed: false,
     },
-    active_bin: binAssigned ? validation.bin : standinBin(env),
-    active_bin_kind: binAssigned ? 'visa_assigned' : 'stand_in_sample',
+    active_bin: standinBin(),
+    assigned_bin: null,
+    active_bin_kind: 'stand_in_sample',
+    assignment_candidate_configured: assignmentConfigured,
     bin_assigned: binAssigned,
     bin_validation: assignedRaw
       ? validation
@@ -154,7 +179,9 @@ function binAuthorityConfig(env = process.env) {
           note: 'sample stand-in active; no assigned BIN configured' },
     credentials_stand_in: {
       slots: credentials.configured,
-      complete: credentials.complete,
+      // Presence in env is not production credential evidence.
+      complete: false,
+      env_presence_only: true,
       secrets_in_code: false,
     },
     production_readiness: {
@@ -162,7 +189,8 @@ function binAuthorityConfig(env = process.env) {
       spendable_on_network: productionReady,
       missing,
       checklist: {
-        visa_assigned_bin_valid: validation.assignable,
+        visa_assigned_bin_valid: false,
+        visa_shaped_bin_configured: validation.shape_valid,
         assignment_reference_configured: assignmentRefConfigured,
         credentials_complete: credentials.complete,
         google_pay_issuer_id_configured:
@@ -186,17 +214,15 @@ function binAuthorityConfig(env = process.env) {
       ],
     },
     seamless_visa_assignment_swap: {
-      rebuild_required: false,
-      code_change_required: false,
+      available: false,
+      env_swap_activates: false,
+      rebuild_required: true,
+      code_change_required: true,
       steps: [
-        'Visa assigns the production BIN and assignment reference',
-        'Set GMM_CARD_BIN, GMM_BIN_ASSIGNMENT_REF and production ' +
-          'credential environment values',
-        'Restart/redeploy so configuration reloads',
-        'GET /v1/cards/bin-authority flips to ' +
-          'visa_assignment_configured and production ready',
-        'New virtual cards issue on the assigned BIN automatically',
-        'Stand-in integration cards are reissued on the assigned BIN',
+        'Visa decides the pending application (waiting)',
+        'Only a real Visa decision plus bound assignment evidence, ' +
+          'reviewed and approved by Lilith, can change this gate',
+        'Setting environment values alone changes nothing',
       ],
       invalid_assignment_falls_back_to_stand_in: true,
       stand_in_cards_spendable_on_network: false,
@@ -206,6 +232,7 @@ function binAuthorityConfig(env = process.env) {
 }
 
 module.exports = {
-  SAMPLE_BIN_STANDIN, BIN_AUTHORITY_ENV, CREDENTIAL_ENV,
+  SAMPLE_BIN_STANDIN, WELCOME_GMM_CARD_PROGRAM,
+  BIN_AUTHORITY_ENV, CREDENTIAL_ENV,
   REQUIRED_CREDENTIALS, validateBin, binAuthorityConfig,
 };

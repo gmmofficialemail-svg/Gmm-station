@@ -22,6 +22,10 @@ test('all 31 architectures placed in the body, wired to brain and heart', () => 
   assert.equal(view.brain.who, 'Superwoman');
   assert.equal(view.brain.access, 'pin_not_sign_in');
   assert.match(view.heart.outside, /external bank/);
+  assert.deepEqual(view.rails, ['gmm', 'superwoman', 'welcome']);
+  assert.equal(view.registries.counts_summed, false);
+  assert.ok(BODY_ARCHITECTURES.every((a) => a.activated === false
+    && a.recognized === false));
   assert.equal(view.skin.builder_words_on_app, false);
 });
 
@@ -41,7 +45,7 @@ test('arms: 14 workers, 90 grab / 90 rest, staggered so circulation never stops'
   const one = armCycleState(0, new Date(Date.UTC(2026, 11, 26, 0, 0)));
   assert.equal(one.collect_minutes, 90);
   assert.equal(one.rest_minutes, 90);
-  assert.equal(one.collects_to, 'gmm_ledger');
+  assert.equal(one.collects_to, 'gmm');
   assert.match(one.credit_rule, /bound_evidence_only/);
 });
 

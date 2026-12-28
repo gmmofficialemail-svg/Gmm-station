@@ -10,8 +10,7 @@ const path = require('node:path');
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-v55-')), 'data.json');
-process.env.GMM_OWNER_PIN = '2468';
-delete process.env.GMM_OWNER_PIN_HASH;
+process.env.GMM_OWNER_PIN_HASH = 'scrypt$Z21tLXRlc3Qtc2FsdC0xNg==$3nfy53oZ0w5nAnyc4ON4ojU+YP5yPzqiA4R0iHSoJGM=';
 
 const { server } = require('../server.js');
 let base;

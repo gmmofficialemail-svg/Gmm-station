@@ -5,6 +5,10 @@
 # counted only after a verified round trip. Manual deploy of the
 # latest commit after merge (auto-deploy never works for GMM).
 # Secret values are never in this file: sync:false = set in Render env.
+# No third parties, no static keys, no payment processor: Welcome is
+# the external bank, destinations are destinations only. No PayPal/
+# Increase/Unit/Stripe/external-issuer or static-credential name is
+# declared here; setting one fails closed (architecture 03).
 services:
   - type: web
     name: gmm-station
@@ -18,68 +22,30 @@ services:
     startCommand: node server.js
     healthCheckPath: /healthz
     envVars:
+      # Public workload fingerprints only (non-secret, architecture 03).
+      - key: GMM_WORKLOAD_TRUSTED_FINGERPRINTS
+        sync: false
       # Free plan, no disk (v59): applying this blueprint must
       # never move her off Free. Persistence is the free
       # encrypted state sync below, verified by round trip.
-      - key: GMM_WORKLOAD_IDENTITY
-        sync: false
-      # VisaNet Connect - Issuing (project Gmm): MLE / two-way SSL
-      # config slots, names only, secret values set in Render env.
-      - key: GMM_VISA_MLE_KEY_ID
-        sync: false
-      - key: GMM_VISA_MLE_CLIENT_CERT_PEM
-        sync: false
-      - key: GMM_VISA_MLE_PRIVATE_KEY_PEM
-        sync: false
-      - key: GMM_VISA_MLE_SERVER_CERT_PEM
-        sync: false
-      - key: GMM_VISA_TWO_WAY_SSL_CERT_PEM
-        sync: false
-      - key: GMM_VISA_TWO_WAY_SSL_KEY_PEM
-        sync: false
-      - key: GMM_VISA_CALLBACK_SECRET
-        sync: false
-      # Card issuing production swap (names only): live BIN/BID and
-      # Google Pay issuer id slot in here, no rebuild. Until set,
-      # the BIN stand-in sample holds the integration open and is
-      # never claimed as assigned.
+      # Card BIN/BID identifiers only; no external-issuer credential.
       - key: GMM_CARD_BIN
         sync: false
-      # Production BIN Authority Infrastructure: Visa assignment
-      # reference/effective date slot in with the assigned BIN for
-      # the seamless swap; names only, values set in Render env.
       - key: GMM_BIN_ASSIGNMENT_REF
         sync: false
       - key: GMM_BIN_EFFECTIVE_DATE
-        sync: false
-      - key: GMM_CARD_BIN_STANDIN
         sync: false
       - key: GMM_VISA_BID
         sync: false
       - key: GMM_VISA_PROJECT_ID
         sync: false
-      - key: GMM_GOOGLE_PAY_ISSUER_ID
-        sync: false
-      # GMM 4-card lifecycle (names only): issuer authorization
-      # reference and signed-webhook secret slot in at production;
-      # until set the lifecycle honestly reports awaiting issuer
-      # authorization and the webhook slot stays closed.
-      - key: GMM_ISSUER_AUTHORIZATION_REF
-        sync: false
-      - key: GMM_CARD_WEBHOOK_SECRET
-        sync: false
-      # Outside-store spending architecture (names only): Visa
-      # environment promotion, PIN verification key, and card PIN
-      # pepper slot in with production credentials; until set,
-      # readiness names them missing and nothing claims spendable.
+      # Outside-store spending names only; nothing claims spendable
+      # without bound Welcome evidence.
       - key: GMM_VISA_ENVIRONMENT
-        sync: false
-      - key: GMM_VISA_PIN_VERIFICATION_KEY
         sync: false
       - key: GMM_CARD_PIN_PEPPER
         sync: false
-      # Card controls (names only): fraud velocity/blocklists and
-      # 3-D Secure ACS slots; defaults never block ordinary spend.
+      # Card controls (names only); defaults never block ordinary spend.
       - key: GMM_FRAUD_MAX_TXNS_PER_HOUR
         sync: false
       - key: GMM_FRAUD_BLOCKED_MCCS
@@ -88,30 +54,20 @@ services:
         sync: false
       - key: GMM_FRAUD_CARD_NOT_PRESENT
         sync: false
-      - key: GMM_3DS_ACS_URL
-        sync: false
-      - key: GMM_3DS_DIRECTORY_SERVER_ID
-        sync: false
       - key: GMM_3DS_CHALLENGE_THRESHOLD_MINOR
         sync: false
       - key: GMM_TRUST_PROXY
         value: "1"
-      # Owner PIN unlock (PIN, not sign-in): set ONE in Render env.
-      # GMM_OWNER_PIN_HASH preferred (scrypt$saltB64$hashB64);
-      # GMM_OWNER_PIN is the plain Render-secret alternative.
+      # Owner PIN unlock (PIN, not sign-in): hash only, set in Render env
+      # (scrypt$saltB64$hashB64). No plain PIN name.
       - key: GMM_OWNER_PIN_HASH
-        sync: false
-      - key: GMM_OWNER_PIN
         sync: false
       - key: GMM_WELCOME_EVIDENCE_APPROVER_URL
         value: "https://gmm-station.onrender.com/v1/welcome/evidence-approver"
-      # Free encrypted state sync inside Welcome (v49): names only,
-      # values set in Render env (owner free HTTPS GET/PUT store +
-      # bearer + 32-byte encryption key). Persistence counts only
-      # after a verified write+read-back round trip; no paid disk.
+      # Encrypted state sync inside Welcome: names only, values
+      # set in Render env. No bearer-token name. Persistence
+      # counts only after a verified write+read-back round trip.
       - key: GMM_STATE_SYNC_URL
-        sync: false
-      - key: GMM_STATE_SYNC_TOKEN
         sync: false
       - key: GMM_STATE_ENCRYPTION_KEY
         sync: false
@@ -119,27 +75,16 @@ services:
       # Render env. GMM_WELCOME_RAIL_ADAPTER selects ONE route:
       # manual_nacha_download (default, server submits nothing),
       # ach_nacha_https, ach_nacha_sftp, generic_bank_api,
-      # venmo_ach_direct_deposit (Venmo recipient destination
-      # only), rtp_https, fednow_https or wire_https. Unit,
-      # PayPal and Stripe are replaced by architecture slots and
-      # are NOT selectable. URLs must be public HTTPS;
-      # HMAC signs timestamp.body. Unset = packet-ready Nacha
-      # download, never submitted/settled. Legacy GMM_OUTSIDE_
-      # DISPATCH_* map to generic_bank_api. Loopback test opt-in is
-      # deliberately NOT declared here (never set it on Render).
+      # venmo_ach_direct_deposit (Venmo recipient destination only),
+      # rtp_https, fednow_https or wire_https. No third-party adapter
+      # is selectable and no static credential name exists; auth is
+      # dynamic workload identity. URLs must be public HTTPS.
+      # Loopback test opt-in is deliberately NOT declared here.
       - key: GMM_WELCOME_RAIL_ADAPTER
         sync: false
       - key: GMM_WELCOME_ACH_FILE_URL
         sync: false
-      - key: GMM_WELCOME_ACH_SIGNING_KEY
-        sync: false
-      - key: GMM_WELCOME_ACH_BEARER_TOKEN
-        sync: false
       - key: GMM_WELCOME_BANK_API_URL
-        sync: false
-      - key: GMM_WELCOME_BANK_API_SIGNING_KEY
-        sync: false
-      - key: GMM_WELCOME_BANK_API_BEARER_TOKEN
         sync: false
       - key: GMM_WELCOME_NACHA_COMPANY_ID
         sync: false
@@ -155,67 +100,26 @@ services:
         sync: false
       - key: GMM_OUTSIDE_DISPATCH_URL
         sync: false
-      - key: GMM_OUTSIDE_DISPATCH_SIGNING_KEY
-        sync: false
       - key: GMM_OUTSIDE_DISPATCH_TIMEOUT_MS
-        sync: false
-      # UNIT_* below are legacy/replaced-by-architecture: do not
-      # set them; remove any existing values from Render. They
-      # are declared only so legacy config is recognized and
-      # fails closed. Same for any PayPal/Stripe provider keys.
-      - key: UNIT_ENVIRONMENT
-        sync: false
-      - key: UNIT_API_TOKEN
-        sync: false
-      - key: UNIT_CUSTOMER_ID
-        sync: false
-      - key: UNIT_DEPOSIT_ACCOUNT_ID
-        sync: false
-      - key: UNIT_WEBHOOK_SECRET
         sync: false
       # Backend-ops: generic/ACH rail status polling template
       # ({reference}/{ack_reference}), public origin,
       # rotating local backup tuning.
       - key: GMM_WELCOME_RAIL_STATUS_URL
         sync: false
-      # Welcome carrier connection (v59): optional probe URL
-      # the carrier issued for connection checks, and worker
-      # poll tuning. Carrier credentials themselves are the
-      # rail env names above, issued by the carrier, set in
-      # Render only. Own-service URLs are never a carrier.
+      # Welcome carrier connection: optional probe URL + poll tuning.
+      # Own-service URLs are never a carrier; no static credential.
       - key: GMM_WELCOME_CARRIER_PROBE_URL
         sync: false
       - key: GMM_WELCOME_CARRIER_POLL_MS
         sync: false
       - key: GMM_WELCOME_CARRIER_WORKER
         sync: false
-      # GMM Carrier destination access (v61): institution-
-      # approved connector + webhook auth names only. Values
-      # are issued by the receiving institution, set in Render
-      # only. Own-service connector URLs never count.
+      # Destination connector endpoint only (destination, not a provider).
       - key: GMM_CARRIER_DESTINATION_CONNECTOR_URL
         sync: false
-      - key: GMM_CARRIER_DESTINATION_CONNECTOR_SIGNING_KEY
-        sync: false
-      - key: GMM_CARRIER_DESTINATION_CONNECTOR_BEARER_TOKEN
-        sync: false
-      - key: GMM_CARRIER_DESTINATION_WEBHOOK_SIGNING_KEY
-        sync: false
-      - key: GMM_CARRIER_DESTINATION_WEBHOOK_BEARER_TOKEN
-        sync: false
-      # GMM Carrier outgoing rail access (v62): receiving
-      # institution approved integration endpoint + issued
-      # credential names only. Values issued by the
-      # institution, set in Render only. Own-service URLs
-      # never count; no access claimed before the institution
-      # authenticates, grants outgoing permission, activates.
+      # Welcome outgoing rail endpoint only; no static credential.
       - key: GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL
-        sync: false
-      - key: GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN
-        sync: false
-      - key: GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY
-        sync: false
-      - key: GMM_CARRIER_OUTGOING_RAIL_INSTITUTION
         sync: false
       - key: GMM_PUBLIC_BASE_URL
         value: "https://gmm-station.onrender.com"
@@ -235,31 +139,14 @@ services:
         sync: false
       - key: GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH
         sync: false
-      - key: GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH
-        sync: false
       - key: GMM_WELCOME_RTP_URL
-        sync: false
-      - key: GMM_WELCOME_RTP_SIGNING_KEY
-        sync: false
-      - key: GMM_WELCOME_RTP_BEARER_TOKEN
         sync: false
       - key: GMM_WELCOME_FEDNOW_URL
         sync: false
-      - key: GMM_WELCOME_FEDNOW_SIGNING_KEY
-        sync: false
-      - key: GMM_WELCOME_FEDNOW_BEARER_TOKEN
-        sync: false
       - key: GMM_WELCOME_WIRE_URL
         sync: false
-      - key: GMM_WELCOME_WIRE_SIGNING_KEY
-        sync: false
-      - key: GMM_WELCOME_WIRE_BEARER_TOKEN
-        sync: false
-      # Evidence values inside (v50): her own services already hold
-      # these names (superwoman-gmm-api / gmm-ledger-db). Copy values
-      # INSIDE Render only, never chat/code. Sync/rail/card secrets
-      # created inside the app on PIN unlock are encrypted at rest
-      # and are not env values. External issuance never invented.
+      # Her own services hold these names. Copy values INSIDE Render
+      # only, never chat/code. Destination URLs are destinations only.
       - key: DATABASE_URL
         sync: false
       - key: GMM_DESTINATION_BANK_URL
@@ -277,10 +164,4 @@ services:
       - key: GMM_DESTINATION_WESTERN_UNION_URL
         sync: false
       - key: GMM_EVIDENCE_REGISTRY_JSON
-        sync: false
-      - key: GMM_CARD_ISSUER_NAME
-        sync: false
-      - key: GMM_CARD_ISSUER_PROGRAM_ID
-        sync: false
-      - key: GMM_CARD_ISSUER_API_BASE_URL
         sync: false

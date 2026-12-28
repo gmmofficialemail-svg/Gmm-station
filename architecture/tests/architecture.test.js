@@ -86,12 +86,12 @@ test('dispatch confirmation completes without a pre-existing clearing account', 
 });
 
 test('settled confirmation without a reservation cannot capture funds', async () => {
-  const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
+  const store = new MemoryLedgerStore(); const ledger = new Ledger(store); const transfers = new TransferService({ ledger, store, recipientVerifier: async()=>({verified:true,institutionReference:'r'}), authorizationPolicy: async()=>({approved:true,mandateReference:'mandate-test'}) });
   const t = await transfers.create({ownerId:'o',sourceAccountId:'a',destinationToken:'alias',amountMinor:100,idempotencyKey:'x'});
   await assert.rejects(() => transfers.applyAuthoritativeStatus(t.id,{authoritative:true,providerReference:'wrong',state:'settled'}), /RESERVATION_REQUIRED_FOR_SETTLEMENT/);
 });
 test('Superwoman facade delegates to the architecture modules', async () => {
-  const store = new MemoryLedgerStore(); await store.seedAccount('a', 1000); const ledger = new Ledger(store); const transfers = new TransferService({ledger,store});
+  const store = new MemoryLedgerStore(); await store.seedAccount('a', 1000); const ledger = new Ledger(store); const transfers = new TransferService({ledger,store,recipientVerifier:async()=>({verified:true,institutionReference:'r'}),authorizationPolicy:async()=>({approved:true,mandateReference:'mandate-test'})});
   const gmm = createSuperwomanGMM({ledger,transfers}); assert.equal((await gmm.getBalance('a')).availableMinor,1000);
 });
 
@@ -126,7 +126,7 @@ test('known $1,500 transfer is held for reconciliation and cannot be resubmitted
 
 test('idempotency key cannot be reused with a different transfer payload', async () => {
   const store = new MemoryLedgerStore(); const ledger = new Ledger(store);
-  const transfers = new TransferService({ ledger, store });
+  const transfers = new TransferService({ ledger, store, recipientVerifier:async()=>({verified:true,institutionReference:'r'}), authorizationPolicy:async()=>({approved:true,mandateReference:'mandate-test'}) });
   const base = { ownerId:'o', sourceAccountId:'a', destinationToken:'alias-A', amountMinor:100, idempotencyKey:'same-key' };
   await transfers.create(base);
   await assert.rejects(() => transfers.create({ ...base, amountMinor:200 }), /IDEMPOTENCY_KEY_PAYLOAD_CONFLICT/);
@@ -231,8 +231,14 @@ test('provider reconciliation refuses transfers without a provider reference and
   }, recipientVerifier:async()=>({verified:true,institutionReference:'external_account_123'}), authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'}) });
   const created = await transfers.create({ ownerId:'owner', sourceAccountId:'source', destinationToken:'dest', amountMinor:100, idempotencyKey:'ambiguous-no-ref' });
   const result = await transfers.move(created.id);
-  assert.equal(result.state, 'failed'); // plain failed, no ambiguous loop
-  const rec = await transfers.reconcileFromProvider(created.id); assert.equal(rec.providerReference, null); // no fabricated reference
+  // Dispatch threw: outcome unknown, never plain failed. The
+  // reservation stays held; releasing/retrying could send twice.
+  assert.equal(result.state, 'ambiguous');
+  assert.equal(result.providerReference, null);
+  assert.equal((await ledger.balance('source')).reservedMinor, 100);
+  const rec = await transfers.reconcileFromProvider(created.id);
+  assert.equal(rec.state, 'ambiguous'); // nothing to reconcile, no retry
+  assert.equal(rec.providerReference, null); // no fabricated reference
   assert.equal(submits, 1);
 });
 
@@ -249,4 +255,32 @@ test('GMM payment engine rejects processor adapters and requires an institution 
 test('generic rail provisioning rejects all static API keys', () => {
   assert.deepEqual(validateRailProvisioning({ RAIL_API_KEY:'do-not-use' }), { ready:false, missing:[], invalid:'STATIC_CREDENTIAL_FORBIDDEN:RAIL_API_KEY' });
   assert.equal(validateRailProvisioning({ INCREASE_API_KEY:'must-not-exist' }).invalid, 'STATIC_CREDENTIAL_FORBIDDEN:INCREASE_API_KEY');
+});
+
+test('TransferService fails closed without authorization policy or recipient verifier', () => {
+  const store = new MemoryLedgerStore(); const ledger = new Ledger(store);
+  assert.throws(() => new TransferService({ ledger, store }), /AUTHORIZATION_POLICY_NOT_CONFIGURED/);
+  assert.throws(() => new TransferService({ ledger, store,
+    authorizationPolicy: async()=>({approved:true,mandateReference:'m'}) }), /RECIPIENT_VERIFIER_NOT_CONFIGURED/);
+  assert.throws(() => new TransferService({ ledger, store,
+    recipientVerifier: async()=>({verified:true,institutionReference:'r'}) }), /AUTHORIZATION_POLICY_NOT_CONFIGURED/);
+});
+
+test('ambiguous authorization or recipient answers do not dispatch', async () => {
+  for (const [authorizationPolicy, recipientVerifier, code] of [
+    [async()=>({}), async()=>({verified:true,institutionReference:'r'}), 'TRANSFER_NOT_AUTHORIZED'],
+    [async()=>({approved:true,mandateReference:'m'}), async()=>({}), 'RECIPIENT_NOT_VERIFIED'],
+  ]) {
+    const store = new MemoryLedgerStore(); await store.seedAccount('source', 1000);
+    const ledger = new Ledger(store); let submits = 0;
+    const railAdapter = { railType:'institution', providerId:'test-bank-rail',
+      submit: async()=>{ submits++; return {accepted:true,providerReference:'must-not-submit'}; } };
+    const transfers = new TransferService({ ledger, store, railAdapter, authorizationPolicy, recipientVerifier });
+    const created = await transfers.create({ownerId:'owner',sourceAccountId:'source',destinationToken:'dest',amountMinor:100,idempotencyKey:`ambiguous-${code}`});
+    const result = await transfers.move(created.id);
+    assert.equal(result.state, 'failed');
+    assert.equal(result.lastErrorCode, code);
+    assert.equal(submits, 0);
+    assert.equal((await ledger.balance('source')).availableMinor, 1000);
+  }
 });

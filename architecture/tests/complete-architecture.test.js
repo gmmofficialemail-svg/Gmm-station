@@ -28,11 +28,25 @@ test('external account directory stores token hash only after institution verifi
  await directory.registerExternal({ownerId:'o',accountToken:'secret-token',institutionId:'bank',accountFingerprint:'a'.repeat(64),verificationEvidence:{id:'ev'}});
  assert.ok(saved.tokenHash); assert.equal(saved.accountToken,undefined); assert.equal(saved.status,'verified');
 });
-test('authorization: PIN exact-send approval only, no mandate sponsor limit consent gate',async()=>{
- const policy=new TransferAuthorizationPolicy({ownership:{},sponsorship:{},limits:{},consent:{}});
- const result=await policy.authorize({ownerId:'o',sourceAccountId:'a',amountMinor:100,currency:'USD',destinationToken:'d'});
- assert.deepEqual(result,{approved:true,mandateReference:'GMM-AUTHORIZED',sponsorshipReference:null,consentReference:'GMM-AUTHORIZED',limitReference:null});
- await assert.rejects(()=>policy.authorize({ownerId:'o',sourceAccountId:'a',amountMinor:0,destinationToken:'d'}),/INVALID_AMOUNT/);
+test('authorization: every real gate passes on record, no GMM-AUTHORIZED stamp',async()=>{
+ // Missing gate dependencies fail closed at construction.
+ assert.throws(()=>new TransferAuthorizationPolicy({ownership:{},sponsorship:{},limits:{},consent:{}}),/ownership\.assertOwner required/);
+ const gates={
+  ownership:{assertOwner:async()=>({mandateReference:'mandate-on-record'})},
+  sponsorship:{requireActive:async()=>({approvalReference:'approval-on-record'})},
+  limits:{check:async()=>({approved:true,reference:'limit-on-record'})},
+  consent:{verify:async()=>({approved:true,reference:'consent-on-record'})}};
+ const policy=new TransferAuthorizationPolicy(gates);
+ const args={ownerId:'o',entityId:'e',sourceAccountId:'a',amountMinor:100,currency:'USD',destinationToken:'d',sponsorId:'gmm',programId:'p'};
+ const result=await policy.authorize(args);
+ assert.deepEqual(result,{approved:true,mandateReference:'mandate-on-record',sponsorshipReference:'approval-on-record',consentReference:'consent-on-record',limitReference:'limit-on-record'});
+ await assert.rejects(()=>policy.authorize({...args,amountMinor:0}),/INVALID_AMOUNT/);
+ await assert.rejects(()=>policy.authorize({...args,mandateReference:'invented'}),/MANDATE_REFERENCE_MISMATCH/);
+ // Any single gate answering no blocks the send.
+ const noConsent=new TransferAuthorizationPolicy({...gates,consent:{verify:async()=>({approved:false,reference:null})}});
+ await assert.rejects(()=>noConsent.authorize(args),/TRANSFER_CONSENT_REQUIRED/);
+ const noLimit=new TransferAuthorizationPolicy({...gates,limits:{check:async()=>({approved:false,reference:null})}});
+ await assert.rejects(()=>noLimit.authorize(args),/TRANSFER_LIMIT_EXCEEDED/);
 });
 test('reconciliation reports differences without mutating the ledger',async()=>{
  const recorded=[]; const service=new ReconciliationService({providerStatement:{fetch:async()=>({entries:[{reference:'r1',amountMinor:100,currency:'USD'},{reference:'r2',amountMinor:200,currency:'USD'}]})},ledgerJournal:{list:async()=>[{externalReference:'r1',amountMinor:100,currency:'USD'},{externalReference:'r3',amountMinor:300,currency:'USD'}]},exceptionStore:{recordBatch:async x=>recorded.push(...x)},verifyStatement:async()=>true});

@@ -68,7 +68,7 @@ test('lifecycle stages in order, honest pending/blocked states', () => {
   assert.strictEqual(lc.bin_code.validate_endpoint,
     'POST /v1/cards/bin/validate');
   assert.strictEqual(
-    lc.bin_code.assignment_swap.rebuild_required, false);
+    lc.bin_code.assignment_swap.rebuild_required, true);
   assert.strictEqual(lc.spendable_on_network, false);
   assert.strictEqual(lc.production_live, false);
   assert.strictEqual(lc.card_count, 4);
@@ -80,94 +80,53 @@ test('lifecycle stages in order, honest pending/blocked states', () => {
   assert.strictEqual(lc.secrets_in_code, false);
 });
 
-test('exactly four slots: provision with expiry + CVV once', () => {
+test('card provisioning fails closed until an external issuer is connected', () => {
   const { program, cards } = fresh();
   for (let i = 1; i <= 4; i++) {
     const r = provisionProgramCard({ program, cards,
-      body: { cardholder_name: 'Valerica Treadway' }, env: {} });
-    assert.strictEqual(r.http, 201);
-    assert.strictEqual(r.payload.slot.slot, i);
-    assert.strictEqual(r.payload.slot.status,
-      'provisioned_integration');
-    assert.strictEqual(r.payload.bin_assigned, false);
-    assert.strictEqual(r.payload.spendable_on_network, false);
-    // Expiration date + CVV generated at provisioning, shown once.
-    assert.match(r.payload.expiration_date, /^\d{2}\/\d{2}$/);
-    assert.ok(r.payload.expiry_month >= 1 &&
-      r.payload.expiry_month <= 12);
-    assert.ok(r.payload.expiry_year >
-      new Date().getUTCFullYear());
-    assert.match(r.payload.cvv_once, /^\d{3}$/);
-    assert.match(r.payload.pan_once, /^\d{16}$/);
-    // Never persisted plaintext: stored card + slot carry no PAN,
-    // no CVV field, only last4/fingerprint/CVV hash + expiry meta.
-    const stored = cards[cards.length - 1];
-    assert.strictEqual(stored.pan, undefined);
-    assert.strictEqual(stored.cvv, undefined);
-    assert.ok(stored.cvv_hash);
-    assert.strictEqual(stored.expiry_month, r.payload.expiry_month);
-    assert.strictEqual(stored.expiry_year, r.payload.expiry_year);
-    const slotJson = JSON.stringify(program.slots[i - 1]);
-    assert.ok(!slotJson.includes(r.payload.pan_once));
-    assert.ok(!slotJson.includes('"cvv"'));
+      body: { cardholder_name: 'GMM Cardholder', slot: i }, env: {} });
+    assert.strictEqual(r.http, 503);
+    assert.strictEqual(r.payload.error, 'REAL_CARD_ISSUER_NOT_CONNECTED');
+    assert.strictEqual(r.payload.pan_returned, false);
+    assert.strictEqual(r.payload.cvv_returned, false);
+    assert.strictEqual(program.slots[i - 1].card_id, null);
   }
-  const fifth = provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway' }, env: {} });
-  assert.strictEqual(fifth.http, 409);
-  assert.strictEqual(fifth.payload.error, 'PROGRAM_SLOTS_FULL');
+  assert.strictEqual(cards.length, 0);
   const lc = cardProgramLifecycle({ program, cards, env: {} });
-  assert.strictEqual(lc.counts.slots_filled, 4);
-  assert.strictEqual(lc.counts.production_cards, 0);
-  assert.strictEqual(stage(lc, 'card_provisioning').status,
-    'pending');
+  assert.strictEqual(lc.counts.slots_filled, 0);
   assert.strictEqual(lc.spendable_on_network, false);
+  assert.strictEqual(lc.production_live, false);
 });
 
-test('named slot, filled slot conflict, invalid slot', () => {
+test('named slot remains empty; invalid slot is rejected', () => {
   const { program, cards } = fresh();
   const r = provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway', slot: 3 },
-    env: {} });
-  assert.strictEqual(r.http, 201);
-  assert.strictEqual(r.payload.slot.slot, 3);
+    body: { cardholder_name: 'GMM Cardholder', slot: 3 }, env: {} });
+  assert.strictEqual(r.http, 503);
+  assert.strictEqual(program.slots[2].card_id, null);
   const again = provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway', slot: 3 },
-    env: {} });
-  assert.strictEqual(again.http, 409);
-  assert.strictEqual(again.payload.error, 'SLOT_ALREADY_FILLED');
+    body: { cardholder_name: 'GMM Cardholder', slot: 3 }, env: {} });
+  assert.strictEqual(again.http, 503);
   const bad = provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway', slot: 5 },
-    env: {} });
+    body: { cardholder_name: 'GMM Cardholder', slot: 5 }, env: {} });
   assert.strictEqual(bad.http, 422);
 });
 
-test('wallet enrollment slot: no fake token before production', () => {
+test('wallet enrollment cannot proceed without an issuer-created card', () => {
   const { program, cards } = fresh();
   const empty = enrollProgramCardWallet({ program, cards,
     slotNumber: 1, body: {}, env: {} });
   assert.strictEqual(empty.http, 409);
-  provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway' }, env: {} });
+  const provision = provisionProgramCard({ program, cards,
+    body: { cardholder_name: 'GMM Cardholder' }, env: {} });
+  assert.strictEqual(provision.http, 503);
   const slot = enrollProgramCardWallet({ program, cards,
     slotNumber: 1, body: {}, env: {} });
-  assert.strictEqual(slot.http, 200);
-  assert.strictEqual(slot.payload.wallet_enrollment.status,
-    'slot_ready_issuer_id_pending');
-  assert.strictEqual(slot.payload.wallet_enrollment.provisioned,
-    false);
-  assert.strictEqual(slot.payload.wallet_enrollment.token_reference,
-    null);
-  const fake = enrollProgramCardWallet({ program, cards,
-    slotNumber: 1, body: { token_reference: 'tok-123' }, env: {} });
-  assert.strictEqual(fake.http, 409);
-  assert.strictEqual(fake.payload.error,
-    'WALLET_ENROLLMENT_NOT_LIVE');
+  assert.strictEqual(slot.http, 409);
 });
 
-test('live spend test blocked before production, no fake pass', () => {
+test('live spend test is blocked without an issuer-created card', () => {
   const { program, cards } = fresh();
-  provisionProgramCard({ program, cards,
-    body: { cardholder_name: 'Valerica Treadway' }, env: {} });
   const r = recordLiveSpendTest({ program, cards,
     body: { slot: 1, reference: 'test-1', amount_minor: 100,
       result: 'approved' }, env: {} });
@@ -176,55 +135,27 @@ test('live spend test blocked before production, no fake pass', () => {
   assert.strictEqual(program.live_spend_test, null);
 });
 
-test('production env: four cards to production live', () => {
+test('production-looking environment values cannot create production cards', () => {
   const { program, cards } = fresh(PRODUCTION_ENV);
   for (let i = 1; i <= 4; i++) {
     const r = provisionProgramCard({ program, cards,
-      body: { cardholder_name: 'Valerica Treadway' },
+      body: { cardholder_name: 'GMM Cardholder', slot: i },
       env: PRODUCTION_ENV });
-    assert.strictEqual(r.http, 201);
-    assert.strictEqual(r.payload.slot.status,
-      'provisioned_production');
-    assert.strictEqual(r.payload.bin_assigned, true);
-    assert.strictEqual(r.payload.spendable_on_network, true);
-    const w = enrollProgramCardWallet({ program, cards,
-      slotNumber: i,
-      body: { token_reference: 'gpay-token-' + i },
-      env: PRODUCTION_ENV });
-    assert.strictEqual(w.http, 200);
-    assert.strictEqual(w.payload.wallet_enrollment.status,
-      'enrolled');
+    assert.strictEqual(r.http, 503);
+    assert.strictEqual(r.payload.error, 'REAL_CARD_ISSUER_NOT_CONNECTED');
   }
-  let lc = cardProgramLifecycle(
-    { program, cards, env: PRODUCTION_ENV });
-  assert.strictEqual(stage(lc, 'issuer_authorization').status,
-    'complete');
-  assert.strictEqual(stage(lc, 'bin_assignment').status, 'complete');
-  assert.strictEqual(stage(lc, 'production_credentials').status,
-    'complete');
-  assert.strictEqual(stage(lc, 'card_provisioning').status,
-    'complete');
-  assert.strictEqual(stage(lc, 'wallet_enrollment').status,
-    'complete');
-  assert.strictEqual(stage(lc, 'live_spend_test').status, 'ready');
+  const lc = cardProgramLifecycle({ program, cards, env: PRODUCTION_ENV });
+  assert.strictEqual(stage(lc, 'issuer_authorization').status, 'pending');
+  assert.strictEqual(stage(lc, 'bin_assignment').status, 'blocked');
+  assert.strictEqual(stage(lc, 'card_provisioning').status, 'blocked');
+  assert.strictEqual(stage(lc, 'wallet_enrollment').status, 'blocked');
+  assert.strictEqual(stage(lc, 'production_live').status, 'blocked');
   assert.strictEqual(lc.production_live, false);
-  const t = recordLiveSpendTest({ program, cards,
-    body: { slot: 1, reference: 'live-test-1', amount_minor: 100,
-      response_code: '00' }, env: PRODUCTION_ENV });
-  assert.strictEqual(t.http, 200);
-  assert.strictEqual(t.payload.live_spend_test.result, 'approved');
-  assert.strictEqual(
-    t.payload.live_spend_test.money_moved_by_this_record, false);
-  lc = cardProgramLifecycle({ program, cards, env: PRODUCTION_ENV });
-  assert.strictEqual(stage(lc, 'live_spend_test').status,
-    'complete');
-  assert.strictEqual(stage(lc, 'production_live').status,
-    'complete');
-  assert.strictEqual(lc.production_live, true);
-  assert.strictEqual(lc.next_stage, null);
+  assert.strictEqual(cards.length, 0);
+  assert.strictEqual(program.live_spend_test, null);
 });
 
-test('signed webhook slot: verify, replay, stale, unconfigured', () => {
+test('card webhook is blocked pending Visa decision, nothing stored', () => {
   const { program } = fresh();
   const now = Math.floor(Date.now() / 1000);
   const raw = JSON.stringify({ event_id: 'evt-1',
@@ -232,46 +163,12 @@ test('signed webhook slot: verify, replay, stale, unconfigured', () => {
   const sig = 'sha256=' + crypto
     .createHmac('sha256', 'webhook-secret').update(raw)
     .digest('hex');
-  const headers = { 'x-gmm-signature': sig,
-    'x-gmm-timestamp': String(now) };
-
-  const unconfigured = handleCardProgramWebhook(
-    { program, rawBody: raw, headers, env: {}, nowSeconds: now });
-  assert.strictEqual(unconfigured.http, 503);
-  assert.strictEqual(unconfigured.payload.error,
-    'WEBHOOK_SECRET_NOT_CONFIGURED');
-
-  const bad = handleCardProgramWebhook({ program, rawBody: raw,
-    headers: { ...headers, 'x-gmm-signature': 'sha256=00' },
+  const r = handleCardProgramWebhook({ program, rawBody: raw,
+    headers: { 'x-gmm-signature': sig,
+      'x-gmm-timestamp': String(now) },
     env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(bad.http, 401);
-
-  const ok = handleCardProgramWebhook({ program, rawBody: raw,
-    headers, env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(ok.http, 200);
-  assert.strictEqual(ok.payload.duplicate, false);
-  // Payload itself is never stored, only id/type/hash.
-  assert.strictEqual(program.webhook_events.length, 1);
-  assert.strictEqual(program.webhook_events[0].event_id, 'evt-1');
-  assert.ok(program.webhook_events[0].body_sha256);
-
-  const replay = handleCardProgramWebhook({ program, rawBody: raw,
-    headers, env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(replay.http, 200);
-  assert.strictEqual(replay.payload.duplicate, true);
-  assert.strictEqual(program.webhook_events.length, 1);
-
-  const staleRaw = JSON.stringify({ event_id: 'evt-2',
-    type: 'card.provisioned', timestamp: now - 3600 });
-  const staleSig = 'sha256=' + crypto
-    .createHmac('sha256', 'webhook-secret').update(staleRaw)
-    .digest('hex');
-  const stale = handleCardProgramWebhook({ program,
-    rawBody: staleRaw,
-    headers: { 'x-gmm-signature': staleSig,
-      'x-gmm-timestamp': String(now - 3600) },
-    env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(stale.http, 422);
-  assert.strictEqual(stale.payload.error,
-    'TIMESTAMP_OUTSIDE_REPLAY_WINDOW');
+  assert.strictEqual(r.http, 503);
+  assert.strictEqual(r.payload.error,
+    'CARD_WEBHOOK_BLOCKED_PENDING_VISA_DECISION');
+  assert.strictEqual(program.webhook_events.length, 0);
 });

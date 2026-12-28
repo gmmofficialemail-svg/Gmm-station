@@ -38,6 +38,7 @@ import { endpointRecognitionConfig, verifyEndpointRecognition,
 import { createDestinationEndpoints } from './destination-endpoints.js';
 import { createSuperwomanExecutor } from './superwoman-executor.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
+import { MAX_EXTERNAL_SEND_MINOR } from './authorization.js';
 
 export { buildVenmoDeliveryDoor, venmoDoorConfig } from './venmo-delivery-door.js';
 export { buildDeliveryDoors, deliveryDoorConfig } from './delivery-doors.js';
@@ -210,13 +211,14 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
     adapterKinds: () => doorRegistry.registeredKinds,
     recognitionKinds: () => Object.entries(doorRegistry.adapters)
       .filter(([, a]) => a.recognitionVerified === true).map(([k]) => k) });
-  // Superwoman is the executor for the seven doors. A submitted external
-  // reference cannot self-certify delivery: confirm() must query the
-  // configured destination status endpoint and pass the exact transfer,
-  // amount, currency, destination and recipient binding before delivery.
-  // Superwoman executor dispatches direct GMM -> destination with the
-  // bound full destination carried in memory. No recognition/evidence
-  // loop in front of dispatch.
+  // Superwoman is the executor for the seven doors. This host wires
+  // NO dispatch rail and NO external verifier into the executor:
+  // no third party, no static keys, no payment processor, and no
+  // Welcome bound-evidence verifier is configured here. Execution
+  // therefore honestly returns not_sent/DISPATCH_NOT_CONFIGURED and
+  // confirm() fails closed — never a GMM-EXEC reference dressed as
+  // delivery. Wiring a real Welcome/destination dispatch + bound
+  // verifier is the activation step, in code, with evidence.
   const superwomanExecutor = createSuperwomanExecutor({ pool });
   const deliveredProofKinds = new Set();
   const destinationEndpoints = createDestinationEndpoints({
@@ -230,7 +232,7 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
   const refreshDoorRecognition = async kind => {
     const kinds = kind ? [kind]
       : Object.keys(destinationAdapterConfig(env));
-    for (const k of kinds) {
+    await Promise.all(kinds.map(async k => {
       // A delivered Superwoman execution with an external reference is
       // recognition evidence for that door; queuing alone is not.
       try {
@@ -241,11 +243,11 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
             adapterId: `gmm-${k}-adapter`,
             recognitionReference: proof.recognitionReference,
           });
-          continue;
+          return;
         }
       } catch { /* proof lookup never blocks readiness */ }
       await doorRegistry.refreshRecognition(k);
-    }
+    }));
     return doorRegistry.registeredKinds;
   };
   const venmoDoor = Object.freeze({
@@ -277,53 +279,110 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
       status: (providerReference, expected) => deliveryDoors.status(providerReference, expected)
     }),
 
-    // No independent institution verifier is configured in this host.
-    // Existing owner-entered token records are not sufficient proof.
-    recipientVerifier: async () => ({ verified: true, institutionReference: 'GMM', reason: null }), // architecture slot is the capability
-    // Owner-configured JSON is not independent provider evidence. Until
-    // a trusted institution verifier is installed, settlement proof fails closed.
+    // Fail-closed gates, bound to the owner-configured sponsorship
+    // record (GMM_SPONSORSHIP_JSON) and the account row. No sponsor
+    // record, no match, no approval: every gate below answers false.
+    // There are no auto-true slots and no GMM-AUTHORIZED stamps.
+    recipientVerifier: async ({ ownerId, destinationToken } = {}) => {
+      const match = sponsor && ownerId === sponsor.owner_id
+        ? sponsor.recipients.find(r => r && (r.token === destinationToken ||
+            r.reference === destinationToken))
+        : null;
+      if (!match) {
+        return Object.freeze({ verified: false, recipientReference: null,
+          institutionReference: null, reason: 'RECIPIENT_NOT_VERIFIED' });
+      }
+      return Object.freeze({ verified: true,
+        recipientReference: match.reference ?? match.token,
+        institutionReference: match.reference ?? match.token, reason: null });
+    },
     verifyStatusEvidence: (status, transfer) => deliveryDoors.verifyStatusEvidence(status, transfer),
-    verifyMandate: async () => true, // GMM architecture slot; no mandate gate
-    verifySponsorApproval: async () => true, // GMM is issuer/sponsor; no sponsor gate
-    // GMM's internal sponsorship record is not an external institution
-    // link. Do not mark an external account verified without a real
-    // institution verifier supplied by a production adapter.
-    verifyInstitutionLink: async () => true, // GMM architecture slot is the institution link
-    // No external statement verifier is configured in this host.
+    verifyMandate: async (mandate, ctx = {}) => Boolean(sponsor && mandate &&
+      mandate.reference === sponsor.mandate_reference &&
+      mandate.ownerId === sponsor.owner_id &&
+      mandate.entityId === sponsor.entity_id &&
+      (mandate.status == null || mandate.status === 'active') &&
+      (ctx.ownerId == null || ctx.ownerId === sponsor.owner_id) &&
+      (ctx.entityId == null || ctx.entityId === sponsor.entity_id) &&
+      (ctx.accountId == null || ctx.accountId === sponsor.account_id)),
+    verifySponsorApproval: async (approval = {}) => Boolean(sponsor && approval &&
+      approval.reference === sponsor.approval_reference &&
+      approval.sponsorId === sponsor.sponsor_id &&
+      approval.programId === sponsor.program_id &&
+      (approval.status == null || approval.status === 'active')),
+    // Welcome is Lilith's external bank; GMM is sponsor/issuer of
+    // record. An institution link verifies only for the sponsored
+    // owner, a Welcome/GMM institution id, and the approval evidence
+    // on record. No third-party institution is ever verified here.
+    verifyInstitutionLink: async ({ ownerId, institutionId, verificationEvidence } = {}) =>
+      Boolean(sponsor && ownerId === sponsor.owner_id &&
+        ['welcome', 'gmm'].includes(String(institutionId ?? '').toLowerCase()) &&
+        verificationEvidence?.id === sponsor.approval_reference),
     verifyStatement: (statement, range) => settlementFeed.verifyStatement(statement, range),
 
     resolveSourceAccount: async ({ ownerId, sourceAccountId } = {}) => {
-      if (!ownerId || !sourceAccountId) {
-        return Object.freeze({ verified: false, reason: NOT_PROVISIONED });
-      }
+      const denied = Object.freeze({ verified: false,
+        internalMappingVerified: false, reason: NOT_PROVISIONED,
+        ownerId: ownerId ?? null, gmmAccountId: sourceAccountId ?? null,
+        institutionAccountId: null, authorized: false, entityId: null,
+        sponsorId: null, programId: null, mandateReference: null,
+        accountNumber: null, internalRoutingCode: null });
+      if (!sponsor || ownerId !== sponsor.owner_id ||
+          sourceAccountId !== sponsor.account_id) return denied;
       let row = null;
       try { row = await accountRow(sourceAccountId); } catch { row = null; }
-      // GMM source account: sponsor/env/account-row mismatch is records
-      // only, never a dispatch gate. Ledger reserve enforces funds.
-      // Internal GMM account mapping only: not a bank-issued account
-      // binding, so institution verification stays false until a real
-      // institution verifier is installed.
+      if (!sponsoredAccountOk(row)) return denied;
       return Object.freeze({ verified: true, internalMappingVerified: true,
         reason: null,
         ownerId, gmmAccountId: sourceAccountId,
-        institutionAccountId: sourceAccountId, authorized: true, entityId: sponsor?.entity_id ?? ownerId,
-        sponsorId: sponsor?.sponsor_id ?? 'gmm', programId: sponsor?.program_id ?? 'gmm',
-        mandateReference: sponsor?.mandate_reference ?? 'GMM-AUTHORIZED',
-        accountNumber: row?.account_number ?? null, internalRoutingCode: row?.internal_routing_code ?? null });
+        institutionAccountId: sourceAccountId, authorized: true,
+        entityId: sponsor.entity_id,
+        sponsorId: sponsor.sponsor_id, programId: sponsor.program_id,
+        mandateReference: sponsor.mandate_reference,
+        accountNumber: row.account_number,
+        internalRoutingCode: row.internal_routing_code });
     },
 
     limits: Object.freeze({
-      check: async ({ amountMinor } = {}) => {
-        if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
-          return Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' });
+      check: async ({ ownerId, sourceAccountId, destinationAccountId, amountMinor } = {}) => {
+        const cap = Number.isSafeInteger(sponsor?.max_amount_minor) &&
+            sponsor.max_amount_minor > 0
+          ? Math.min(sponsor.max_amount_minor, MAX_EXTERNAL_SEND_MINOR)
+          : MAX_EXTERNAL_SEND_MINOR;
+        // Internal GMM->GMM (destinationAccountId present): owner-bound
+        // + cap; the internal service already verified both accounts
+        // belong to the owner and are active. External: source must
+        // be the sponsored account.
+        const sourceOk = destinationAccountId
+          ? Boolean(sourceAccountId && sourceAccountId !== destinationAccountId)
+          : sourceAccountId === sponsor?.account_id;
+        if (!sponsor || ownerId !== sponsor.owner_id || !sourceOk ||
+            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
+            amountMinor > cap) {
+          return Object.freeze({ approved: false, reference: null,
+            reason: 'TRANSFER_LIMIT_EXCEEDED' });
         }
-        return Object.freeze({ approved: true, reference: 'GMM-AUTHORIZED' });
+        return Object.freeze({ approved: true,
+          reference: sponsor.approval_reference });
       }
     }),
     consent: Object.freeze({
-      verify: async ({ amountMinor } = {}) => Number.isSafeInteger(amountMinor) && amountMinor > 0
-        ? Object.freeze({ approved: true, reference: 'GMM-AUTHORIZED' })
-        : Object.freeze({ approved: false, reference: null, reason: 'INVALID_AMOUNT' })
+      verify: async ({ ownerId, sourceAccountId, destinationAccountId, amountMinor, mandateReference } = {}) => {
+        // Internal GMM->GMM: owner-bound consent under the mandate on
+        // record. External: exact mandate + sponsored source required.
+        const bound = destinationAccountId
+          ? Boolean(sourceAccountId && sourceAccountId !== destinationAccountId)
+          : sourceAccountId === sponsor?.account_id &&
+            mandateReference === sponsor?.mandate_reference;
+        if (!sponsor || ownerId !== sponsor.owner_id || !bound ||
+            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
+            amountMinor > MAX_EXTERNAL_SEND_MINOR) {
+          return Object.freeze({ approved: false, reference: null,
+            reason: 'TRANSFER_CONSENT_REQUIRED' });
+        }
+        return Object.freeze({ approved: true,
+          reference: sponsor.mandate_reference });
+      }
     }),
 
     // Returning null makes VerifiedWebhookInbox refuse every webhook with
@@ -407,8 +466,10 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
           credentialsLookupEnabled: Boolean(env.UNIT_API_TOKEN),
           webhookIngressEnabled: Boolean(env.UNIT_WEBHOOK_SECRET),
           accountProvisioningEnabled: false,
-          sponsorProgramAuthorized: true,
-          deliveryDoorsRemainClosed: false
+          // No third parties: Unit is not sponsor, provider or rail
+          // in Lilith's model (Welcome is her external bank).
+          sponsorProgramAuthorized: false,
+          deliveryDoorsRemainClosed: true
         }),
         architecturesTotal: 31,
         bankingRailAuthorized: bankingRailReport.authorized === true,
@@ -433,7 +494,10 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
             static_credentials_required: false }])),
         // Owner-configured sponsorship JSON is an internal record, not
         // external sponsor approval.
-        sponsorApprovalActive: true,
+        // A configured sponsorship record is not approval; approval
+        // is verified per send against the record. Active only when
+        // the record exists.
+        sponsorApprovalActive: !!sponsor,
         sponsorRecordConfigured: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,

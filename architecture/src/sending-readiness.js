@@ -260,8 +260,8 @@ export class SendingCapability {
 
 export const SENDING_ACTIVATION_CHECKLIST = Object.freeze([
   'Open/fund the institution source account (outside code); put its reference in GMM_FUNDING_SOURCE_ACCOUNT_REF on Render.',
-  'Sign the authorized rail/gateway agreement (e.g. Increase ACH or sponsor gateway); set GMM_STATION_API_BASE_URL, GMM_STATION_VERIFY_PATH, GMM_STATION_TRANSFER_PATH, GMM_STATION_STATUS_PATH, GMM_RECIPIENT_ENROLLMENT_PATH, SETTLEMENT_RAIL_BASE_URL, RAIL_GATEWAY_URL from that agreement.',
-  'Confirm workload identity + secret-retrieval session (GMM_SECRET_RETRIEVAL_ENDPOINT/IDENTITY names only); short-lived credentials only, static keys rejected (03). GMM orchestrates; source is a pathway, not a processor (02).',
+  'Welcome is the external bank; bound Welcome carrier acceptance and destination credit evidence are required. No third-party rail/gateway agreement.',
+  'Dynamic workload assertions only; static keys and secret retrieval are removed (03). Welcome is the external bank; destinations only (02).',
   'Obtain sponsor bank / BaaS authorization; set GMM_SPONSOR_AUTHORIZATION_REF and supply bound sponsor evidence.',
   'Enroll one external recipient through the provider; keep its bound verification evidence.',
   'Obtain destination recognition evidence for the first destination kind.',

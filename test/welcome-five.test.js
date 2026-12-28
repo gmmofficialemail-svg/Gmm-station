@@ -1,6 +1,8 @@
 'use strict';
 /* Mocked five-step wiring tests. No real rail, no real money:
- * loopback mock rail + mocked Unit fetch only. */
+ * loopback mock rail only. Unit is removed and never called;
+ * the fetch guard below proves no Unit endpoint is touched.
+ * Owner PIN unlock approves high-risk binds; no static keys. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,6 +12,9 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
+process.env.GMM_OWNER_PIN_HASH =
+  'scrypt$Z21tLXRlc3Qtc2FsdC0xNg==$' +
+  '3nfy53oZ0w5nAnyc4ON4ojU+YP5yPzqiA4R0iHSoJGM=';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-five-')), 'data.json');
 for (const n of ['GMM_WELCOME_RAIL_ADAPTER', 'GMM_OUTSIDE_DISPATCH_URL',
@@ -23,7 +28,7 @@ for (const n of ['GMM_WELCOME_RAIL_ADAPTER', 'GMM_OUTSIDE_DISPATCH_URL',
 const srv = require('../server.js');
 const { server } = srv;
 let base;
-const auth = { Authorization: 'Bearer test-identity-value',
+let auth = { Authorization: 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
 const realFetch = global.fetch;
 let unitPaymentStatus = 'Pending';
@@ -83,10 +88,21 @@ function clearRailEnv() {
 test.before(async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = 'http://127.0.0.1:' + server.address().port;
+  // Her PIN unlock: numbers issue inside the app automatically;
+  // binding real numbers confirms replacing the issued last4.
+  const un = await realFetch(base + '/v1/superwoman/pin-unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '2468' }) });
+  assert.equal(un.status, 200);
+  const uj = await un.json();
+  auth = { Authorization: 'Bearer ' + uj.session_token,
+    'Content-Type': 'application/json' };
   const [st] = await post(
     '/v1/superwoman/welcome-routing-account/bind-real-numbers', {
       superwoman_authorized: true, routing_number: '011000015',
-      account_number: '123456789012' });
+      account_number: '123456789012',
+      confirm_replace_old_account_last4:
+        uj.number_issuance.welcome_numbers.account_last4 });
   assert.equal(st, 200);
   welcomeAcct().balance_minor = 1000000;
 });
@@ -110,8 +126,14 @@ test('step1-2 manual default: packet-ready not submitted, authorization bound, e
   assert.equal(j.superwoman_authorization
     .destination_account_last4, '6777');
   const five = j.welcome_five_steps;
+  // Own-station rail URL is internal only: packet-ready/not-sent
+  // with the plain exact reason, never claimed submitted.
   assert.equal(five.step_1_outgoing_endpoint_connected.state,
-    'manual_packet_only_not_submitted');
+    'rail_not_configured_exact_missing_env_names');
+  assert.deepEqual(
+    five.step_1_outgoing_endpoint_connected.missing_env_names,
+    ['EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
+     'OWN_SERVICE_URL_IS_INTERNAL_ONLY']);
   assert.equal(five.step_2_superwoman_authorizes_executes.state,
     'authorized_bound');
   assert.equal(five.step_3_welcome_communicates_external_destination
@@ -208,7 +230,6 @@ test('steps 3-5 generic loopback rail: bound ack accepted, bound evidence settle
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GMM_OUTSIDE_DISPATCH_URL =
     'http://127.0.0.1:' + mock.address().port + '/rail';
-  process.env.GMM_OUTSIDE_DISPATCH_SIGNING_KEY = 'mock-key';
   process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
   try {
     const [st, j] = await post('/v1/superwoman/welcome-dispatch', {
@@ -296,7 +317,9 @@ test('ach_nacha_https placeholder company ID never submits; real ID + loopback f
   process.env.GMM_WELCOME_RAIL_ADAPTER = 'ach_nacha_https';
   process.env.GMM_WELCOME_ACH_FILE_URL =
     'https://odfi.example/nacha';
-  process.env.GMM_WELCOME_ACH_SIGNING_KEY = 'mock-key';
+  // Explicit placeholder company ID: never submitted, even
+  // though an architecture-issued ID exists inside the app.
+  process.env.GMM_WELCOME_NACHA_COMPANY_ID = 'WELCOME';
   const before = welcomeAcct().balance_minor;
   const recordsBefore = srv._records().length;
   let [st, j] = await post('/v1/superwoman/welcome-send-out', {
@@ -355,7 +378,6 @@ test('outcome unknown holds exact, replay never blind-reposts', async () => {
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GMM_OUTSIDE_DISPATCH_URL =
     'http://127.0.0.1:' + mock.address().port + '/rail';
-  process.env.GMM_OUTSIDE_DISPATCH_SIGNING_KEY = 'mock-key';
   process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
   try {
     const body = { superwoman_authorized: true, amount_minor: 4000,

@@ -88,7 +88,7 @@ test('Increase capability architecture composes all filled gaps end to end', asy
     entities: new GmmEntityOnboardingService({ records, verifyIdentityEvidence:verifier })
   });
   const info = arch.inspect();
-  assert.equal(info.capabilities.rail_specific_transfers, 'implemented_source_fail_closed_until_institution');
+  assert.equal(info.capabilities.rail_specific_transfers, 'implemented_source_fail_closed_until_welcome_evidence');
   assert.equal(info.capability_activation.rail_transfers.institution_gateway, 'not_provisioned');
   assert.equal(info.capability_activation.cards.full_card_numbers_stored, false);
   const t = await arch.createRailTransfer({ ownerId:'owner-1', rail:'ach', sourceAccountId:'owner-checking', amountMinor:100, idempotencyKey:'arch-rail-0000001', details:{ recipientToken:'recipient-token-001', secCode:'CCD' } });

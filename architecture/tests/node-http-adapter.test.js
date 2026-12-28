@@ -50,3 +50,35 @@ test('Institution webhook route preserves exact raw JSON body for signature veri
   assert.equal(captured.rawBody, raw);
   assert.equal(captured.headers['webhook-id'], 'evt-123');
 });
+
+test('Superwoman API accepts bodies up to 256 KiB and 413s beyond, never truncating', async t => {
+  const logs = [];
+  const server = createSuperwomanHttpServer({
+    gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
+    pool: { query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) },
+    authenticateOwner: async () => ({ authenticated: false }),
+    logger: entry => logs.push(entry),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // ~100 KiB valid JSON: over the old 64 KiB cap, under the aligned limit.
+  // It must reach routing/auth (not 413); unauthenticated here, so not 200.
+  const medium = JSON.stringify({ padding: 'x'.repeat(100 * 1024) });
+  const mediumRes = await fetch(`${base}/api/source/v1/superwoman/deliveries`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: medium
+  });
+  assert.notEqual(mediumRes.status, 413);
+  await mediumRes.text();
+
+  const large = JSON.stringify({ padding: 'x'.repeat(300 * 1024) });
+  const largeRes = await fetch(`${base}/api/source/v1/superwoman/deliveries`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: large
+  });
+  assert.equal(largeRes.status, 413);
+  const largeBody = await largeRes.json();
+  assert.equal(largeBody.error, 'REQUEST_BODY_TOO_LARGE');
+  assert.equal(largeBody.max_body_bytes, 256 * 1024);
+  assert.ok(logs.some(e => e.code === 'REQUEST_BODY_TOO_LARGE' && e.max_body_bytes === 256 * 1024 && e.path === '/api/source/v1/superwoman/deliveries'));
+});

@@ -6,6 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
+// Owner PIN unlock (hash only): high-risk binds/issuance require
+// her PIN session; workload bearer + body flag never approves.
+process.env.GMM_OWNER_PIN_HASH =
+  'scrypt$Z21tLXRlc3Qtc2FsdC0xNg==$' +
+  '3nfy53oZ0w5nAnyc4ON4ojU+YP5yPzqiA4R0iHSoJGM=';
 process.env.GMM_EVIDENCE_SECRET = 'test-evidence-secret';
 process.env.GMM_STATION_DATA_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), 'gmm-')), 'data.json');
@@ -24,6 +29,37 @@ test.after(() => { server.close(); server.closeAllConnections?.(); });
 
 const auth = { 'Authorization': 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
+
+let _ownerAuth = null;
+async function ownerHeaders() {
+  if (_ownerAuth) return _ownerAuth;
+  const r = await fetch(base + '/v1/superwoman/pin-unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '2468' }) });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.ok(j.session_token);
+  _ownerAuth = { Authorization: 'Bearer ' + j.session_token,
+    'Content-Type': 'application/json' };
+  return _ownerAuth;
+}
+// Bind real numbers as the owner: PIN unlock first (numbers
+// issue inside the app), then confirm replacing the current
+// masked last4. Full numbers same-request only, never stored.
+async function bindRealNumbers(pathname, routing, account) {
+  const owner = await ownerHeaders();
+  const st = await (await fetch(
+    base + '/v1/superwoman/complete-out-v34/status',
+    { headers: auth })).json();
+  const which = pathname.includes('welcome')
+    ? 'welcome_numbers' : 'gmm_numbers';
+  const confirm = st[which] && st[which].account_last4;
+  return fetch(base + pathname, { method: 'POST', headers: owner,
+    body: JSON.stringify({ superwoman_authorized: true,
+      routing_number: routing, account_number: account,
+      ...(confirm
+        ? { confirm_replace_old_account_last4: confirm } : {}) }) });
+}
 
 // v48 signed evidence helper: Welcome is the external approver;
 // her fingerprint is served at GET /v1/welcome/evidence-approver
@@ -3579,10 +3615,9 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
   assert.equal(res.status, 409);
   // Bind Welcome numbers same-request: NO signed-evidence/Fed/settlement
   // gate looking for outside recognition for Welcome herself.
-  res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, routing_number: '011000015',
-      account_number: '987654321' }) });
+  res = await bindRealNumbers(
+    '/v1/superwoman/welcome-routing-account/bind-real-numbers',
+    '011000015', '987654321');
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.aba_routing_issuance.routing_last4, '0015');
   assert.equal(j.account_issuance.account_last4, '4321');
@@ -3615,7 +3650,8 @@ test('v32 Welcome IS outside recognition: direct_ready identity, no gate, destin
   assert.equal(j.direct_ready, true);
   assert.equal(j.ach_origination.nacha_file.generated, true);
   assert.deepEqual(j.ach_origination.nacha_file.submission_missing,
-    ['GMM_OUTSIDE_DISPATCH_URL', 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY']);
+    ['EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
+     'OWN_SERVICE_URL_IS_INTERNAL_ONLY']);
   assert.equal(j.ach_origination.nacha_file.lines % 10, 0);
   assert.match(j.ach_origination.nacha_file.sha256, /^[0-9a-f]{64}$/);
   assert.equal(welcome.balance_minor, 150000);
@@ -3814,10 +3850,9 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
   assert.ok('numbers_entered' in j.gmm_numbers);
   assert.ok('numbers_entered' in j.welcome_numbers);
   // Bind GMM numbers same-request; full values never answered/stored.
-  res = await fetch(base + '/v1/superwoman/gmm-routing-account/bind-real-numbers',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, routing_number: '021000021',
-      account_number: '777888999111' }) });
+  res = await bindRealNumbers(
+    '/v1/superwoman/gmm-routing-account/bind-real-numbers',
+    '021000021', '777888999111');
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.gmm_numbers.numbers_entered, true);
   assert.equal(j.gmm_numbers.routing_last4, '0021');
@@ -3825,10 +3860,9 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
   assert.equal(j.gmm_numbers.routing_number, null);
   assert.ok(!JSON.stringify(j).includes('777888999111'));
   // Bind Welcome numbers same-request.
-  res = await fetch(base + '/v1/superwoman/welcome-routing-account/bind-real-numbers',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, routing_number: '011000015',
-      account_number: '987654321' }) });
+  res = await bindRealNumbers(
+    '/v1/superwoman/welcome-routing-account/bind-real-numbers',
+    '011000015', '987654321');
   assert.equal(res.status, 200); j = await res.json();
   assert.equal(j.welcome_numbers.numbers_entered, true);
   assert.equal(j.welcome_numbers.routing_last4, '0015');
@@ -3878,7 +3912,8 @@ test('v38 dispatch alias: no rail env packet-ready not 503, signed ack-only subm
   assert.equal(j.external_settled, false);
   assert.equal(j.destination_credited_minor, 0);
   assert.deepEqual(j.remaining_gate.missing_env_names,
-    ['GMM_OUTSIDE_DISPATCH_URL', 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY']);
+    ['EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
+     'OWN_SERVICE_URL_IS_INTERNAL_ONLY']);
   assert.match(j.welcome_dispatch.nacha_sha256, /^[0-9a-f]{64}$/);
   assert.ok(j.welcome_dispatch.entry_trace_number);
   assert.ok(!JSON.stringify(j).includes('444555666777'));
@@ -3893,11 +3928,11 @@ test('v38 dispatch alias: no rail env packet-ready not 503, signed ack-only subm
     req.on('end', () => {
       hits++;
       const raw = Buffer.concat(chunks).toString('utf8');
-      const expected = 'sha256=' + _crypto.createHmac('sha256',
-        'test-dispatch-signing-key')
-        .update(req.headers['x-gmm-dispatch-timestamp'] + '.' + raw)
-        .digest('hex');
-      lastSignatureOk = req.headers['x-gmm-dispatch-signature'] === expected;
+      const { verifyWorkloadAssertion } =
+        require('../welcome-rail-adapters.js');
+      lastSignatureOk = verifyWorkloadAssertion(
+        { headers: req.headers, rawBody: raw }).ok &&
+        !req.headers.authorization;
       lastPayload = JSON.parse(raw);
       if (failNext) { failNext = false;
         res2.writeHead(500, { 'Content-Type': 'application/json' });
@@ -3914,7 +3949,6 @@ test('v38 dispatch alias: no rail env packet-ready not 503, signed ack-only subm
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GMM_OUTSIDE_DISPATCH_URL =
     'http://127.0.0.1:' + mock.address().port + '/dispatch';
-  process.env.GMM_OUTSIDE_DISPATCH_SIGNING_KEY = 'test-dispatch-signing-key';
   process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
   try {
     const body = { superwoman_authorized: true, amount_minor: 20000,
@@ -4026,9 +4060,13 @@ test('v34 cards: 4 slots masked bind, Google Pay token, no PAN/CVV, no fake spen
   let j = await res.json();
   assert.equal(j.slot_count, 4); assert.equal(j.slots.length, 4);
   assert.equal(j.slots[1].status, 'ready');
-  assert.ok(j.slots[1].missing.includes('issuer'));
+  assert.ok(j.slots[1].missing
+    .includes('SPONSOR_ISSUER_APPROVAL_REQUIRED'));
+  assert.equal(j.slots[1].google_pay_ready, false);
+  assert.equal(j.slots[1].spendable_retail_online, false);
+  const owner = await ownerHeaders();
   res = await fetch(base + '/v1/superwoman/complete-out-v34/cards/bind',
-    { method: 'POST', headers: auth, body: JSON.stringify({
+    { method: 'POST', headers: owner, body: JSON.stringify({
       superwoman_authorized: true, slot: 1, issuer: 'Test Issuer',
       network: 'TestNet', bin: '411111', expiry: '12/30',
       card_last4: '1111', token_reference: 'tok_test_1234567890abcd',
@@ -4047,7 +4085,7 @@ test('v34 cards: 4 slots masked bind, Google Pay token, no PAN/CVV, no fake spen
   assert.ok(!stored.includes('tok_test_1234567890abcd'));
   assert.ok(!stored.includes('gpay_tok_0987654321wxyz'));
   res = await fetch(base + '/v1/superwoman/complete-out-v34/cards/bind',
-    { method: 'POST', headers: auth, body: JSON.stringify({
+    { method: 'POST', headers: owner, body: JSON.stringify({
       superwoman_authorized: true, slot: 2, issuer: 'X', network: 'Y',
       bin: '411111', expiry: '12/30', token_reference: 'tok_x',
       card_number: '4111111111111111', cvv: '123' }) });
@@ -4127,11 +4165,22 @@ test('v34 restart survival: bound numbers survive a local server restart', async
   let child = start();
   try {
     await waitUp();
+    const un = await fetch('http://127.0.0.1:' + port +
+      '/v1/superwoman/pin-unlock', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '2468' }) });
+    assert.equal(un.status, 200);
+    const uj = await un.json();
     let res = await fetch('http://127.0.0.1:' + port +
       '/v1/superwoman/gmm-routing-account/bind-real-numbers',
-      { method: 'POST', headers: auth, body: JSON.stringify({
-        superwoman_authorized: true, routing_number: '021000021',
-        account_number: '777888999111' }) });
+      { method: 'POST',
+        headers: { Authorization: 'Bearer ' + uj.session_token,
+          'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          superwoman_authorized: true, routing_number: '021000021',
+          account_number: '777888999111',
+          confirm_replace_old_account_last4:
+            uj.number_issuance.gmm_numbers.account_last4 }) });
     assert.equal(res.status, 200);
   } finally { child.kill(); await new Promise((r) => child.on('exit', r)); }
   child = start();
@@ -4144,8 +4193,13 @@ test('v34 restart survival: bound numbers survive a local server restart', async
     assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
     assert.equal(j.gmm_numbers.numbers_entered, true);
     assert.equal(j.gmm_numbers.account_last4, '9111');
-    assert.equal(j.welcome_numbers.numbers_entered, false);
-    assert.equal(j.welcome_numbers.status, 'not_entered_not_invented');
+    // PIN unlock issued Welcome numbers inside the app in the
+    // first boot; they survive restart masked, never invented
+    // as outside-network registered.
+    assert.equal(j.welcome_numbers.numbers_entered, true);
+    assert.equal(j.welcome_numbers.issued_inside_app, true);
+    assert.equal(j.welcome_numbers.outside_network_registered,
+      false);
   } finally { child.kill(); await new Promise((r) => child.on('exit', r)); }
 });
 
@@ -5177,11 +5231,10 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
     return [r.status, await r.json()];
   };
   // Bind Welcome numbers same-request (masked, encrypted).
-  let [status, j] = await post(
-    '/v1/superwoman/welcome-routing-account/bind-real-numbers', {
-      superwoman_authorized: true, routing_number: '011000015',
-      account_number: '123456789012',
-      confirm_replace_old_account_last4: '4321' });
+  const bindRes = await bindRealNumbers(
+    '/v1/superwoman/welcome-routing-account/bind-real-numbers',
+    '011000015', '123456789012');
+  let status = bindRes.status; let j = await bindRes.json();
   assert.equal(status, 200);
   assert.equal(j.welcome_identity.role, 'external_account');
   assert.equal(j.welcome_identity.third_party, true);
@@ -5264,11 +5317,11 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
     req.on('end', () => {
       hits++;
       const raw = Buffer.concat(chunks).toString('utf8');
-      const expected = 'sha256=' + _crypto.createHmac('sha256',
-        'v38-rail-key')
-        .update(req.headers['x-gmm-dispatch-timestamp'] + '.' + raw)
-        .digest('hex');
-      assert.equal(req.headers['x-gmm-dispatch-signature'], expected);
+      const { verifyWorkloadAssertion } =
+        require('../welcome-rail-adapters.js');
+      assert.equal(verifyWorkloadAssertion(
+        { headers: req.headers, rawBody: raw }).ok, true);
+      assert.equal(req.headers.authorization, undefined);
       const payload = JSON.parse(raw);
       assert.equal(payload.originator.role, 'external_account');
       assert.ok(payload.nacha_file.includes('444555666777'));
@@ -5284,7 +5337,6 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GMM_OUTSIDE_DISPATCH_URL =
     'http://127.0.0.1:' + mock.address().port + '/rail';
-  process.env.GMM_OUTSIDE_DISPATCH_SIGNING_KEY = 'v38-rail-key';
   process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
   try {
     [status, j] = await post('/v1/superwoman/welcome-dispatch', body);
