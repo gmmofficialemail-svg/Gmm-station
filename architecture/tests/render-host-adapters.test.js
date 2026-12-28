@@ -125,12 +125,20 @@ test('host adapters: every gate fails closed without a sponsorship record', asyn
   assert.equal((await adapters.limits.check({})).approved, false);
   assert.equal((await adapters.limits.check(
     { ownerId: 'o', sourceAccountId: 'a', amountMinor: 100 })).approved, false);
+  const internalArgs = { ownerId: 'o', sourceAccountId: 'a',
+    destinationAccountId: 'b', amountMinor: 100 };
+  const internalLimit = await adapters.limits.check(internalArgs);
+  assert.equal(internalLimit.approved, true);
+  assert.match(internalLimit.reference, /^gmm-internal-limit:/);
   const consent = await adapters.consent.verify({});
   assert.equal(consent.approved, false);
   assert.equal(consent.reference, null);
   assert.equal((await adapters.consent.verify(
     { ownerId: 'o', sourceAccountId: 'a', amountMinor: 100,
       mandateReference: 'm' })).approved, false);
+  const internalConsent = await adapters.consent.verify(internalArgs);
+  assert.equal(internalConsent.approved, true);
+  assert.match(internalConsent.reference, /^gmm-internal-consent:/);
   assert.equal((await adapters.resolveSourceAccount(
     { ownerId: 'o', sourceAccountId: 'a' })).verified, false);
 
@@ -193,10 +201,13 @@ test('production factory accepts the fail-closed shapes and still reports not re
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
 
-  // No sponsorship record: internal authorization fails closed too.
-  await assert.rejects(() => runtime.authorizationPolicy.authorizeInternalTransfer({
-      ownerId: 'owner', sourceAccountId: 'a', destinationAccountId: 'b', amountMinor: 100
-    }), /TRANSFER_LIMIT_EXCEEDED|TRANSFER_CONSENT_REQUIRED/);
+  // Internal GMM account authorization is independent of external sponsorship.
+  const internalAuthorization = await runtime.authorizationPolicy.authorizeInternalTransfer({
+    ownerId: 'owner', sourceAccountId: 'a', destinationAccountId: 'b', amountMinor: 100
+  });
+  assert.equal(internalAuthorization.approved, true);
+  assert.match(internalAuthorization.limitReference, /^gmm-internal-limit:/);
+  assert.match(internalAuthorization.consentReference, /^gmm-internal-consent:/);
   await runtime.close();
 });
 
