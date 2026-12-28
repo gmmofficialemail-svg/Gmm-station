@@ -97,25 +97,38 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           !Number.isSafeInteger(j.amount_minor) || j.amount_minor <= 0 || j.currency !== 'USD') {
         return Object.freeze({ httpStatus: 400, body: { accepted: false, reason: 'GATEWAY_BINDING_INVALID' } });
       }
+      const payloadHash = createHash('sha256').update(JSON.stringify({
+        transfer_id: j.transfer_id, idempotency_key: j.idempotency_key,
+        amount_minor: j.amount_minor, currency: j.currency,
+        destination_kind: kind, recipient_reference: j.recipient_reference,
+        destination_last4: j.destination_last4 ?? null,
+        source_account_id: j.source_account_id ?? null,
+      })).digest('hex');
       const cached = store.get(j.idempotency_key);
-      if (cached?.status === 'delivered') {
-        if (cached.transfer_id !== j.transfer_id ||
-            cached.amount_minor !== j.amount_minor ||
-            cached.recipient_reference !== j.recipient_reference ||
-            cached.destination_kind !== kind) {
+      if (cached) {
+        if (cached.idempotency_payload_hash !== payloadHash) {
           return Object.freeze({ httpStatus: 409, body: { accepted: false, reason: 'GATEWAY_IDEMPOTENCY_CONFLICT', status: 'failed' } });
         }
-        return Object.freeze({ httpStatus: 200, body: cached });
+        return Object.freeze({ httpStatus: cached.status === 'processing' ? 202 : 200,
+          body: Object.freeze({ ...cached, duplicate: true }) });
       }
-      store.delete(j.idempotency_key); // failed answer never strands a retry
       const adapter = resolveAdapters()[kind];
+      const claim = Object.freeze({
+        accepted: false, transfer_id: expected.transferId,
+        amount_minor: expected.amountMinor, currency: 'USD',
+        destination_kind: kind, recipient_reference: expected.recipientReference,
+        status: 'processing', reason: 'GATEWAY_DISPATCH_IN_PROGRESS',
+        idempotency_payload_hash: payloadHash,
+      });
+      // Claim the key before dispatch. A concurrent or later duplicate
+      // receives this record instead of executing a second send.
+      store.set(j.idempotency_key, claim);
       if (!recognized(kind)) {
         // Door not dispatch-configured. Nothing sent.
-        return Object.freeze({ httpStatus: 503, body: {
-          accepted: false, reason: `${kind}_delivery_door_not_configured`,
-          status: 'not_sent', transfer_id: j.transfer_id,
-          amount_minor: j.amount_minor, currency: 'USD',
-          destination_kind: kind, recipient_reference: j.recipient_reference } });
+        const body = Object.freeze({ ...claim, status: 'not_sent',
+          reason: `${kind}_delivery_door_not_configured` });
+        store.set(j.idempotency_key, body);
+        return Object.freeze({ httpStatus: 503, body });
       }
       let result;
       try {
@@ -127,15 +140,19 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
           destination: j.destination ?? null,
           sourceAccountId: j.source_account_id ?? null });
       } catch {
-        return Object.freeze({ httpStatus: 502, body: {
-          accepted: false, reason: 'GATEWAY_ADAPTER_FAILED',
-          status: 'failed', transfer_id: j.transfer_id } });
+        const body = Object.freeze({ ...claim, status: 'outcome_unknown',
+          reason: 'GATEWAY_ADAPTER_OUTCOME_UNKNOWN' });
+        store.set(j.idempotency_key, body);
+        return Object.freeze({ httpStatus: 502, body });
       }
       const rawStatus = String(result?.status ?? result?.state ?? 'failed').toLowerCase();
       const providerReference = validProviderReference(result?.provider_reference ?? result?.providerReference ?? result?.reference ?? result?.external_reference);
       const bad=(a,b)=>a!=null&&a!==b;
       if (bad(result?.transfer_id ?? result?.transferId, expected.transferId) || bad(result?.amount_minor ?? result?.amountMinor, expected.amountMinor) || bad(result?.recipient_reference ?? result?.recipientReference, expected.recipientReference)) {
-        return Object.freeze({ httpStatus: 502, body: { accepted: false, reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER', status: 'failed', transfer_id: j.transfer_id } });
+        const body = Object.freeze({ ...claim, status: 'outcome_unknown',
+          reason: 'GATEWAY_CONTRADICTORY_ADAPTER_ANSWER' });
+        store.set(j.idempotency_key, body);
+        return Object.freeze({ httpStatus: 502, body });
       }
       const evidence = { provider_reference: providerReference, transfer_id: expected.transferId, amount_minor: expected.amountMinor, currency: 'USD', destination_kind: kind, recipient_reference: expected.recipientReference, evidence_id: String(result?.evidence_id ?? result?.evidenceId ?? providerReference ?? expected.transferId) };
       const delivered = SETTLED.includes(rawStatus) && Boolean(providerReference);
@@ -143,8 +160,10 @@ export function createGmmGateway({ trustedFingerprints = [], adapters = {}, stor
         ...evidence, dispatch_first: true, settlement_in_front_of_dispatch: false,
         ...(delivered ? {} : { reason: FAILED.includes(rawStatus) ? 'GATEWAY_ADAPTER_REJECTED' : 'GATEWAY_NOT_DELIVERED' }),
         status: delivered ? 'delivered' : 'failed' });
-      if (delivered) store.set(j.idempotency_key, body);
-      return Object.freeze({ httpStatus: 200, body });
+      const recorded = Object.freeze({ ...body,
+        idempotency_payload_hash: payloadHash });
+      store.set(j.idempotency_key, recorded);
+      return Object.freeze({ httpStatus: 200, body: recorded });
     },
     async handleStatus(providerReference, expected = {}) {
       const kind = normalizeDestinationKind(expected.destinationKind ?? expected.kind);
