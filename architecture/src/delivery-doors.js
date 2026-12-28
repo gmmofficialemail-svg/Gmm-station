@@ -34,6 +34,7 @@ import {
   DESTINATION_KINDS, missingCapability, normalizeDestinationKind,
 } from './direct-straight-shot.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
+import { withAbortTimeout } from './abort-timeout.js';
 
 // Submitted/processing/accepted are dispatch states, never settlement.
 // Only terminal provider statuses below can count as settled, and only
@@ -210,12 +211,12 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
       });
       let res;
       try {
-        res = await fetchImpl(config.url, { method: 'POST',
-          signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+        res = await withAbortTimeout(DISPATCH_TIMEOUT_MS, signal => fetchImpl(config.url, { method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json',
             'Idempotency-Key': idempotencyKey,
             ...assertionHeaders(payload, kind, transferId, idempotencyKey) },
-          body: payload });
+          body: payload }));
       } catch {
         return Object.freeze({ accepted: false, providerReference: null,
           state: 'failed', reason: 'DELIVERY_DOOR_FAILED' });
@@ -270,11 +271,11 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         transfer_id: expected.transferId, amount_minor: expected.amountMinor,
         currency: 'USD', destination_kind: kind,
         recipient_reference: expected.recipientReference ?? null });
-      const res = await fetchImpl(url, { method: 'GET',
-        signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+      const res = await withAbortTimeout(DISPATCH_TIMEOUT_MS, signal => fetchImpl(url, { method: 'GET',
+        signal,
         headers: { ...assertionHeaders(payload, kind, expected.transferId, null),
           'X-GMM-Transfer-Id': expected.transferId,
-          'X-GMM-Destination-Kind': kind } });
+          'X-GMM-Destination-Kind': kind } }));
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`DELIVERY_DOOR_STATUS_HTTP_${res.status}`);
       const bound = { providerReference, recipientReference: expected.recipientReference ?? j.recipient_reference ?? null, evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference) };

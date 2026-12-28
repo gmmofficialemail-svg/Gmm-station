@@ -7947,6 +7947,11 @@ function myMoneyPicture() {
       note: 'pending her reverse/push-through choice' },
     workers: { count: 14, cycle: '90 minutes collecting worldwide, 90 minutes rest, bring it back to GMM' },
     rails: ['gmm','superwoman','welcome'],
+    rail_details: ['gmm','superwoman','welcome'].map((rail) => ({ rail,
+      route: ['gmm','superwoman','welcome','destination'],
+      connected_to_destinations: ['bank','venmo','cash_app','onepay','western_union','moneygram','card','gmm_account','bill_payee'],
+      destination_only: true,
+      status: 'connected_to_destinations_bound_evidence_required' })),
     send: { endpoint: 'POST /v1/superwoman/my-money/send', confirm_once: true,
       statuses: ['sent_with_bound_evidence','not_sent_exact_reason','outcome_unknown'] },
     third_parties: false, static_keys: false, payment_processor: false };
@@ -7962,8 +7967,16 @@ async function handleMyMoneySend(req, res) {
   const amount = body.amount_minor;
   const destination = String(body.destination || body.recipient_name || '').trim().slice(0,120);
   const kind = String(body.destination_kind || 'bank_account').trim().toLowerCase();
+  const railRaw = String(body.rail || 'welcome').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const rail = railRaw === 'welcome_to_any_and_everything' ? 'welcome' : railRaw;
+  if (!['gmm','superwoman','welcome'].includes(rail)) return sendJson(res, 422, { status: 'not_sent',
+    reason: 'RAIL_NOT_SUPPORTED',
+    message: 'Not sent. Choose one of your three outgoing rails: gmm, superwoman, or welcome. Nothing moved.',
+    amount_minor: amount || null, destination, destination_kind: kind });
+  const route = ['gmm','superwoman','welcome', kind];
   if (body.confirm !== true) return sendJson(res, 422, { status: 'ready_to_confirm',
-    message: 'Check the amount and destination, then confirm once.', amount_minor: amount || null, destination });
+    message: 'Check the amount and destination, then confirm once.', amount_minor: amount || null, destination,
+    destination_kind: kind, rail, route });
   if (!Number.isSafeInteger(amount) || amount <= 0) return sendJson(res, 422, { status: 'not_sent', reason: 'INVALID_AMOUNT', message: 'Not sent. Enter an amount. Nothing moved.' });
   if (!destination) return sendJson(res, 422, { status: 'not_sent', reason: 'DESTINATION_REQUIRED', message: 'Not sent. Choose who it goes to. Nothing moved.' });
   const picture = myMoneyPicture();
@@ -7974,7 +7987,7 @@ async function handleMyMoneySend(req, res) {
   return sendJson(res, 200, { status: 'not_sent',
     reason: 'WELCOME_BOUND_DESTINATION_EVIDENCE_REQUIRED',
     message: 'Not sent yet. Welcome bound destination evidence is required before money leaves. Nothing moved.',
-    amount_minor: amount, destination, destination_kind: kind,
+    amount_minor: amount, destination, destination_kind: kind, rail, route,
     purpose: body.purpose === 'pay_bill' ? 'pay_bill' : 'send_money', ...picture });
 }
 

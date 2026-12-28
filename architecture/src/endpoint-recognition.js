@@ -3,6 +3,7 @@ import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 import { EVIDENCE_AUDIENCES, parseTrustedFingerprints, verifyBoundEvidence } from './evidence-gates.js';
 import { destinationAdapterConfig } from './destination-adapters.js';
+import { withAbortTimeout } from './abort-timeout.js';
 
 const recognitionEnvName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_RECOGNITION_URL`;
 const str = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 256;
@@ -87,9 +88,9 @@ export async function fetchEndpointRecognition(kind, {
     endpoint_url: config.endpoint_url,
   });
   const a = identity.signAssertion({ destinationKind: k, payload });
-  const res = await fetchImpl(config.recognition_url, {
+  const res = await withAbortTimeout(timeoutMs, signal => fetchImpl(config.recognition_url, {
     method: 'POST',
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'X-GMM-Assertion': a.assertion,
@@ -99,7 +100,7 @@ export async function fetchEndpointRecognition(kind, {
       'X-GMM-Adapter-Id': config.adapter_id,
     },
     body: payload,
-  });
+  }));
   const j = await res.json().catch(() => null);
   if (!res?.ok) throw new Error(`${k.toUpperCase()}_ENDPOINT_RECOGNITION_HTTP_${res?.status ?? 'UNKNOWN'}`);
   const verified = verifyEndpointRecognition(k, j, { env, clock });

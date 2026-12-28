@@ -190,3 +190,53 @@ test('explicit rejection => not_sent exact reason; throw/unbound => outcome_unkn
   assert.equal(out4.status, 'outcome_unknown');
   assert.equal(out4.reason, 'evidence_verifier_not_wired');
 });
+
+test('all three outgoing rails connected to destinations, bound evidence only', async () => {
+  for (const [rail, kind, recipient] of [
+    ['gmm', 'venmo', 'venmo:••1234'],
+    ['superwoman', 'bank', 'bank:••5678'],
+    ['welcome', 'bill_payee', 'Electric bill'],
+  ]) {
+    const seen = [];
+    const flow = createOwnerMoneyFlow({
+      dispatch: async instruction => { seen.push(instruction); return boundAnswer(instruction); },
+      verifyEvidence: async () => true,
+    });
+    const pic = flow.getOwnerMoneyPicture();
+    assert.deepEqual(pic.railDetails.map(r => r.id), ['gmm', 'superwoman', 'welcome']);
+    assert.ok(pic.railDetails.every(r =>
+      r.connectedToDestinations.includes(kind) && r.destinationOnly === true &&
+      r.dispatchWired === true));
+    const ready = flow.prepareSend({ amountMinor: 35000, rail,
+      purpose: kind === 'bill_payee' ? 'pay_bill' : 'send_money',
+      destination: { kind, recipientReference: recipient } });
+    assert.equal(ready.status, 'ready_to_confirm');
+    assert.equal(ready.rail, rail);
+    assert.deepEqual([...ready.route], ['gmm', 'superwoman', 'welcome', kind]);
+    const result = await flow.confirmSendOnce(ready.sendId);
+    assert.equal(result.status, 'sent', rail);
+    assert.equal(result.rail, rail);
+    assert.deepEqual([...result.route], ['gmm', 'superwoman', 'welcome', kind]);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].rail, rail);
+    assert.deepEqual([...seen[0].route], ['gmm', 'superwoman', 'welcome', kind]);
+    assert.equal(seen[0].destination_only, true);
+  }
+  // No dispatch wired: every rail answers plain not_sent, exact reason.
+  for (const rail of ['gmm', 'superwoman', 'welcome']) {
+    const flow = createOwnerMoneyFlow();
+    const ready = flow.prepareSend({ amountMinor: 100, rail,
+      destination: { kind: 'venmo', recipientReference: 'venmo:••1234' } });
+    const result = await flow.confirmSendOnce(ready.sendId);
+    assert.equal(result.status, 'not_sent', rail);
+    assert.equal(result.reason, 'no_dispatch_pathway_wired');
+    assert.equal(result.rail, rail);
+    assert.deepEqual([...result.route], ['gmm', 'superwoman', 'welcome', 'venmo']);
+    assert.equal(result.debit, 'none');
+  }
+  // Unknown rail: plain not_sent, nothing moved.
+  const bad = createOwnerMoneyFlow().prepareSend({ amountMinor: 100, rail: 'paypal',
+    destination: { kind: 'venmo', recipientReference: 'venmo:••1234' } });
+  assert.equal(bad.status, 'not_sent');
+  assert.equal(bad.reason, 'rail_not_supported');
+});

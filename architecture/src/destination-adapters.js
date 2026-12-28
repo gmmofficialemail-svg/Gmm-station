@@ -2,6 +2,7 @@ import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { createDynamicWorkloadIdentity } from './no-static-keys.js';
 import { validProviderReference, DISPATCH_TIMEOUT_MS } from './dispatch-status.js';
+import { withAbortTimeout } from './abort-timeout.js';
 
 const envName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_URL`;
 const statusEnvName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_STATUS_URL`;
@@ -122,11 +123,11 @@ export function buildDestinationAdapters(env = {}, {
           adapter_id: c.adapter_id,
           endpoint_status: `gmm_superwoman_welcome_to_${kind}`,
         });
-        const res = await fetchImpl(c.url, {
-          method: 'POST', signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+        const res = await withAbortTimeout(DISPATCH_TIMEOUT_MS, signal => fetchImpl(c.url, {
+          method: 'POST', signal,
           headers: { ...headers(payload, transferId, idempotencyKey), 'Idempotency-Key': idempotencyKey },
           body: payload,
-        });
+        }));
         const j = await res.json().catch(() => null);
         if (!res?.ok) throw new Error(`${kind.toUpperCase()}_ADAPTER_HTTP_${res?.status ?? 'UNKNOWN'}`);
         const providerReference = validProviderReference(j?.provider_reference ?? j?.providerReference ?? j?.reference ?? j?.external_reference);
@@ -157,13 +158,13 @@ export function buildDestinationAdapters(env = {}, {
           recipient_reference: expected.recipientReference,
           adapter_id: c.adapter_id,
         });
-        const res = await fetchImpl(url, {
-          method: 'GET', signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+        const res = await withAbortTimeout(DISPATCH_TIMEOUT_MS, signal => fetchImpl(url, {
+          method: 'GET', signal,
           headers: {
             ...headers(payload, expected.transferId, null),
             'X-GMM-Transfer-Id': expected.transferId,
           },
-        });
+        }));
         const j = await res.json().catch(() => null);
         if (!res?.ok) throw new Error(`${kind.toUpperCase()}_ADAPTER_STATUS_HTTP_${res?.status ?? 'UNKNOWN'}`);
         return Object.freeze({ providerReference, transferId: expected.transferId, amountMinor: expected.amountMinor, currency: 'USD', destinationKind: kind, recipientReference: expected.recipientReference, evidenceId: String(j?.evidence_id ?? j?.evidenceId ?? providerReference), status: String(j?.status ?? j?.state ?? 'failed').toLowerCase() });

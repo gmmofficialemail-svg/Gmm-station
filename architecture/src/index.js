@@ -105,4 +105,6 @@ export { CAPABILITY_120_MAP, assertCapability120Coverage,
 export { PASSIVE_INCOME_CYCLE, EMPTY_SLOT_ARCHITECTURES, stationCycleState,
   allStationCycles, configureUsedOnly, simpleModelReport } from './simple-model.js';
 export { createOwnerMoneyFlow, RECORDED_OWNER_MONEY,
-  OWNER_SEND_PURPOSES, OWNER_DESTINATION_KINDS } from './owner-money-flow.js';
+  OWNER_SEND_PURPOSES, OWNER_DESTINATION_KINDS,
+  OWNER_RAILS, OWNER_RAIL_IDS, normalizeOwnerRail,
+  ownerRailRoute } from './owner-money-flow.js';

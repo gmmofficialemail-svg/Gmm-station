@@ -54,6 +54,35 @@ export const RECORDED_OWNER_MONEY = Object.freeze({
 
 export const OWNER_SEND_PURPOSES = Object.freeze(['send_money', 'pay_bill']);
 
+/**
+ * Lilith's three outgoing rails, each connected through to
+ * destinations. Every send routes GMM -> Superwoman -> Welcome ->
+ * destination; `rail` names the outgoing rail she chose. Welcome
+ * is her external bank in the pathway out; destinations (Venmo,
+ * bank, bill payee, ...) are destinations only — no third party
+ * behind Welcome, no payment processor, no static keys.
+ */
+export const OWNER_RAILS = Object.freeze([
+  Object.freeze({ id: 'gmm', label: 'GMM rail' }),
+  Object.freeze({ id: 'superwoman', label: 'Superwoman rail' }),
+  Object.freeze({ id: 'welcome', label: 'Welcome to Any and Everything rail' }),
+]);
+export const OWNER_RAIL_IDS = Object.freeze(OWNER_RAILS.map(r => r.id));
+
+export function normalizeOwnerRail(value) {
+  const r = String(value ?? 'welcome').trim().toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (['welcome', 'welcome_to_any_and_everything', 'welcome_rail'].includes(r)) return 'welcome';
+  if (['gmm', 'gmm_rail'].includes(r)) return 'gmm';
+  if (['superwoman', 'superwoman_rail', 'super_woman'].includes(r)) return 'superwoman';
+  return null;
+}
+
+/** Full route: all three rails connected through to the destination. */
+export function ownerRailRoute(rail, destinationKind) {
+  return Object.freeze(['gmm', 'superwoman', 'welcome', destinationKind]);
+}
+
 /** Destinations only. Bill payees are destinations, not processors. */
 export const OWNER_DESTINATION_KINDS = Object.freeze([
   'bank', 'venmo', 'cash_app', 'onepay', 'western_union', 'moneygram',
@@ -126,6 +155,8 @@ const plain = fields => Object.freeze({
 const notSent = (send, reason, message) => plain({
   status: 'not_sent',
   sent: false,
+  rail: send?.rail ?? null,
+  route: send ? ownerRailRoute(send.rail, send.destinationKind) : null,
   sendId: send?.sendId ?? null,
   purpose: send?.purpose ?? null,
   amountMinor: send?.amountMinor ?? null,
@@ -143,6 +174,8 @@ const notSent = (send, reason, message) => plain({
 const outcomeUnknown = (send, reason, message) => plain({
   status: 'outcome_unknown',
   sent: false,
+  rail: send.rail,
+  route: ownerRailRoute(send.rail, send.destinationKind),
   sendId: send.sendId,
   purpose: send.purpose,
   amountMinor: send.amountMinor,
@@ -207,11 +240,22 @@ export function createOwnerMoneyFlow({
       recordedSource: recorded.source,
       purposes: OWNER_SEND_PURPOSES,
       destinationKinds: OWNER_DESTINATION_KINDS,
+      railDetails: Object.freeze(OWNER_RAILS.map(r => Object.freeze({
+        id: r.id, label: r.label,
+        connectedToDestinations: OWNER_DESTINATION_KINDS,
+        route: Object.freeze(['gmm', 'superwoman', 'welcome', 'destination']),
+        destinationOnly: true,
+        dispatchWired: typeof dispatch === 'function',
+        status: typeof dispatch === 'function'
+          ? 'connected_to_destinations_bound_evidence_required'
+          : 'not_sent_until_dispatch_wired_exact_reason_given',
+      }))),
     });
   }
 
   function prepareSend(input = {}) {
     const destination = input.destination ?? {};
+    const rail = normalizeOwnerRail(input.rail ?? destination.rail);
     const kind = normalizeKind(destination.kind ?? input.destinationKind);
     const purpose = normalizePurpose(input.purpose, kind);
     const amountMinor = parseAmountMinor(input);
@@ -221,9 +265,15 @@ export function createOwnerMoneyFlow({
       destination.name ?? input.recipientReference ?? '').trim();
 
     const reject = (reason, message) => notSent(
-      amountMinor && kind ? { sendId: null, purpose, amountMinor,
+      amountMinor && kind ? { sendId: null, purpose, amountMinor, rail,
         destinationKind: kind, recipientReference } : null,
       reason, message);
+
+    if (!rail) {
+      return reject('rail_not_supported',
+        'Not sent: choose one of your three outgoing rails — ' +
+        'gmm, superwoman, or welcome. Nothing moved.');
+    }
 
     if (!OWNER_DESTINATION_KINDS.includes(kind)) {
       return reject('destination_kind_not_supported',
@@ -245,7 +295,7 @@ export function createOwnerMoneyFlow({
     }
 
     const fingerprint = JSON.stringify(
-      { purpose, kind, amountMinor, recipientReference });
+      { purpose, rail, kind, amountMinor, recipientReference });
     const key = str(input.idempotencyKey) ? input.idempotencyKey : null;
     if (key && byIdempotencyKey.has(key)) {
       const prior = byIdempotencyKey.get(key);
@@ -259,6 +309,7 @@ export function createOwnerMoneyFlow({
     const send = Object.freeze({
       sendId: idGen(),
       purpose,
+      rail,
       amountMinor,
       currency: 'USD',
       destinationKind: kind,
@@ -270,6 +321,8 @@ export function createOwnerMoneyFlow({
     const summary = plain({
       status: 'ready_to_confirm',
       sent: false,
+      rail,
+      route: ownerRailRoute(rail, kind),
       sendId: send.sendId,
       purpose,
       amountMinor,
@@ -305,7 +358,9 @@ export function createOwnerMoneyFlow({
         destinationKind: send.destinationKind,
         recipientReference: send.recipientReference,
         destination: send.destination,
+        rail: send.rail,
         rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+        route: ownerRailRoute(send.rail, send.destinationKind),
         destination_only: true,
       }));
     } catch (err) {
@@ -393,6 +448,8 @@ export function createOwnerMoneyFlow({
     return plain({
       status: 'sent',
       sent: true,
+      rail: send.rail,
+      route: ownerRailRoute(send.rail, send.destinationKind),
       sendId: send.sendId,
       purpose: send.purpose,
       amountMinor: send.amountMinor,

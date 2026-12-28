@@ -24,3 +24,18 @@ test('confirm once, plain not-sent exact reason, nothing fake',async()=>{
  assert.equal(j.reason,'WELCOME_BOUND_DESTINATION_EVIDENCE_REQUIRED');
  assert.match(j.message,/Nothing moved/);
 });
+test('all three outgoing rails route to destinations, truthful not-sent',async()=>{
+ const pic=await (await fetch(base+'/v1/superwoman/my-money',{headers:auth()})).json();
+ assert.deepEqual(pic.rail_details.map(r=>r.rail),['gmm','superwoman','welcome']);
+ assert.ok(pic.rail_details.every(r=>r.connected_to_destinations.includes('venmo')&&r.destination_only===true));
+ for(const rail of ['gmm','superwoman','welcome']){
+  const r=await fetch(base+'/v1/superwoman/my-money/send',{method:'POST',headers:auth(),
+   body:JSON.stringify({confirm:true,amount_minor:35000,rail,destination:'venmo:••1234',destination_kind:'venmo',purpose:'send_money'})});
+  const j=await r.json();assert.equal(j.status,'not_sent',rail);assert.equal(j.rail,rail);
+  assert.deepEqual(j.route,['gmm','superwoman','welcome','venmo']);
+  assert.equal(j.reason,'WELCOME_BOUND_DESTINATION_EVIDENCE_REQUIRED');
+ }
+ const bad=await (await fetch(base+'/v1/superwoman/my-money/send',{method:'POST',headers:auth(),
+  body:JSON.stringify({confirm:true,amount_minor:100,rail:'paypal',destination:'x',destination_kind:'venmo'})})).json();
+ assert.equal(bad.status,'not_sent');assert.equal(bad.reason,'RAIL_NOT_SUPPORTED');
+});
