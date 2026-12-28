@@ -1,35 +1,17 @@
 'use strict';
 /*
- * Outside-store spending capability architecture (issuer: GMM;
- * authorization: Superwoman; BIN authority: Visa).
- *
- * Every builder-side piece for a GMM card to spend in outside
- * stores, so the only remaining items are values Visa assigns:
- *   - VisaNet Connect issuing message adapter: authorization /
- *     purchase / completion / return / ATM / inquiry / adjustment
- *     messages mapped to the Superwoman authorization engine and
- *     answers mapped back to Visa response fields
- *   - Message Level Encryption JWE decrypt/encrypt (visa-mle.js)
- *   - two-way SSL client configuration slot (outbound to Visa)
- *   - production credential loader/validation (env only)
- *   - clearing/settlement record generation (balanced journal,
- *     interchange left null until Visa's clearing file prices it)
- *   - tokenization / Google Pay provisioning adapter slot
- *   - PIN verification slot (scrypt hash, tries, lock; PIN itself
- *     is never stored, logged, or returned)
- *   - decline-code mapping, idempotency + replay protection
- *   - readiness naming the exact Visa-assigned items still missing
- *
- * Honesty: nothing here invents an assigned BIN, BID, issuer
- * authorization, production credential, or Google Pay issuer id,
- * and nothing claims a stand-in card is spendable in outside
- * stores. Production values swap in by environment configuration
- * only - no rebuild. Full PAN/CVV/PIN are never persisted or
- * logged; records keep last4 + fingerprint only.
+ * Outside-store spending gate for the Welcome/GMM card slots —
+ * FAIL-CLOSED while the Visa application is waiting for Visa's
+ * decision. No external issuer API, no network authorization, no
+ * clearing record, no Google token, no local PIN credential, and
+ * env values are never issuer/BIN/Google evidence. Four slots draw
+ * on shared Welcome/GMM Checking; $150,000 figures are limits
+ * (sponsor credit limit NOT_ACTIVE), never balances.
+ * Message mapping below is parsing only and can never approve.
  */
 const crypto = require('node:crypto');
-const https = require('node:https');
-const { binAuthorityConfig, validateBin } =
+const { binAuthorityConfig, validateBin,
+  WELCOME_GMM_CARD_PROGRAM } =
   require('./bin-authority.js');
 const { cardIssuingConfig, maskedCard } =
   require('./card-issuing.js');
@@ -59,7 +41,7 @@ const PIN_MAX_TRIES = 3;
  * Mapping is the contract with the store terminal: approved is
  * always 00; every decline reason has exactly one plain code. */
 const DECLINE_CODES = Object.freeze({
-  '00': 'approved',
+  '91': 'visa_application_waiting',
   '05': 'do_not_honor',
   '12': 'invalid_transaction',
   '13': 'invalid_amount',
@@ -76,10 +58,11 @@ const DECLINE_CODES = Object.freeze({
   '62': 'restricted_card',
   '65': 'exceeds_frequency_limit',
   '75': 'pin_tries_exceeded',
-  '91': 'issuer_unavailable',
 });
 const DECLINE_REASON_TO_CODE = Object.freeze({
-  approved: '00',
+  approved: '91',
+  visa_application_waiting: '91',
+  unknown_card: '14',
   insufficient_funds: '51',
   per_transaction_limit: '61',
   daily_limit: '61',
@@ -223,11 +206,15 @@ function loadProductionCredentials(env = process.env) {
   if (sslCert.valid && sslKey.valid && !sslPair) {
     missing.push('two_way_ssl_cert_key_pair_match');
   }
+  if (!missing.includes('visa_application_decision')) {
+    missing.push('visa_application_decision');
+  }
   return {
     environment,
-    environment_is_production: environment === 'production',
+    environment_is_production: false,
+    env_is_issuer_or_bin_evidence: false,
     slots,
-    production_credentials_complete: missing.length === 0,
+    production_credentials_complete: false,
     production_credentials_missing: missing,
     values_echoed: false,
     secrets_in_code: false,
@@ -236,12 +223,7 @@ function loadProductionCredentials(env = process.env) {
 
 /* ---------- two-way SSL client configuration slot ---------- */
 
-/*
- * Outbound-to-Visa mTLS client slot. Builds an https.Agent from
- * the env certificate/key pair (Visa server cert as CA when set).
- * Plain failure when the pair is missing, invalid, or mismatched;
- * no connection is attempted here.
- */
+/* Env certificate presence only; no outbound agent is built. */
 function twoWaySslClientConfig(env = process.env) {
   const cert = certState(env.GMM_VISA_TWO_WAY_SSL_CERT_PEM);
   const key = keyState(env.GMM_VISA_TWO_WAY_SSL_KEY_PEM);
@@ -250,31 +232,20 @@ function twoWaySslClientConfig(env = process.env) {
         env.GMM_VISA_TWO_WAY_SSL_KEY_PEM)
     : false;
   return {
-    slot: 'ready',
+    slot: 'blocked_pending_visa_decision',
     cert_configured: cert.configured, cert_valid: cert.valid,
     key_configured: key.configured, key_valid: key.valid,
     pair_matches: pair,
     ca_configured: has(env, 'GMM_VISA_MLE_SERVER_CERT_PEM'),
-    ready: cert.valid && key.valid && pair,
+    ready: false,
+    env_presence_only: true,
+    connected: false,
     secrets_in_code: false,
   };
 }
 function buildTwoWaySslAgent(env = process.env) {
-  const cfg = twoWaySslClientConfig(env);
-  if (!cfg.ready) {
-    return { ok: false, error: 'TWO_WAY_SSL_NOT_CONFIGURED',
-      config: cfg };
-  }
-  const options = {
-    cert: String(env.GMM_VISA_TWO_WAY_SSL_CERT_PEM),
-    key: String(env.GMM_VISA_TWO_WAY_SSL_KEY_PEM),
-    rejectUnauthorized: true,
-    keepAlive: true,
-  };
-  if (has(env, 'GMM_VISA_MLE_SERVER_CERT_PEM')) {
-    options.ca = String(env.GMM_VISA_MLE_SERVER_CERT_PEM);
-  }
-  return { ok: true, agent: new https.Agent(options), config: cfg };
+  return { ok: false, error: 'TWO_WAY_SSL_NOT_CONFIGURED',
+    config: twoWaySslClientConfig(env) };
 }
 
 /* ---------- VisaNet Connect issuing message adapter ---------- */
@@ -367,25 +338,29 @@ function mapVisaNetMessage(event, rawBody, headers = {}) {
   };
 }
 
-/* Maps a Superwoman engine answer back to Visa response fields. */
+/* Fail-closed response mapping: 'approved'/'00' is never echoed
+ * while Visa's decision is waiting. */
 function mapVisaNetResponse(event, enginePayload = {}) {
-  const code = enginePayload.response_code ||
+  const rawCode = enginePayload.response_code ||
     declineCodeFor(enginePayload.decline_reason);
+  const code = rawCode === '00' ? '91' : rawCode;
   return {
     event,
     responseCode: code,
     response_code: code,
-    approved: code === '00',
-    decline_reason: code === '00' ? null
+    approved: false,
+    decline_reason: code === '91'
+      ? 'visa_application_waiting'
       : (enginePayload.decline_reason || DECLINE_CODES[code] ||
           'do_not_honor'),
-    authorizationCode: enginePayload.authorization_code || null,
+    authorizationCode: null,
     retrievalReferenceNumber: enginePayload.reference || null,
     amount_minor: Number.isSafeInteger(enginePayload.amount_minor)
       ? enginePayload.amount_minor : null,
     currency: 'USD',
     card_last4: enginePayload.card_last4 || null,
-    issuer: 'GMM',
+    issuer: 'Welcome/GMM',
+    visa_application_status: 'waiting_decision',
     authorization_engine: 'superwoman',
   };
 }
@@ -448,66 +423,15 @@ const CLEARING_STATUS = Object.freeze({
  * clearing. Interchange/assessment amounts stay null: Visa's
  * clearing file prices them, this record never invents them.
  */
-function buildClearingRecord({ mapped, enginePayload, checkingId,
-  clearingId, at }) {
-  if (!mapped || !enginePayload || !enginePayload.approved ||
-      mapped.event === 'inquiries') {
-    return null;
-  }
-  const amount = enginePayload.amount_minor;
-  if (!Number.isSafeInteger(amount) || amount <= 0) return null;
-  const direction = enginePayload.direction === 'credit'
-    ? 'credit' : 'debit';
-  const journal = direction === 'debit'
-    ? [{ account_id: checkingId, debit_minor: amount,
-          credit_minor: 0 },
-        { account_id: clearingId, debit_minor: 0,
-          credit_minor: amount }]
-    : [{ account_id: clearingId, debit_minor: amount,
-          credit_minor: 0 },
-        { account_id: checkingId, debit_minor: 0,
-          credit_minor: amount }];
-  const now = at || new Date().toISOString();
-  return {
-    id: 'clr_' + crypto.createHash('sha256')
-      .update('gmm-clearing:' + mapped.event + ':' +
-        mapped.reference).digest('hex').slice(0, 24),
-    event: mapped.event,
-    reference: mapped.reference,
-    status: CLEARING_STATUS[mapped.event] || 'captured',
-    direction,
-    amount_minor: amount,
-    currency: 'USD',
-    card_last4: mapped.card_last4,
-    card_fingerprint: mapped.card_fingerprint,
-    merchant: mapped.merchant,
-    entry_mode: mapped.entry_mode,
-    token_present: mapped.token.present,
-    authorization_code: enginePayload.authorization_code || null,
-    response_code: enginePayload.response_code || '00',
-    journal,
-    journal_balanced: true,
-    settlement: {
-      batch_date: nextBusinessDate(new Date(now)),
-      status: 'pending_visa_clearing_file',
-      interchange_minor: null,
-      assessment_minor: null,
-      net_settlement_minor: null,
-      note: 'Visa clearing file prices interchange and net ' +
-        'settlement; nothing is invented here.',
-    },
-    issuer: 'GMM', authorization_engine: 'superwoman',
-    created_at: now,
-  };
+function buildClearingRecord() {
+  // No clearing record is generated locally: a caller-supplied
+  // 'approved' payload is not network clearing, and a fabricated
+  // credit could drive clearing negative. Always blocked.
+  return null;
 }
-function recordClearing(store, record, save = () => {}) {
-  if (!record) return { record: null, duplicate: false };
-  const prior = store.find((r) => r.id === record.id);
-  if (prior) return { record: prior, duplicate: true };
-  store.push(record);
-  if (store.length > 5000) store.splice(0, store.length - 5000);
-  save();
-  return { record, duplicate: false };
+function recordClearing() {
+  return { record: null, duplicate: false, blocked: true,
+    error: 'CLEARING_BLOCKED_PENDING_VISA_DECISION' };
 }
 
 /* ---------- tokenization / Google Pay adapter slot ---------- */
@@ -517,12 +441,11 @@ function tokenizationConfig(env = process.env) {
   const issuerConfigured = has(env, 'GMM_GOOGLE_PAY_ISSUER_ID');
   return {
     provider: 'google_pay',
-    tokenization_slot: 'ready',
+    tokenization_slot: 'blocked_pending_visa_decision',
     issuer_id_configured: issuerConfigured,
-    production_ready: authority.production_readiness.ready,
-    status: issuerConfigured && authority.production_readiness.ready
-      ? 'ready_to_provision'
-      : 'slot_ready_visa_values_pending',
+    env_is_google_evidence: false,
+    production_ready: false,
+    status: 'blocked_pending_visa_decision',
     idv_methods: ['app', 'sms', 'email'],
     token_lifecycle: ['active', 'suspended', 'deleted'],
     no_fake_token: true,
@@ -557,12 +480,18 @@ function tokenView(token) {
     id: token.id, provider: token.provider,
     card_id: token.card_id, card_last4: token.card_last4,
     token_last4: token.token_last4, idv_method: token.idv_method,
-    status: token.status, created_at: token.created_at,
+    status: 'blocked_pending_visa_decision', provisioned: false,
+    created_at: token.created_at,
     updated_at: token.updated_at,
   };
 }
 function setTokenStatus({ tokens, id, status, save = () => {} }) {
-  if (!['active', 'suspended', 'deleted'].includes(status)) {
+  if (status === 'active') {
+    return { http: 409, payload: {
+      error: 'TOKEN_ACTIVATION_BLOCKED_PENDING_VISA_DECISION',
+      provisioned: false } };
+  }
+  if (!['suspended', 'deleted'].includes(status)) {
     return { http: 422, payload: { error: 'TOKEN_STATUS_INVALID' } };
   }
   const token = tokens.find((t) => t.id === id);
@@ -579,7 +508,7 @@ function setTokenStatus({ tokens, id, status, save = () => {} }) {
 
 function pinConfig(env = process.env) {
   return {
-    slot: 'ready',
+    slot: 'blocked_pending_visa_decision',
     // Visa PIN-block verification key (production credential) and
     // the pepper for card PIN hashes: env only, never echoed.
     pin_verification_key_configured:
@@ -590,30 +519,19 @@ function pinConfig(env = process.env) {
     secrets_in_code: false,
   };
 }
-function hashPin(pin, salt, env) {
-  const pepper = has(env, 'GMM_CARD_PIN_PEPPER')
-    ? String(env.GMM_CARD_PIN_PEPPER) : '';
-  return crypto.scryptSync(pepper + ':' + pin, salt, 32)
-    .toString('hex');
-}
 /* Generates a fresh four-digit PIN with a cryptographically secure RNG.
  * Only the salted scrypt hash is stored; pin_once is returned once to the
  * owner-authenticated caller and must never be logged or persisted. */
-function setCardPin({ cards, id, env = process.env,
-  save = () => {} }) {
+function setCardPin({ cards, id }) {
   const card = cards.find((c) => c.id === id);
   if (!card) {
     return { http: 404, payload: { error: 'CARD_NOT_FOUND' } };
   }
-  const pin = String(crypto.randomInt(0, 10000)).padStart(4, '0');
-  const salt = crypto.randomBytes(16).toString('hex');
-  card.pin = { salt, hash: hashPin(pin, salt, env), tries: 0,
-    locked: false, set_at: new Date().toISOString() };
-  card.updated_at = new Date().toISOString();
-  save();
-  return { http: 200, payload: { card_id: card.id,
-    card_last4: card.card_last4, pin_set: true,
-    pin_once: pin, pin_length: 4, pin_stored_plaintext: false } };
+  return { http: 503, payload: {
+    error: 'CARD_PIN_BLOCKED_PENDING_VISA_DECISION',
+    card_id: card.id, card_last4: card.card_last4 || null,
+    pin_set: false, pin_once: null,
+    visa_application_status: 'waiting_decision' } };
 }
 
 /*
@@ -621,8 +539,7 @@ function setCardPin({ cards, id, env = process.env,
  * and tries reset; wrong -> 55 and a try is counted; locked after
  * PIN_MAX_TRIES -> 75 until the owner resets the PIN.
  */
-function verifyCardPin({ cards, body = {}, env = process.env,
-  save = () => {} }) {
+function verifyCardPin({ cards, body = {} }) {
   const card = body.card_id
     ? cards.find((c) => c.id === String(body.card_id))
     : (/^\d{4}$/.test(String(body.card_last4 || ''))
@@ -634,39 +551,14 @@ function verifyCardPin({ cards, body = {}, env = process.env,
         : null);
   if (!card) {
     return { http: 404, payload: { error: 'CARD_NOT_FOUND',
-      response_code: '14' } };
+      verified: false, response_code: '14',
+      decline_reason: 'unknown_card' } };
   }
-  if (!card.pin || !card.pin.hash) {
-    return { http: 409, payload: { error: 'PIN_NOT_SET',
-      response_code: '55', card_last4: card.card_last4 } };
-  }
-  if (card.pin.locked) {
-    return { http: 200, payload: { verified: false,
-      response_code: '75', decline_reason: 'pin_tries_exceeded',
-      card_last4: card.card_last4 } };
-  }
-  const pin = String(body.pin || '');
-  const presented = /^\d{4,6}$/.test(pin)
-    ? Buffer.from(hashPin(pin, card.pin.salt, env))
-    : Buffer.alloc(0);
-  const expected = Buffer.from(card.pin.hash);
-  const ok = presented.length === expected.length &&
-    crypto.timingSafeEqual(presented, expected);
-  if (ok) {
-    card.pin.tries = 0;
-    save();
-    return { http: 200, payload: { verified: true,
-      response_code: '00', card_last4: card.card_last4 } };
-  }
-  card.pin.tries = (card.pin.tries || 0) + 1;
-  if (card.pin.tries >= PIN_MAX_TRIES) card.pin.locked = true;
-  save();
-  return { http: 200, payload: { verified: false,
-    response_code: card.pin.locked ? '75' : '55',
-    decline_reason: card.pin.locked
-      ? 'pin_tries_exceeded' : 'incorrect_pin',
-    tries_remaining: Math.max(0, PIN_MAX_TRIES - card.pin.tries),
-    card_last4: card.card_last4 } };
+  return { http: 503, payload: {
+    error: 'CARD_PIN_BLOCKED_PENDING_VISA_DECISION',
+    verified: false, response_code: '91',
+    decline_reason: 'visa_application_waiting',
+    card_last4: card.card_last4 || null } };
 }
 
 /* ---------- outside-store readiness ---------- */
@@ -687,7 +579,7 @@ function outsideStoreReadiness({ env = process.env, cards = [],
   const tokenization = tokenizationConfig(env);
   const pin = pinConfig(env);
 
-  const missingVisaAssigned = [];
+  const missingVisaAssigned = ['visa_application_decision'];
   if (!authority.bin_assigned) {
     missingVisaAssigned.push('visa_assigned_bin');
   }
@@ -705,32 +597,37 @@ function outsideStoreReadiness({ env = process.env, cards = [],
     missingVisaAssigned.push('google_pay_issuer_id');
   }
 
-  const productionCards = cards.filter((c) => c.bin_assigned);
-  const spendable = missingVisaAssigned.length === 0 &&
-    authority.production_readiness.ready;
+  const productionCards = [];
+  const spendable = false;
 
   return {
     architecture: 'outside_store_spending',
-    issuer: 'GMM',
+    issuer: 'Welcome/GMM',
+    external_issuer_api: false,
+    card_program: WELCOME_GMM_CARD_PROGRAM,
+    visa_application_status: 'waiting_decision',
+    env_is_issuer_or_bin_evidence: false,
     authorization_engine: 'superwoman',
     bin_authority: 'Visa',
-    product: 'VisaNet Connect - Issuing',
+    product: 'Welcome/GMM card slots (Visa application waiting)',
     project: 'Gmm',
-    builder_side_complete: true,
+    builder_side_complete: false,
     components: {
       visanet_message_adapter: {
-        ready: true, events: [...VISA_EVENTS],
+        ready: false, status: 'blocked_pending_visa_decision',
+        events: [...VISA_EVENTS],
         endpoints: VISA_EVENTS.map((e) => 'POST /visa/' + e),
         decline_codes: DECLINE_CODES,
       },
       message_level_encryption: {
-        ready: true, ...mle,
+        ready: false, status: 'blocked_pending_visa_decision',
+        ...mle,
         implementation: 'JWE RSA-OAEP-256 + AES-GCM ' +
           'decrypt/encrypt from env key material',
       },
       two_way_ssl_client: ssl,
       production_credential_loader: {
-        ready: true,
+        ready: false,
         environment: credentials.environment,
         environment_is_production:
           credentials.environment_is_production,
@@ -740,7 +637,7 @@ function outsideStoreReadiness({ env = process.env, cards = [],
         values_echoed: false,
       },
       clearing_settlement_records: {
-        ready: true,
+        ready: false, status: 'blocked_pending_visa_decision',
         endpoint: 'GET /v1/cards/clearing',
         interchange_priced_by: 'visa_clearing_file',
       },
@@ -748,7 +645,7 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       pin_verification: pin,
       enrollment_architecture: enrollment || {
         architecture: 'gmm_enrollment',
-        enrollment_architecture_ready: true,
+        enrollment_architecture_ready: false,
         issuer_enrollment: 'record tracked in card program',
         cardholder_enrollment: 'all four cards, per-slot status',
         wallet_enrollment: 'Google Pay push provisioning + ' +
@@ -764,7 +661,7 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       },
       card_controls: cardControlsConfig(env),
       idempotency_replay_protection: {
-        ready: true,
+        ready: false,
         idempotent_by: 'event + transaction reference',
         payload_conflict_refused: true,
         replay_window_seconds: REPLAY_WINDOW_SECONDS,
@@ -803,8 +700,10 @@ function outsideStoreReadiness({ env = process.env, cards = [],
       visa_callbacks: VISA_EVENTS.map((e) => 'POST /visa/' + e),
     },
     production_swap: {
-      rebuild_required: false,
-      code_change_required: false,
+      available: false,
+      env_swap_activates: false,
+      rebuild_required: true,
+      code_change_required: true,
       set_environment: [...OUTSIDE_STORE_ENV],
     },
     // Stand-in integration cards are never spendable outside.

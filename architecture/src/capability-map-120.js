@@ -1,134 +1,118 @@
 /**
- * All 120 capabilities mapped — multiple placements, not one-to-one.
- * Lilith (2026-12-23): capabilities came from the architectures;
- * architectures GIVE capabilities to the machine. Each capability may be
- * used in multiple places and multiple capabilities/architectures may fill
- * one place. Sources: internal (performed inside GMM), paypal (business
- * account), increase, other (named destination not yet wired to a source).
- * Represented != operational: destinations 36-43 report truthfully.
+ * All 120 bank capabilities mapped — multiple placements, not
+ * one-to-one. Capabilities come from the 31 architectures; each
+ * capability may be used in multiple places and multiple
+ * capabilities/architectures may fill one place.
+ *
+ * Honest registry: this map is separate from the 92 Welcome/V27
+ * modules and the two counts are never summed. A placement here
+ * is representation with a named code place — not configured,
+ * recognized, activated, or externally verified. Those states
+ * exist only on bound evidence supplied to capability120Report.
+ *
+ * No third parties, no static keys, no payment processor. The
+ * three rails are GMM, Superwoman (API inside GMM), and Welcome
+ * (external bank in the pathway out). Named destinations
+ * (bank/Venmo/card/Western Union/MoneyGram/Cash App/OnePay) are
+ * destinations only; naming one wires nothing.
  */
 import { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage } from './bank-capabilities.js';
-import { validatePayPalConfig, validateIncreaseConfig } from './capability-sources.js';
 
-// capability id -> placements [{place, source, performedBy}]
-// Every capability gets >=2 placements where fitting (engine + source,
-// engine + ledger, source + reconciliation, etc.).
 const P = (place, source, performedBy) => Object.freeze({ place, source, performedBy });
 const ENG = 'capability-engine.js GmmCapabilityEngine';
-const PP = 'capability-sources.js PayPalPayoutsAdapter/PayPalCapability';
-const INC = 'capability-sources.js IncreaseCapabilityAdapter/IncreaseCapability';
 const LED = 'ledger.js Ledger';
 const SLOT = 'architecture-slots.js';
-const SEND = 'sending-readiness.js SendingCapability';
-const CARD = 'card-readiness.js CardCapability';
+const WORKERS = 'station-imports.js WorkerMoneyInWire (14 worker arms, 90/90, Superwoman bring-back check, GMM river/Superwoman decision, ledger sweep)';
+const DOORS = 'delivery-doors.js + destination-adapters.js + destination-endpoints.js (destinations only, not recognized/activated without bound evidence)';
+const WELCOME = 'welcome-rail.js + welcome-circulation.js (Welcome external bank in pathway out)';
 const NPP = 'capability-engine.js 02 No Payment Processor (GMM decides: intent/authorize/reserve/route/ledger/reconcile/receipt)';
-const NSK = 'no-static-keys.js 03 No Static Keys (dynamic workload identity + WorkloadSecretSession short-lived retrieval/rotation)';
+const NSK = 'no-static-keys.js 03 No Static Keys (dynamic workload identity, short-lived assertions)';
 
 function placementsFor(c) {
   const id = c.id;
   const base = [];
   if (id >= 1 && id <= 16) base.push(
-    P('gmm_account_core', 'internal', `${ENG}.openAccount/balance`),
-    P('increase_account_capability', 'increase', `${INC}.getAccount/verifyFunding`),
-    P('ledger_record', 'internal', LED),
+    P('gmm_account_core', 'gmm', `${ENG}.openAccount/balance`),
+    P('ledger_record', 'gmm', LED),
+    P('workers_money_in', 'superwoman', WORKERS),
   );
   if (id >= 17 && id <= 35) base.push(
-    P('outbound_execution', 'internal', `${ENG}.authorizeSend/executeSend`),
-    P('paypal_payouts', 'paypal', `${PP}.submitPayout/getPayoutItem`),
-    P('increase_ach', 'increase', `${INC}.submitAchTransfer/getAchTransfer`),
-    P('delivery_assurance', 'internal', `${ENG}.applyDeliveryEvidence + ${SEND}.ingestSettlement`),
+    P('outbound_execution', 'superwoman', `${ENG}.authorizeSend/executeSend`),
+    P('welcome_pathway_out', 'welcome', WELCOME),
+    P('destination_doors', 'destination', DOORS),
+    P('delivery_assurance', 'gmm', `${ENG}.applyDeliveryEvidence`),
   );
-  if (id === 36) base.push(
-    P('external_bank_destination', 'increase', `${INC}.submitAchTransfer`),
-    P('external_bank_destination', 'paypal', `${PP}.submitPayout (EMAIL/PHONE recipient)`),
-    P('destination_registry', 'internal', SLOT),
-  );
-  if (id === 37) base.push(
-    P('venmo_destination', 'other', 'represented; no Venmo source wired, recognition evidence missing'),
-    P('destination_registry', 'internal', SLOT),
-  );
-  if (id === 38) base.push(
-    P('debit_card_destination', 'increase', `${INC} card capability + ACH to external account`),
-    P('debit_card_destination', 'other', 'represented; card-network destination recognition missing'),
-    P('destination_registry', 'internal', SLOT),
-  );
-  if (id === 39 || id === 40 || id === 41 || id === 42) base.push(
-    P(`${c.destination_kind}_destination`, 'other', 'represented; no source wired for this destination, recognition evidence missing'),
-    P('destination_registry', 'internal', SLOT),
-    P('outbound_execution', 'internal', `${ENG}.executeSend (prepared, never faked)`),
+  if (id >= 36 && id <= 42) base.push(
+    P(`${c.destination_kind}_destination`, 'destination',
+      'represented destination only; no third party wired, recognition evidence missing'),
+    P('destination_registry', 'gmm', SLOT),
+    P('welcome_pathway_out', 'welcome', WELCOME),
   );
   if (id === 43) base.push(
-    P('other_gmm_accounts', 'internal', `${ENG}.executeSend gmm_internal settles in-ledger`),
-    P('ledger_record', 'internal', LED),
+    P('other_gmm_accounts', 'gmm', `${ENG}.executeSend gmm_internal settles in-ledger`),
+    P('ledger_record', 'gmm', LED),
   );
   if (id >= 44 && id <= 57) base.push(
-    P('authorization', 'internal', `${ENG}.authorizeSend/verifySponsorTrust`),
-    P('evidence_validation', 'paypal', 'capability-sources.js bindPayPalSettlementEvidence'),
-    P('evidence_validation', 'increase', 'capability-sources.js bindIncreaseSettlementEvidence'),
-    P('fail_closed_gates', 'internal', SLOT),
+    P('authorization', 'superwoman', `${ENG}.authorizeSend/verifySponsorTrust`),
+    P('evidence_validation', 'gmm', 'architecture-slots.js isBoundVerifiedEvidence'),
+    P('fail_closed_gates', 'gmm', SLOT),
   );
   if (id >= 58 && id <= 65) base.push(
-    P('card_capability', 'internal', `${ENG}.createCard/authorizeCard/setCardFrozen`),
-    P('card_issuing', 'increase', `${INC}.createCard/setCardStatus/getCard`),
-    P('card_readiness', 'internal', CARD),
+    P('card_capability', 'gmm', `${ENG}.createCard/authorizeCard/setCardFrozen (not network-active without bound issuer/network evidence)`),
+    P('card_issuer_slot', 'destination', `${SLOT} evaluateCardIssuerSlot`),
   );
   if (id >= 66 && id <= 82) base.push(
-    P('station_infrastructure', 'internal', 'superwoman-master-control.js inspect()'),
-    P('capability_sources', 'paypal', PP),
-    P('capability_sources', 'increase', INC),
-    P('architecture_registry', 'internal', 'architecture-manifest.js + capability-engine.js CAPABILITY_MAP'),
+    P('station_infrastructure', 'superwoman', 'superwoman-master-control.js inspect()'),
+    P('architecture_registry', 'gmm', 'architecture-manifest.js (31) + bank-capabilities.js (120)'),
+    P('welcome_pathway_out', 'welcome', WELCOME),
   );
   if (id >= 83 && id <= 97) base.push(
-    P('activation_operations', 'internal', `${ENG}.wireComponent/activateComponent/fitCheck`),
-    P('readiness_reporting', 'paypal', `${PP} readiness`),
-    P('readiness_reporting', 'increase', `${INC} readiness`),
-    P('master_control', 'internal', 'superwoman-master-control.js'),
+    P('activation_operations', 'gmm', `${ENG}.wireComponent/activateComponent/fitCheck`),
+    P('readiness_reporting', 'superwoman', 'bank-capabilities.js bankCapabilityReport (evidence states)'),
+    P('master_control', 'superwoman', 'superwoman-master-control.js'),
   );
   if (id >= 98 && id <= 110) base.push(
-    P('transaction_lifecycle', 'internal', `${ENG} intent lifecycle + lifecycle log`),
-    P('lifecycle_evidence', 'paypal', `${PP}.getPayoutBatch/verifyWebhookSignature`),
-    P('lifecycle_evidence', 'increase', `${INC}.getAchTransfer + bindIncreaseSettlementEvidence`),
-    P('reconciliation', 'internal', `${ENG}.reconcile`),
+    P('transaction_lifecycle', 'gmm', `${ENG} intent lifecycle + lifecycle log`),
+    P('welcome_pathway_out', 'welcome', WELCOME),
+    P('reconciliation', 'gmm', `${ENG}.reconcile`),
   );
   if (id >= 111 && id <= 120) base.push(
-    P('blocker_resolution', 'internal', `${ENG}.fitCheck/recover`),
-    P('endpoint_recognition', 'paypal', 'validatePayPalConfig (env names, truthful)'),
-    P('endpoint_recognition', 'increase', 'validateIncreaseConfig (env names, truthful)'),
-    P('readiness_propagation', 'internal', 'capability-map-120.js capability120Report'),
+    P('blocker_resolution', 'gmm', `${ENG}.fitCheck/recover`),
+    P('endpoint_recognition', 'destination', DOORS),
+    P('readiness_propagation', 'gmm', 'capability-map-120.js capability120Report'),
   );
-  // Architectures 02 + 03 are capabilities used in MULTIPLE places:
-  // 02 wherever a decision/orchestration happens, 03 wherever identity,
-  // sessions or source credentials are touched. Sources never decide.
-  if ([1,2,4,5,7,8].includes(c.section) || (id >= 36 && id <= 43)) {
-    base.push(P('no_payment_processor_orchestration', 'internal', NPP));
+  if ([1, 2, 4, 5, 7, 8].includes(c.section) || (id >= 36 && id <= 43)) {
+    base.push(P('no_payment_processor_orchestration', 'gmm', NPP));
   }
-  if ([2,4,5,6,7,9].includes(c.section) || (id >= 36 && id <= 43)) {
-    base.push(P('no_static_keys_identity_session', 'internal', NSK));
+  if ([2, 4, 5, 6, 7, 9].includes(c.section) || (id >= 36 && id <= 43)) {
+    base.push(P('no_static_keys_identity_session', 'gmm', NSK));
   }
-  // Architecture 15 passive-income arms, multiple places: account/funding,
-  // operations/reporting and lifecycle capabilities.
-  if ([1,7,8].includes(c.section)) {
-    base.push(P('passive_income_15_arms', 'internal',
-      'capability-engine.js registerPassiveIncomeIntake/superwomanCheckPassiveIncome/passiveIncomeReport (15 arms workers, bound-evidence credit, per-arm report)'));
+  if ([1, 7, 8].includes(c.section)) {
+    base.push(P('workers_money_in_14_arms', 'superwoman', WORKERS));
   }
   return Object.freeze(base);
 }
 
 function architectureIdsFor(c) {
   const ids = new Set(c.architecture_ids);
-  if ([1,2,4,5,7,8].includes(c.section) || (c.id >= 36 && c.id <= 43)) ids.add('02');
-  if ([2,4,5,6,7,9].includes(c.section) || (c.id >= 36 && c.id <= 43)) ids.add('03');
-  if ([1,7,8].includes(c.section)) { ids.add('15'); ids.add('01'); ids.add('07'); ids.add('12'); ids.add('29'); ids.add('31'); }
+  if ([1, 2, 4, 5, 7, 8].includes(c.section) || (c.id >= 36 && c.id <= 43)) ids.add('02');
+  if ([2, 4, 5, 6, 7, 9].includes(c.section) || (c.id >= 36 && c.id <= 43)) ids.add('03');
+  if ([1, 7, 8].includes(c.section)) { ids.add('15'); ids.add('01'); ids.add('07'); ids.add('12'); ids.add('29'); ids.add('31'); }
   return Object.freeze([...ids].sort());
 }
 
-export const CAPABILITY_120_MAP = Object.freeze(GMM_BANK_CAPABILITIES.map(c => Object.freeze({
-  id: c.id, section: c.section, section_name: c.section_name, name: c.name,
-  destination_kind: c.destination_kind,
-  architecture_ids: architectureIdsFor(c),
-  placements: placementsFor(c),
-  sources: Object.freeze([...new Set(placementsFor(c).map(p => p.source))]),
-})));
+export const CAPABILITY_120_MAP = Object.freeze(GMM_BANK_CAPABILITIES.map(c => {
+  const placements = placementsFor(c);
+  return Object.freeze({
+    id: c.id, section: c.section, section_name: c.section_name, name: c.name,
+    destination_kind: c.destination_kind,
+    architecture_ids: architectureIdsFor(c),
+    placements,
+    sources: Object.freeze([...new Set(placements.map(p => p.source))]),
+    evidence_state: 'represented_not_externally_verified',
+    configured: false, recognized: false, activated: false,
+  });
+}));
 
 export function assertCapability120Coverage() {
   assertBankCapabilityCoverage();
@@ -137,6 +121,9 @@ export function assertCapability120Coverage() {
     if (c.id !== i + 1) throw new Error('CAPABILITY_120_ORDER');
     if (!c.placements.length) throw new Error(`CAPABILITY_120_UNPLACED:${c.id}`);
     if (!c.architecture_ids.length) throw new Error(`CAPABILITY_120_NO_ARCHITECTURE:${c.id}`);
+    if (c.sources.some(s => !['gmm', 'superwoman', 'welcome', 'destination'].includes(s))) {
+      throw new Error(`CAPABILITY_120_THIRD_PARTY_SOURCE:${c.id}`);
+    }
   });
   const multi = CAPABILITY_120_MAP.filter(c => c.placements.length >= 2).length;
   if (multi < 100) throw new Error('CAPABILITY_120_NOT_MULTI_PLACEMENT');
@@ -148,66 +135,81 @@ export function assertCapability120Coverage() {
 }
 
 /**
- * Truthful per-capability state. Internal capabilities are performed
- * inside GMM. Source-wired capabilities are configured only when that
- * source's env names are present, activated only on bound evidence flags
- * supplied by caller. Other destinations stay represented, not operational.
+ * Truthful per-capability state. Environment presence configures
+ * nothing (no static keys). A capability is configured only when
+ * a door report explicitly says so, and activated/recognized only
+ * on bound-evidence flags (door activated + recognition_verified,
+ * or cardActivated bound-evidence flag). Legacy third-party
+ * activation inputs are ignored, never honored.
  */
-export function capability120Report({ env = {}, paypalActivated = false,
-  increaseActivated = false, cardActivated = false } = {}) {
+export function capability120Report({ doors = {}, cardActivated = false, ...legacy } = {}) {
   assertCapability120Coverage();
-  const paypalConfigured = validatePayPalConfig(env).configured;
-  const increaseConfigured = validateIncreaseConfig(env).configured;
+  const doorActivated = k => doors?.[k]?.activated === true
+    && doors?.[k]?.recognition_verified === true;
   const rows = CAPABILITY_120_MAP.map(c => {
-    let state, missing = [];
-    if (c.id === 43) { state = 'performed_inside_gmm'; }
-    else if (c.destination_kind && c.sources.includes('other') && !c.sources.includes('paypal') && !c.sources.includes('increase')) {
-      state = 'represented_not_operational';
-      missing = [`${c.destination_kind}_source_recognition_evidence_missing`];
+    let state, missing = ['bound_capability_evidence_not_supplied'];
+    let configured = false, activated = false;
+    if (c.destination_kind && c.id !== 43) {
+      configured = doors?.[c.destination_kind]?.configured === true;
+      activated = doorActivated(c.destination_kind);
+      state = activated ? 'activated_bound_evidence' : 'represented_not_operational';
+      missing = activated ? []
+        : (doors?.[c.destination_kind]?.missing
+          ?? [`${c.destination_kind}_outside_recognition_evidence_missing`]);
+    } else if (c.id === 43) {
+      state = 'represented_internal_gmm_account';
+      missing = ['internal_ledger_transfer_evidence_per_transfer'];
     } else if (c.section === 5) {
-      state = cardActivated ? 'activated_bound_evidence'
-        : increaseConfigured ? 'configured_not_activated' : 'implemented_not_configured';
-      if (!cardActivated) missing = ['bound_card_network_confirmation_evidence'];
-    } else if (c.sources.includes('paypal') || c.sources.includes('increase')) {
-      const configured = (c.sources.includes('paypal') && paypalConfigured)
-        || (c.sources.includes('increase') && increaseConfigured)
-        || c.sources.includes('internal');
-      const activated = (c.sources.includes('paypal') && paypalActivated)
-        || (c.sources.includes('increase') && increaseActivated);
-      state = activated ? 'activated_bound_evidence'
-        : configured && (paypalConfigured || increaseConfigured) ? 'configured_not_activated'
-        : 'performed_inside_gmm_source_not_configured';
-      if (!activated) missing = ['bound_source_activation_evidence'];
-    } else state = 'performed_inside_gmm';
-    return Object.freeze({ ...c, state, missing: Object.freeze(missing) });
+      activated = cardActivated === true;
+      state = activated ? 'activated_bound_evidence' : 'represented_not_operational';
+      missing = activated ? [] : ['bound_card_network_confirmation_evidence'];
+    } else {
+      state = 'represented_not_externally_verified';
+    }
+    return Object.freeze({ ...c, state, configured,
+      recognized: activated, activated,
+      externally_verified: activated,
+      evidence_state: activated ? 'bound_evidence_verified' : 'represented_not_externally_verified',
+      missing: Object.freeze(missing) });
   });
   const count = s => rows.filter(r => r.state === s).length;
+  const workers15 = Object.freeze({
+    placements: rows.filter(r => r.architecture_ids.includes('15')).length,
+    workers_remaining: 14,
+    stations_original: 15,
+    converted_to_welcome: 1,
+    flow: 'worker_intake_superwoman_brings_back_checks_gmm_decides_river_or_superwoman_ledger_sweep_bound_evidence_only',
+    invented_income: false,
+  });
   return Object.freeze({
     reading: '120_capabilities_from_31_architectures_multiple_placements',
     total: rows.length,
+    architectures_total: 31,
+    rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+    third_parties: false, static_keys: false, payment_processor: false,
+    legacy_third_party_inputs_ignored: Object.keys(legacy).length > 0,
     multi_placement: rows.filter(r => r.placements.length >= 2).length,
-    performed_inside_gmm: count('performed_inside_gmm') + count('performed_inside_gmm_source_not_configured'),
-    configured_not_activated: count('configured_not_activated'),
-    activated_bound_evidence: count('activated_bound_evidence'),
+    represented_not_externally_verified: count('represented_not_externally_verified'),
     represented_not_operational: count('represented_not_operational'),
+    represented_internal_gmm_account: count('represented_internal_gmm_account'),
+    configured_not_activated: rows.filter(r => r.configured && !r.activated).length,
+    activated_bound_evidence: count('activated_bound_evidence'),
     architecture_02_no_payment_processor: Object.freeze({
       placements: rows.filter(r => r.architecture_ids.includes('02')).length,
       orchestration_owner: 'gmm_superwoman_capability_engine',
-      source_role: 'capability_source_destination_pathway_execute_bound_instruction_return_evidence_only',
+      destination_role: 'destination_only_never_decides_or_settles_alone',
     }),
     architecture_03_no_static_keys: Object.freeze({
       placements: rows.filter(r => r.architecture_ids.includes('03')).length,
       identity: 'dynamic_workload_identity',
-      credential_sessions: 'short_lived_retrieval_rotation_expiry',
+      credential_sessions: 'short_lived_assertions_only',
       static_credential_config: 'rejected', values_exposed: false,
     }),
-    architecture_15_passive_income_arms: Object.freeze({
-      placements: rows.filter(r => r.architecture_ids.includes('15')).length,
-      flow: 'arm_intake_superwoman_brings_back_checks_puts_inside_account_reconcile_report',
-      invented_income: false,
-    }),
+    architecture_15_workers_money_in: workers15,
+    architecture_15_passive_income_arms: workers15,
     destinations_36_43: Object.freeze(rows.filter(r => r.id >= 36 && r.id <= 43)
-      .map(r => Object.freeze({ id: r.id, name: r.name, sources: r.sources, state: r.state }))),
+      .map(r => Object.freeze({ id: r.id, name: r.name, sources: r.sources, state: r.state,
+        configured: r.configured, recognized: r.recognized, activated: r.activated }))),
     capabilities: Object.freeze(rows),
   });
 }

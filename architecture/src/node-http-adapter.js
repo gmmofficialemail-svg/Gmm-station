@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { URL } from 'node:url';
 import { createSuperwomanRouteHandler } from './superwoman-routes.js';
-import { createUnitExternalBankHandler } from './unit-external-bank.js';
 
 // Aligned with the station server's default JSON body limit
 // (server.js readBody: 256 * 1024). The previous 64 KiB cap rejected
@@ -16,7 +15,6 @@ export const MAX_BODY_BYTES = 256 * 1024;
  */
 export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway = null, destinationEndpoints = null, superwomanExecutor = null, logger = (entry) => console.error(JSON.stringify(entry)) }) {
   const handle = createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadiness, resolveSourceAccount, webhookInbox, gmmGateway, destinationEndpoints, superwomanExecutor });
-  const handleUnitExternalBank = createUnitExternalBankHandler({ pool, env, authenticateOwner });
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -44,8 +42,7 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
       }
 
       const parsed = await readRequestBody(req);
-      const unitResult = await handleUnitExternalBank({ method:req.method, path:url.pathname, headers:req.headers, rawBody:parsed.rawBody, body:parsed.body });
-      if (unitResult) return sendJson(res, unitResult.status, unitResult.body);
+      if (/unit/i.test(url.pathname)) return sendJson(res, 410, { error: 'THIRD_PARTY_REMOVED', message: 'No third parties in GMM Banking. Welcome is the external bank.' });
       const result = await handle({
         method: req.method,
         path: url.pathname,

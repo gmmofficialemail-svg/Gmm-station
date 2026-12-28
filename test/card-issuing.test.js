@@ -12,7 +12,12 @@ test('stand-in BIN is never assigned or spendable', () => {
   assert.strictEqual(cfg.bin_assigned, false);
   assert.strictEqual(cfg.spendable_on_network, false);
   assert.strictEqual(cfg.issuer_adapter_connected, false);
-  assert.ok(cfg.production_readiness.missing.includes('live_issuer_adapter_connection'));
+  assert.ok(cfg.production_readiness.missing.includes('visa_application_decision'));
+  assert.strictEqual(cfg.visa_application_status, 'waiting_decision');
+  assert.strictEqual(cfg.card_program.slot_count, 4);
+  assert.strictEqual(cfg.card_program.per_card_per_transaction_limit_minor, 15000000);
+  assert.strictEqual(cfg.card_program.sponsor_credit_limit_status, 'NOT_ACTIVE');
+  assert.strictEqual(cfg.card_program.per_card_balance_minor, null);
 });
 
 test('BIN and credential-shaped env values do not establish live issuer connectivity', () => {
@@ -100,4 +105,20 @@ test('Visa callback gate still declines a known frozen card', () => {
   const binding = { card_last4: '1234', card_fingerprint: 'fingerprint-1' };
   assert.strictEqual(visaCardGate([card], binding, 1000).decline_reason,
     'card_frozen');
+});
+
+test('unknown, ambiguous and stored-active cards are declined', () => {
+  assert.strictEqual(visaCardGate([], { card_last4: '9999' }, 100)
+    .decline_reason, 'unknown_card');
+  assert.strictEqual(visaCardGate([], null, 100).response_code, '14');
+  const dup = [{ card_last4: '1234', status: 'active' },
+    { card_last4: '1234', status: 'active' }];
+  assert.strictEqual(visaCardGate(dup, { card_last4: '1234' }, 100)
+    .decline_reason, 'unknown_card');
+  const stored = [{ card_last4: '1234', status: 'active',
+    bin_assigned: true, limits: { per_transaction_minor: 99999999 } }];
+  assert.strictEqual(visaCardGate(stored, { card_last4: '1234' }, 100)
+    .decline_reason, 'visa_application_waiting');
+  assert.strictEqual(visaCardGate(stored, { card_last4: '1234' },
+    15000001).decline_reason, 'per_transaction_limit');
 });

@@ -18,19 +18,16 @@ test('v58 own services never count as external origination', () => {
   assert.equal(externalOriginationView({
     GMM_WELCOME_BANK_API_URL:
       'https://superwoman-gmm-api.onrender.com/deliver',
-    GMM_WELCOME_BANK_API_BEARER_TOKEN: 'test-token',
   }).configured, false);
   // ACH file URL at her own station: not external either.
   assert.equal(externalOriginationView({
     GMM_WELCOME_ACH_FILE_URL:
       'https://gmm-station.onrender.com/ach/files',
-    GMM_WELCOME_ACH_BEARER_TOKEN: 'test-token',
     GMM_WELCOME_NACHA_COMPANY_ID: '123456789',
   }).configured, false);
   // Real outside ODFI endpoint still configures.
   const ext = externalOriginationView({
     GMM_WELCOME_ACH_FILE_URL: 'https://odfi.example.com/ach/files',
-    GMM_WELCOME_ACH_BEARER_TOKEN: 'test-token',
     GMM_WELCOME_NACHA_COMPANY_ID: '123456789',
   });
   assert.equal(ext.configured, true);

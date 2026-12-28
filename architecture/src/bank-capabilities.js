@@ -1,3 +1,16 @@
+/**
+ * Bank capability registry: exactly 120 capabilities under the 31
+ * architectures. This registry is separate from the 92 Welcome/V27
+ * modules; the two are never summed into a combined total.
+ * Registry honesty: listed/coded here means represented in the
+ * registry with a named code place. It is not configured,
+ * recognized, activated, deployed, or externally verified — those
+ * states come only from bound-evidence inputs to
+ * bankCapabilityReport. Destinations (36-43) are destinations
+ * only: naming Venmo/bank/card/etc. wires no third party, no
+ * processor, and no static keys. Rails are GMM, Superwoman, and
+ * Welcome (external bank in the pathway out).
+ */
 const S = [
  [1,'Banking and account capabilities','accounts.js + gmm-account-infrastructure.js + ledger.js + authorization.js',['05','06','07','09','14','23'],
   ['Banking account management','Internal account records','Account balance management','Available-funds tracking','Account transaction processing','Internal funds transfers','Account-to-account transfers','Banking asset architecture','Transaction state management','Transaction submission','Transaction processing status','Transaction history and records','Internal financial recordkeeping','Funds reservation','Atomic funds reservation','Funds availability protection']],
@@ -32,30 +45,49 @@ export function assertBankCapabilityCoverage() {
 export function bankCapabilityReport({ doors = {}, gatewayWired = false, cardsVerified = false,
   settlementFeedAvailable = false, bankingRailAuthorized = false, deployed = false } = {}) {
   assertBankCapabilityCoverage();
-  const doorOpen = k => k === 'gmm_account' || doors?.[k]?.activated === true || doors?.[k]?.direct_ready === true;
-  const anyOutside = Object.keys(DEST).some(id => DEST[id] !== 'gmm_account' && doorOpen(DEST[id]));
+  // Activation/recognition only on explicit bound-evidence flags in
+  // the door report. A configured/wired assertion, a gateway flag,
+  // or the internal gmm_account kind never activates a capability.
+  const doorActivated = k => doors?.[k]?.activated === true
+    && doors?.[k]?.recognition_verified === true;
+  const anyOutside = Object.keys(DEST).some(id => DEST[id] !== 'gmm_account' && doorActivated(DEST[id]));
   const caps = GMM_BANK_CAPABILITIES.map(c => {
-    // Coded/represented is not configured or activated. Without
-    // capability-specific evidence inputs below, both stay false.
     let configured = false, activated = false, missing = ['capability_evidence_not_supplied'];
-    if (c.id === 29) { configured = false; activated = false; missing = ['superseded_by_direct_gmm_straight_shot']; }
-    else if (c.destination_kind) { activated = doorOpen(c.destination_kind);
-      configured = c.destination_kind === 'gmm_account' || doors?.[c.destination_kind]?.configured === true || gatewayWired;
-      if (!activated) missing = doors?.[c.destination_kind]?.missing ?? [`${c.destination_kind}_outside_recognition_evidence_missing`]; }
-    else if (c.section === 5) { activated = cardsVerified; if (!activated) missing = ['issuer_tokenization_certification_evidence_missing']; }
+    if (c.id === 29) { missing = ['superseded_by_direct_gmm_straight_shot']; }
+    else if (c.destination_kind) {
+      activated = doorActivated(c.destination_kind);
+      configured = doors?.[c.destination_kind]?.configured === true;
+      if (!activated) missing = doors?.[c.destination_kind]?.missing ?? [c.destination_kind === 'gmm_account' ? 'internal_ledger_transfer_evidence_per_transfer' : `${c.destination_kind}_outside_recognition_evidence_missing`];
+      else missing = [];
+    }
+    else if (c.section === 5) { activated = cardsVerified === true;
+      if (!activated) missing = ['issuer_tokenization_certification_evidence_missing']; else missing = []; }
     else if ([17,18,19,20,22,23,24,26,27,28,32,83,84,85,87,104,106].includes(c.id)) {
-      activated = anyOutside; configured = gatewayWired;
-      if (!activated) missing = ['destination_endpoint_recognition_missing']; }
-    else if (c.id === 33 || c.id === 107) { activated = settlementFeedAvailable;
-      if (!activated) missing = ['settlement_feed_evidence_missing']; }
-    return Object.freeze({ ...c, coded: true, configured, deployed, activated, missing: Object.freeze(missing) });
+      activated = anyOutside;
+      if (!activated) missing = ['destination_endpoint_recognition_missing']; else missing = []; }
+    else if (c.id === 33 || c.id === 107) { activated = settlementFeedAvailable === true;
+      if (!activated) missing = ['settlement_feed_evidence_missing']; else missing = []; }
+    return Object.freeze({ ...c, coded: true,
+      represented_in_registry: true,
+      configured, deployed: false,
+      deployed_asserted_by_caller: deployed === true,
+      gateway_wired_asserted_by_caller: gatewayWired === true,
+      recognized: activated, activated,
+      externally_verified: activated,
+      evidence_state: activated ? 'bound_evidence_verified' : 'represented_not_externally_verified',
+      missing: Object.freeze(missing) });
   });
   const count = k => caps.filter(c => c[k]).length;
   return Object.freeze({ controller: 'Superwoman', architectures_total: 31,
     bank_level: 'GMM', inside_bank_level: 'Superwoman',
+    rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+    third_parties: false, static_keys: false, payment_processor: false,
     capabilities_total: caps.length, coded: count('coded'), configured: count('configured'),
-    deployed: deployed ? caps.length : 0, activated: count('activated'),
-    banking_rail_authorized: bankingRailAuthorized,
+    deployed: 0, deployed_asserted_by_caller: deployed === true,
+    recognized: count('recognized'), activated: count('activated'),
+    banking_rail_authorized: bankingRailAuthorized === true,
+    banking_rail_authorization_evidence_state: bankingRailAuthorized === true
+      ? 'asserted_by_caller_bound_evidence_required' : 'not_authorized',
     sections: Object.freeze(S.map(([section,name]) => { const rows = caps.filter(c=>c.section===section);
       return Object.freeze({ section, name, total: rows.length,
         configured: rows.filter(c=>c.configured).length,

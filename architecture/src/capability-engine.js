@@ -9,19 +9,19 @@
  * card-readiness.js) mostly EVALUATED what was missing outside. This engine
  * instead PERFORMS the capability each architecture defines, inside GMM:
  *
- *   01 Increase Capability   account/routing/workflow engine (open, route,
+ *   01 GMM Capability        account/routing/workflow engine (open, route,
  *                            inbound, outbound, ledger, authorize, reconcile,
  *                            recover) composed here as one machine
  *   02 No Payment Processor  CAPABILITY inside the app: payment intent,
  *                            authorization, reservation, orchestration,
  *                            routing decision, ledger, reconciliation and
  *                            receipt are owned/decided inside GMM/Superwoman.
- *                            PayPal/Increase are capability sources /
- *                            destination pathways she owns accounts with;
- *                            they execute only a bound GMM decision envelope
- *                            and return evidence. They never authorize,
+ *                            No third parties, no processor: rails are
+ *                            GMM, Superwoman, and Welcome (external bank
+ *                            in the pathway out). Destinations are
+ *                            destinations only; they never authorize,
  *                            orchestrate, hold balance truth, or settle
- *                            alone; no third-party fallback dependence.
+ *                            alone.
  *   03 No Static Keys        CAPABILITY inside the app: dynamic workload
  *                            identity, owner authentication, secure
  *                            sessions, short-lived credential retrieval
@@ -42,20 +42,13 @@
  *                            wired, otherwise held as prepared (never faked)
  *   11 Lifecycle/Webhooks    lifecycle event log + webhook event intake
  *   12 Reconciliation        journal-vs-expected comparison, exceptions
- *   15 Passive Income        the 15 arms/stations are workers USING the
- *                            passive-income architecture's capabilities; they are
- *                            not inside/contained by an architecture slot. The arms are
- *                            workers. Each arm intakes passive income
- *                            (catalogue in station-imports.js: free money,
- *                            unclaimed property, refunds, rebates,
- *                            cashback, rewards, bonuses, fee/overpayment
- *                            recovery, subscription credits, settlements
- *                            & claims, business incentives, public/revenue
- *                            opportunities, reinvestment). Superwoman
- *                            brings funds back, checks them, and puts them
- *                            inside the GMM account; credit to the ledger
- *                            only on bound evidence. No income amount or
- *                            source is invented by the machine.
+ *   15 Workers Money-In      15 station mappings preserved, 1 converted
+ *                            to Welcome, 14 worker arms remain. Workers go
+ *                            worldwide, pick up revenue, bring it back to
+ *                            GMM, 90 collecting / 90 resting. Superwoman
+ *                            brings it back and checks it; GMM decides
+ *                            river vs Superwoman; ledger credit only on
+ *                            bound evidence. No income invented.
  *   27 Completion/Fit        finds missing/misplaced components, matches
  *                            capabilities to slots
  *   29 Delivery Assurance    recipient validation, dispatch, delivery
@@ -77,13 +70,13 @@
  */
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isBoundVerifiedEvidence } from './architecture-slots.js';
-import { listGmmStations } from './station-imports.js';
+import { listGmmStations, listGmmWorkerArms, workerArmsReport, decideGmmRevenueRoute } from './station-imports.js';
 import { stationCycleState, allStationCycles, configureUsedOnly, simpleModelReport } from './simple-model.js';
 
 export const CAPABILITY_MAP = Object.freeze({
   '01': Object.freeze({ capability: 'GMM accounts, internal routing, inbound/outbound workflows, ledger, authorization, reconciliation, recovery', performedBy: 'GmmCapabilityEngine.openAccount/routeInternal/fundFromStation/authorizeSend/executeSend/reconcile/recover' }),
   '02': Object.freeze({ capability: 'No Payment Processor: intent, authorization, reservation, orchestration, routing decision, ledger, reconciliation, receipt owned inside GMM; sources execute bound decisions and return evidence only', performedBy: 'GmmCapabilityEngine.authorizeSend/executeSend/applyDeliveryEvidence/reconcile + capability-sources.js assertGmmDecision (multiple places)' }),
-  '03': Object.freeze({ capability: 'No Static Keys: dynamic workload identity, owner authentication, secure sessions, short-lived credential retrieval with rotation/expiry, static credential config rejected', performedBy: 'no-static-keys.js WorkloadSecretSession + capability-sources.js PayPal/Increase sessions + superwoman-auth.js owner sessions + sending/card readiness rejection (multiple places)' }),
+  '03': Object.freeze({ capability: 'No Static Keys: dynamic workload identity, owner authentication, secure sessions, short-lived credential retrieval with rotation/expiry, static credential config rejected', performedBy: 'no-static-keys.js dynamic workload identity + superwoman-auth.js owner sessions + sending/card readiness rejection (multiple places)' }),
   '04': Object.freeze({ capability: 'Sponsor relationships, approvals, permissions, trust verification, sponsor authorization', performedBy: 'GmmCapabilityEngine.registerSponsor/approveSponsor/verifySponsorTrust' }),
   '05': Object.freeze({ capability: 'Entity/account ownership, mandates, permissions', performedBy: 'GmmCapabilityEngine owner+mandate checks; ownership.js (preserved)' }),
   '06': Object.freeze({ capability: 'Create/manage GMM accounts, internal account numbers, internal routing codes', performedBy: 'GmmCapabilityEngine.openAccount/resolveRoutingCode' }),
@@ -95,20 +88,20 @@ export const CAPABILITY_MAP = Object.freeze({
   '12': Object.freeze({ capability: 'Compare records/balances, identify mismatches, track exceptions', performedBy: 'GmmCapabilityEngine.reconcile' }),
   '13': Object.freeze({ capability: 'Protected delivery endpoint/API security, owner authentication', performedBy: 'superwoman-routes.js + superwoman-auth.js (preserved)' }),
   '14': Object.freeze({ capability: 'Ledger activity with webhook/callback processing', performedBy: 'GmmCapabilityEngine.ingestWebhookEvent -> lifecycle + evidence application' }),
-  '15': Object.freeze({ capability: '15 arms/stations are workers USING the passive-income architecture capabilities: intake passive income, Superwoman checks/brings funds back/puts inside GMM account, credit only on bound evidence, per-arm reconciliation/reporting', performedBy: 'GmmCapabilityEngine.registerPassiveIncomeIntake/superwomanCheckPassiveIncome/passiveIncomeReport/fundFromStation + station-imports.js catalog (multiple places: 01/07/12/15/29/31)' }),
+  '15': Object.freeze({ capability: '14 worker arms worldwide (15 mappings preserved, 1 converted to Welcome), 90/90: intake revenue, Superwoman brings back/checks, GMM decides river vs Superwoman, ledger sweep credit only on bound evidence, per-arm reporting', performedBy: 'station-imports.js WorkerMoneyInWire + GmmCapabilityEngine.registerPassiveIncomeIntake/superwomanCheckPassiveIncome/gmmDecidePassiveIncomeRoute/passiveIncomeReport/fundFromStation (multiple places: 01/07/12/15/29/31)' }),
   '16': Object.freeze({ capability: 'API integration, owner authentication, secure sessions', performedBy: 'superwoman-routes.js + superwoman-auth.js (preserved)' }),
-  '17': Object.freeze({ capability: 'Android dashboard/UI integration', performedBy: 'phone app source (preserved; not rebuilt here)' }),
+  '17': Object.freeze({ capability: 'Android dashboard/UI integration', performedBy: 'not connected in this repo; no Android source present' }),
   '18': Object.freeze({ capability: 'Self-healing: stalled jobs, bounded retries, consistency after recovery', performedBy: 'GmmCapabilityEngine.recover; recovery-worker.js (preserved)' }),
   '19': Object.freeze({ capability: 'Dependency map across all 31; missing/duplicate/orphan/circular detection', performedBy: 'GmmCapabilityEngine.fitCheck dependency scan' }),
   '20': Object.freeze({ capability: 'Authentication, transaction authorization, input validation, secret protection', performedBy: 'engine input validation + superwoman-auth.js (preserved)' }),
   '21': Object.freeze({ capability: 'Data synchronization; stale/conflicting/duplicate handling, quarantine', performedBy: 'GmmCapabilityEngine.ingestWebhookEvent duplicate/conflict quarantine' }),
-  '22': Object.freeze({ capability: 'Autonomous testing/verification gates', performedBy: 'architecture/tests/capability-engine.test.js + full suites' }),
+  '22': Object.freeze({ capability: 'Autonomous testing/verification gates', performedBy: 'test suites exist; no autonomous production gate asserted' }),
   '23': Object.freeze({ capability: 'Transaction continuity creation->reconciliation with stable ids', performedBy: 'GmmCapabilityEngine send lifecycle states' }),
-  '24': Object.freeze({ capability: 'Version/rollback discipline', performedBy: 'draft PR branch; no merge/deploy in this change' }),
-  '25': Object.freeze({ capability: 'Integrity guard: protect original architecture, 15-station preservation', performedBy: 'engine preserves catalog + existing outgoing capability' }),
+  '24': Object.freeze({ capability: 'Version/rollback discipline', performedBy: 'branch-only change; no merge/deploy asserted' }),
+  '25': Object.freeze({ capability: 'Integrity guard: protect original architecture, 15-mapping preservation / 14 worker arms', performedBy: 'engine preserves catalog; outgoing doors represented, not activated without bound evidence' }),
   '26': Object.freeze({ capability: 'Immunity enforcer: approval boundaries, no unauthorized self-approval', performedBy: 'approver != requester enforced in sponsor + activation approval' }),
   '27': Object.freeze({ capability: 'Universal completion/fit: find missing/misplaced, match capabilities to slots', performedBy: 'GmmCapabilityEngine.fitCheck' }),
-  '28': Object.freeze({ capability: 'Performance optimization', performedBy: 'in-machine execution; no external round-trip for internal capability' }),
+  '28': Object.freeze({ capability: 'Performance optimization', performedBy: 'represented; no benchmark evidence supplied to registry' }),
   '29': Object.freeze({ capability: 'Delivery assurance: validate recipient, dispatch, verify delivery evidence, reconcile, receipt last', performedBy: 'GmmCapabilityEngine.executeSend/applyDeliveryEvidence' }),
   '30': Object.freeze({ capability: 'Discover, match to slots, connect, wire, activate after verification and approval', performedBy: 'GmmCapabilityEngine.wireComponent/activateComponent' }),
   '31': Object.freeze({ capability: 'GMM governance, institutional verification, evidence-based activation', performedBy: 'GmmCapabilityEngine governance: activation requires bound evidence + distinct approver' }),
@@ -197,7 +190,8 @@ export class GmmCapabilityEngine {
     } else throw new Error('ACCOUNT_STORE_CANNOT_CREATE');
     const record = Object.freeze({
       accountId, ownerId, accountKind, currency, accountNumber, internalRoutingCode,
-      status: 'active', capability: 'performed_inside_gmm',
+      status: 'open_inside_gmm_not_externally_recognized', capability: 'performed_inside_gmm',
+      configured: false, recognized: false, activated: false,
       external_recognition: 'not_claimed', architectures: Object.freeze(['01', '06']),
     });
     this.accounts.set(accountId, record);
@@ -209,7 +203,7 @@ export class GmmCapabilityEngine {
   resolveRoutingCode(internalRoutingCode) {
     const accountId = this.byRoutingCode.get(internalRoutingCode);
     const record = accountId ? this.accounts.get(accountId) : null;
-    if (!record || record.status !== 'active') throw new Error('INTERNAL_ROUTING_DESTINATION_NOT_FOUND');
+    if (!record || record.status !== 'open_inside_gmm_not_externally_recognized') throw new Error('INTERNAL_ROUTING_DESTINATION_NOT_FOUND');
     return record;
   }
 
@@ -219,7 +213,7 @@ export class GmmCapabilityEngine {
   }
 
   // ---- 15 + 01 + 07: station funding into a GMM account ------------------
-  // The 15 arms fund the GMM accounts. Funding credits the ledger only on
+  // Worker revenue funds GMM accounts (15 mappings preserved). Funding credits the ledger only on
   // bound evidence for that station/amount/reference (31: no invented
   // funding). The verified receipt is recorded into station clearing, then
   // double-entry moved clearing -> GMM account.
@@ -302,6 +296,7 @@ export class GmmCapabilityEngine {
       accountId, amountMinor, reference, sourceDescription,
       schedule: Object.freeze({ cadence, nextCheckAt }),
       state: 'intake_recorded_awaiting_superwoman_check',
+      route: null, destination: null,
       accrual: 'memorandum_receivable_only_until_bound_evidence',
       credited: false, checkedBy: null, evidenceReference: null,
       createdAt: this.clock().toISOString(),
@@ -359,14 +354,28 @@ export class GmmCapabilityEngine {
     });
   }
 
-  /** Per-arm passive income reporting: all 15 arms, truthful totals. */
+  /** GMM decides river vs Superwoman for a worker intake. */
+  gmmDecidePassiveIncomeRoute({ intakeId, decision = null } = {}) {
+    const intake = this.passiveIncome.get(intakeId);
+    if (!intake) throw new Error('PASSIVE_INCOME_INTAKE_NOT_FOUND');
+    const decided = decideGmmRevenueRoute({ decision, decidedBy: 'gmm', reference: intake.reference });
+    if (decided.route) {
+      intake.route = decided.route;
+      intake.destination = decided.destination;
+      this.#event('gmm_revenue_route_decided', intakeId, { route: decided.route });
+    }
+    return Object.freeze({ ...intake, decision: decided, capability: 'performed_inside_gmm' });
+  }
+
+  /** Per-arm reporting: 14 worker arms + 15 preserved mappings. */
   passiveIncomeReport() {
-    const arms = listGmmStations().map(station => {
+    const catalog = listGmmStations().map(station => {
       const rows = [...this.passiveIncome.values()].filter(i => i.stationId === station.stationId);
       const sum = pred => rows.filter(pred).reduce((t, i) => t + i.amountMinor, 0);
       return Object.freeze({
         stationId: station.stationId, armName: station.name,
         description: station.description,
+        mappingPreserved: true,
         configurationStatus: station.configurationStatus,
         earningsStatus: station.earningsStatus,
         intakes: rows.length,
@@ -375,16 +384,24 @@ export class GmmCapabilityEngine {
         awaitingEvidenceMinor: sum(i => i.state !== 'credited_inside_account'),
       });
     });
+    const rows = [...this.passiveIncome.values()];
+    const total = pred => rows.filter(pred).reduce((t, i) => t + i.amountMinor, 0);
     return Object.freeze({
-      architecture: '15_passive_income',
-      arms_model: '15_arms_stations_are_workers_using_passive_income_architecture_not_contained_in_a_slot',
-      flow: 'arm_intake_superwoman_brings_back_checks_puts_inside_account_reconcile_report',
-      arms: Object.freeze(arms),
+      architecture: '15_workers_money_in',
+      arms_model: '14_worker_arms_worldwide_15_mappings_preserved_1_converted_to_welcome',
+      flow: 'worker_intake_superwoman_brings_back_checks_gmm_decides_river_or_superwoman_ledger_sweep_bound_evidence_only',
+      workers: workerArmsReport(this.clock()),
+      worker_arms: Object.freeze(listGmmWorkerArms()),
+      arms: Object.freeze(listGmmWorkerArms()),
+      catalog_mappings: Object.freeze(catalog),
       totals: Object.freeze({
-        intakes: arms.reduce((t, a) => t + a.intakes, 0),
-        intakeMinor: arms.reduce((t, a) => t + a.intakeMinor, 0),
-        creditedInsideAccountMinor: arms.reduce((t, a) => t + a.creditedInsideAccountMinor, 0),
-        awaitingEvidenceMinor: arms.reduce((t, a) => t + a.awaitingEvidenceMinor, 0),
+        intakes: rows.length,
+        intakeMinor: total(() => true),
+        creditedInsideAccountMinor: total(i => i.state === 'credited_inside_account'),
+        awaitingEvidenceMinor: total(i => i.state !== 'credited_inside_account'),
+        riverMinor: total(i => i.credited && i.route === 'river'),
+        superwomanMinor: total(i => i.credited && i.route === 'superwoman'),
+        awaitingGmmDecisionMinor: total(i => !i.route),
       }),
       invented_income: false,
       architectures: Object.freeze(['15', '01', '07', '12', '29', '31']),
@@ -411,8 +428,8 @@ export class GmmCapabilityEngine {
     if (!record) throw new Error('SPONSOR_NOT_FOUND');
     if (!str(approvedBy)) throw new Error('APPROVER_REQUIRED');
     if (approvedBy === record.requestedBy) throw new Error('SELF_APPROVAL_FORBIDDEN'); // 26
-    if (record.status === 'active') return Object.freeze({ ...record });
-    record.status = 'active'; record.approvedBy = approvedBy;
+    if (record.status === 'approved_inside_gmm_not_externally_recognized') return Object.freeze({ ...record });
+    record.status = 'approved_inside_gmm_not_externally_recognized'; record.approvedBy = approvedBy;
     record.expiresAt = expiresAt ?? null;
     // Internal approval is performed inside GMM. External sponsor recognition
     // is recorded only when bound trust evidence arrives (31).
@@ -429,7 +446,7 @@ export class GmmCapabilityEngine {
     const reasons = [];
     if (!record) reasons.push('sponsor_not_registered');
     else {
-      if (record.status !== 'active') reasons.push('sponsor_not_approved');
+      if (record.status !== 'approved_inside_gmm_not_externally_recognized') reasons.push('sponsor_not_approved');
       if (permission && !record.permissions.includes(permission)) reasons.push('permission_not_granted');
       if (record.expiresAt && new Date(record.expiresAt) <= at) reasons.push('sponsor_approval_expired');
     }
@@ -531,21 +548,54 @@ export class GmmCapabilityEngine {
     // External destination. Routing decision is made HERE, inside GMM
     // (02), before any source is touched. The source receives only the
     // bound decision envelope below and returns evidence.
+    if (destination.source && !['gmm', 'superwoman', 'welcome'].includes(
+      String(destination.source).toLowerCase())) {
+      // No third parties in her bank. Plain not_sent, never a throw
+      // that strands the reservation: nothing was dispatched, so the
+      // reservation is released and no debit stands.
+      await this.ledger.release({ transferId: intentId });
+      const dayKey = `${intent.ownerId}:${intent.createdAt.slice(0, 10)}`;
+      const sentToday = this.dailySent.get(dayKey) ?? 0;
+      this.dailySent.set(dayKey, Math.max(0, sentToday - intent.amountMinor));
+      intent.state = 'not_sent';
+      intent.reason = 'THIRD_PARTY_PATHWAY_FORBIDDEN_NO_THIRD_PARTIES';
+      this.#event('send_not_sent_third_party_pathway_forbidden', intentId,
+        { kind: destination.kind });
+      return Object.freeze({
+        ...intent, status: 'not_sent', dispatched: false, delivered: false,
+        internal_delivered: false, delivered_external: false,
+        settlement_confirmed: false, settlement_confirmed_external: false,
+        reservation: 'released', debit: 'none',
+        capability: 'performed_inside_gmm',
+        external_recognition: 'not_sent_third_party_pathway_forbidden',
+        missing: Object.freeze(['gmm_superwoman_welcome_pathway_only']),
+        architectures: Object.freeze(['10', '29', '02', '30', '31']),
+      });
+    }
     intent.routingDecision = Object.freeze({
       decidedBy: 'gmm_superwoman', orchestration: 'inside_gmm',
       destinationKind: destination.kind,
-      pathway: destination.source ?? destination.kind,
+      pathway: 'gmm_superwoman_welcome_to_destination',
+      rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+      welcome_in_path: true,
+      destination_only: true,
       balanceTruth: 'gmm_ledger',
-      sourceRole: 'capability_source_destination_pathway_execute_bound_instruction_return_evidence_only',
+      sourceRole: 'destination_only_never_decides_or_settles_alone',
       architectures: Object.freeze(['02', '10', '29']),
     });
     if (!this.deliveryPathway || typeof this.deliveryPathway.submit !== 'function') {
       intent.state = 'prepared_awaiting_external_recognition';
       this.#event('send_prepared_external', intentId, { kind: destination.kind });
       return Object.freeze({
-        ...intent, dispatched: false, delivered: false,
+        ...intent, status: 'not_sent',
+        reason: 'approved_external_delivery_pathway_not_wired',
+        dispatched: false, delivered: false,
         internal_delivered: false, delivered_external: false,
         settlement_confirmed: false, settlement_confirmed_external: false,
+        // Prepared, not sent: reservation held for resume-or-cancel
+        // by the owner (cancelSend releases it); no debit stands.
+        reservation: 'held_prepared_resume_or_cancel_by_owner',
+        debit: 'none',
         capability: 'performed_inside_gmm',
         external_recognition: 'awaiting_approved_delivery_pathway',
         missing: Object.freeze(['approved_external_delivery_pathway_recognition']),
@@ -697,7 +747,8 @@ export class GmmCapabilityEngine {
       // Internal token only. No PAN is generated or stored; last4 stays null
       // until bound card-network confirmation supplies it (31).
       cardToken: `gmm-card-token-${hash(cardId).slice(0, 24)}`, last4: null,
-      status: 'internal_active', frozen: false,
+      status: 'recorded_not_network_active', frozen: false,
+      configured: false, recognized: false, activated: false,
       perAuthorizationLimitMinor: controls.perAuthorizationLimitMinor ?? null,
       dailyLimitMinor: controls.dailyLimitMinor ?? null,
       blockedMerchantCategoryCodes: Object.freeze(controls.blockedMerchantCategoryCodes ?? []),
@@ -734,6 +785,8 @@ export class GmmCapabilityEngine {
       });
     }
     card.network_confirmed = true; card.last4 = evidence.last4;
+    card.status = 'network_confirmed_bound_evidence';
+    card.recognized = true; card.activated = true;
     card.external_recognition = 'bound_evidence';
     card.networkEvidenceReference = evidence.evidenceReference ?? evidence.evidence_reference;
     this.#event('card_network_confirmed', cardId, {});
@@ -753,7 +806,8 @@ export class GmmCapabilityEngine {
       external_recognition: card.network_confirmed ? 'bound_evidence' : 'not_claimed',
       architectures: Object.freeze(['09', '20', '07']),
     });
-    if (card.status !== 'internal_active') return decline('CARD_NOT_ACTIVE');
+    if (card.status === 'closed') return decline('CARD_CLOSED');
+    if (!card.network_confirmed) return decline('CARD_NOT_NETWORK_CONFIRMED');
     if (card.frozen) return decline('CARD_FROZEN');
     if (merchantCategoryCode && card.blockedMerchantCategoryCodes.includes(merchantCategoryCode)) {
       return decline('MERCHANT_CATEGORY_BLOCKED');
@@ -798,7 +852,7 @@ export class GmmCapabilityEngine {
       components_wired: Object.freeze(wired.map(c => c.name)),
       components_activated: Object.freeze(wired.filter(c => c.activated).map(c => c.name)),
       delivery_pathway_wired: Boolean(this.deliveryPathway),
-      outgoing_capability_preserved: true,
+      outgoing_capability_preserved: 'represented_not_activated_without_bound_evidence',
       architectures: Object.freeze(['27', '19', '30', '31']),
     });
   }
@@ -890,8 +944,8 @@ export class GmmCapabilityEngine {
         : 'recorded_in_ledger_account_awaiting_bound_evidence_until_superwoman_sends_or_chooses',
       credited, spendable: credited,
       controls: 'superwoman_controls_everything',
-      funders: 'stations_are_the_funders',
-      paymentProcessor: 'gmm_after_funders_give_it_to_gmm_architecture_02',
+      funders: 'worker_arms_bring_revenue_back_to_gmm',
+      paymentProcessor: 'none_no_processor_gmm_decides_architecture_02',
       capability: 'performed_inside_gmm',
       architectures: Object.freeze(['15', '07', '06', '02', '31']),
     });
@@ -901,8 +955,10 @@ export class GmmCapabilityEngine {
   }
 
   /**
-   * The one simple thing: transfer. Superwoman decides, GMM processes
-   * (02), out door is already a capability. No unused architecture and
+   * The one simple thing: transfer. Superwoman decides, GMM decides
+   * inside (02, no processor), Welcome is in the pathway out, and
+   * the out door is represented until bound recognition evidence.
+   * No unused architecture and
    * no identity-crisis gate blocks this path; only real fields, funds,
    * consent, and (external) a wired pathway + evidence after dispatch.
    */
@@ -918,8 +974,11 @@ export class GmmCapabilityEngine {
     return Object.freeze({
       ...result,
       decision: 'superwoman_sends_when_she_wants',
-      paymentProcessor: 'gmm_inside_architecture_02',
-      outDoor: 'already_a_capability',
+      paymentProcessor: 'none_no_processor_gmm_decides_architecture_02',
+      rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+      outDoor: destination?.kind === 'gmm_internal'
+        ? 'internal_ledger_door'
+        : 'represented_not_recognized_or_activated_without_bound_evidence',
       unusedArchitecturesBlockTransfer: false,
       unused_architectures: audit.unused_architectures,
       configurationRule: audit.rule,
@@ -941,7 +1000,7 @@ export class GmmCapabilityEngine {
         architecture: '02', performed_inside_gmm: true,
         orchestration_owner: 'gmm_superwoman_capability_engine',
         decision_authority: 'gmm_capability_engine', balance_truth: 'gmm_ledger',
-        source_role: 'capability_source_destination_pathway_execute_bound_instruction_return_evidence_only',
+        destination_role: 'destination_only_never_decides_or_settles_alone',
         source_can_authorize: false, source_can_settle_alone: false,
         third_party_fallback_dependence: false,
       }),
@@ -951,7 +1010,14 @@ export class GmmCapabilityEngine {
         credential_retrieval: 'workload_identity_authenticated_expiry_capped_rotated',
         static_credential_config: 'rejected', values_exposed: false,
       }),
-      outgoing_capability_preserved: true,
+      outgoing_capability_preserved: 'represented_not_activated_without_bound_evidence',
+      rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+      registries: Object.freeze({
+        architectures_total: 31,
+        bank_capabilities_total: 120,
+        welcome_modules_total: 92,
+        counts_summed: false,
+      }),
       simpleModel: simpleModelReport({
         at: this.clock(),
         configuredArchitectures: [...this.configuredArchitectures],

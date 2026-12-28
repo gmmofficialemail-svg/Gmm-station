@@ -231,8 +231,14 @@ test('provider reconciliation refuses transfers without a provider reference and
   }, recipientVerifier:async()=>({verified:true,institutionReference:'external_account_123'}), authorizationPolicy:async()=>({approved:true,mandateReference:'mandate'}) });
   const created = await transfers.create({ ownerId:'owner', sourceAccountId:'source', destinationToken:'dest', amountMinor:100, idempotencyKey:'ambiguous-no-ref' });
   const result = await transfers.move(created.id);
-  assert.equal(result.state, 'failed'); // plain failed, no ambiguous loop
-  const rec = await transfers.reconcileFromProvider(created.id); assert.equal(rec.providerReference, null); // no fabricated reference
+  // Dispatch threw: outcome unknown, never plain failed. The
+  // reservation stays held; releasing/retrying could send twice.
+  assert.equal(result.state, 'ambiguous');
+  assert.equal(result.providerReference, null);
+  assert.equal((await ledger.balance('source')).reservedMinor, 100);
+  const rec = await transfers.reconcileFromProvider(created.id);
+  assert.equal(rec.state, 'ambiguous'); // nothing to reconcile, no retry
+  assert.equal(rec.providerReference, null); // no fabricated reference
   assert.equal(submits, 1);
 });
 

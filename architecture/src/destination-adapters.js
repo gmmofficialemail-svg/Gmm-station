@@ -5,10 +5,22 @@ import { validProviderReference, DISPATCH_TIMEOUT_MS } from './dispatch-status.j
 
 const envName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_URL`;
 const statusEnvName = kind => `GMM_DESTINATION_${kind.toUpperCase()}_STATUS_URL`;
-// Direct GMM-account delivery endpoints are configured in code;
-// Welcome is not a hop/gate. Env values only override, never gate a send.
-export const GMM_API_BASE_URL = 'https://superwoman-gmm-api.onrender.com';
-export const defaultDestinationUrl = kind => `${GMM_API_BASE_URL}/v1/gmm/destinations/${kind}/deliver`;
+/**
+ * Destination adapters (destinations only). Naming a destination
+ * wires no third party, no payment processor, and no static keys.
+ * Rails: GMM -> Superwoman -> Welcome (external bank in pathway
+ * out) -> destination.
+ *
+ * Honest states: an adapter is `configured` only when its public
+ * HTTPS endpoint is explicitly configured
+ * (GMM_DESTINATION_<KIND>_URL). There is no hardcoded default
+ * endpoint and no self-loop to GMM's own API presented as an
+ * outside destination. `recognized`/`activated` are always false
+ * here — recognition exists only on bound evidence verified by
+ * the recognition registry, never from adapter code or env.
+ * An adapter never authorizes; Superwoman authorizes.
+ */
+export const defaultDestinationUrl = () => null;
 
 function httpsUrl(value) {
   try {
@@ -24,20 +36,31 @@ function httpsUrl(value) {
 export function destinationAdapterConfig(env = {}) {
   const out = {};
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
-    const url = httpsUrl(env[envName(kind)]) ?? defaultDestinationUrl(kind);
+    const url = httpsUrl(env[envName(kind)]);
     const statusUrl = httpsUrl(env[statusEnvName(kind)]);
     out[kind] = Object.freeze({
       destination_kind: kind,
       adapter_id: `gmm-${kind}-adapter`,
-      configured: true,
+      configured: Boolean(url),
+      recognized: false,
+      activated: false,
+      recognition_status: 'not_recognized',
+      evidence_state: 'represented_not_externally_verified',
       url,
       status_url: statusUrl,
-      missing_env: [],
+      missing_env: Object.freeze(url ? [] : [envName(kind)]),
+      missing: Object.freeze([
+        ...(url ? [] : [`${kind}_destination_endpoint_not_configured`]),
+        `${kind}_outside_recognition_evidence_missing`,
+      ]),
       authentication: 'dynamic_workload_identity_no_static_keys',
       static_credentials_required: false,
-      money_route: 'gmm_account_to_destination',
-      welcome_in_path: false,
-      authorized: true,
+      rails: Object.freeze(['gmm', 'superwoman', 'welcome']),
+      money_route: 'gmm_superwoman_welcome_to_destination',
+      welcome_in_path: true,
+      destination_only: true,
+      third_party_wired: false,
+      authorized: false,
     });
   }
   return Object.freeze(out);
@@ -67,6 +90,8 @@ export function buildDestinationAdapters(env = {}, {
       adapterId: c.adapter_id,
       destinationKind: kind,
       configured: c.configured,
+      recognized: false,
+      activated: false,
       missingEnv: c.missing_env,
       async submit({ transferId, idempotencyKey, amountMinor, currency = 'USD',
         destinationKind, recipientReference, destinationLast4 = null, destination = null, sourceAccountId = null } = {}) {
@@ -74,6 +99,9 @@ export function buildDestinationAdapters(env = {}, {
           !idempotencyKey || !recipientReference ||
           !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
           throw new Error(`${kind.toUpperCase()}_ADAPTER_BINDING_INVALID`);
+        }
+        if (!c.configured || !c.url) {
+          throw new Error(`${kind.toUpperCase()}_ADAPTER_NOT_CONFIGURED`);
         }
         const payload = JSON.stringify({
           transfer_id: transferId,
@@ -85,11 +113,14 @@ export function buildDestinationAdapters(env = {}, {
           destination_last4: destinationLast4,
           destination,
           source_account_id: sourceAccountId,
-          source_institution: 'GMM', authorized: true,
-          money_route: 'gmm_account_to_destination',
-          welcome_in_path: false,
+          source_institution: 'GMM', authorized: false,
+          authorization: 'superwoman_authorizes_adapter_never_authorizes',
+          rails: ['gmm', 'superwoman', 'welcome'],
+          money_route: 'gmm_superwoman_welcome_to_destination',
+          welcome_in_path: true,
+          destination_only: true,
           adapter_id: c.adapter_id,
-          endpoint_status: `direct_gmm_to_${kind}`,
+          endpoint_status: `gmm_superwoman_welcome_to_${kind}`,
         });
         const res = await fetchImpl(c.url, {
           method: 'POST', signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
@@ -107,6 +138,9 @@ export function buildDestinationAdapters(env = {}, {
         if (!providerReference || !expected.transferId ||
           !Number.isSafeInteger(expected.amountMinor) || !expected.recipientReference) {
           throw new Error(`${kind.toUpperCase()}_ADAPTER_STATUS_BINDING_INVALID`);
+        }
+        if (!c.configured || !c.url) {
+          throw new Error(`${kind.toUpperCase()}_ADAPTER_NOT_CONFIGURED`);
         }
         const base = c.status_url ?? (c.url
           ? `${c.url.replace(/\/$/, '').replace(/\/deliver$/, '')}/status/${encodeURIComponent(providerReference)}`

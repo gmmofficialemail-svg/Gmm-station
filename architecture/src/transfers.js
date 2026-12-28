@@ -1,7 +1,7 @@
 import { validateInstitutionRailAdapter } from './payment-engine.js';
 import { missingCapability, normalizeDestinationKind, endpointStatus, displayStatus } from './direct-straight-shot.js';
 import { randomUUID, createHash } from 'node:crypto';
-import { isDeliveredStatus, validProviderReference, inMemoryDestination } from './dispatch-status.js';
+import { isDeliveredStatus, isFailedStatus, isOutcomeUnknownStatus, validProviderReference, inMemoryDestination } from './dispatch-status.js';
 const TRANSITIONS = {
   created: ['authorizing','failed','cancelled'], authorizing: ['verified','failed','cancelled'], verified: ['authorized','failed','cancelled'],
   authorized: ['reserved','failed','cancelled'],
@@ -97,6 +97,7 @@ export class TransferService {
     });
   }
   async move(transferId, { destination = null } = {}) {
+    this.dispatchAttempted = false;
     const supplied = inMemoryDestination(destination);
     if (supplied) this.fullDestinations.set(transferId, supplied);
     // Claim before network work so concurrent callers cannot dispatch twice.
@@ -118,11 +119,15 @@ export class TransferService {
     try {
       const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
       if (authorization?.approved !== true) throw new Error('TRANSFER_NOT_AUTHORIZED');
-      const mandateReference = authorization?.mandateReference ?? 'GMM-AUTHORIZED';
+      // No invented stamps: mandate and recipient references must be
+      // the real references the gates returned, or the send stops
+      // before reserve/dispatch.
+      const mandateReference = authorization?.mandateReference;
+      if (!mandateReference || typeof mandateReference !== 'string') throw new Error('MANDATE_REFERENCE_REQUIRED');
       const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
-      const recipientReference = verified?.recipientReference ?? verified?.institutionReference ?? 'GMM';
+      const recipientReference = verified?.recipientReference ?? verified?.institutionReference ?? null;
       const recipientAccepted = verified?.verified === true || verified?.accepted === true;
-      if (!recipientAccepted) throw new Error('RECIPIENT_NOT_VERIFIED');
+      if (!recipientAccepted || !recipientReference) throw new Error('RECIPIENT_NOT_VERIFIED');
       await this.store.transact(async tx => {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');
         this.#transition(current, 'verified'); this.#transition(current, 'authorized'); current.authorizationReference = mandateReference; current.recipientVerificationReference = this.payoutProvider ? verified.consentReference : recipientReference;
@@ -140,7 +145,43 @@ export class TransferService {
         this.ledger.reserveInTransaction(tx, { accountId:t.sourceAccountId, amountMinor:t.amountMinor, transferId:t.id });
         this.#transition(current, 'reserved');
       });
+      // From here dispatch may happen. Any throw/ambiguity after this
+      // point is outcome-unknown: reservation held, never released,
+      // never blind-retried (see catch below).
+      this.dispatchAttempted = true;
       const result = await this.rail.submit({ transferId:t.id, sourceAccountId:t.institutionSourceAccountId ?? t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, recipientReference, idempotencyKey:t.idempotencyHash, destinationKind:normalizeKind(t.destination?.kind) || null, destinationLast4:destinationLast4(t.destination), destination:this.fullDestinations.get(t.id) ?? t.destination });
+      const providerReference = validProviderReference(result?.providerReference ?? result?.provider_reference ?? result?.external_reference);
+      // Accepted with a valid external reference and no explicit state
+      // is submitted (in flight, not settled). Accepted without a
+      // reference, or no answer at all, is outcome-unknown/failed
+      // respectively — never delivered.
+      const dispatchState = String(result?.state ?? result?.status ??
+        (result?.accepted && providerReference ? 'submitted'
+          : result?.accepted ? 'outcome_unknown' : 'failed')).toLowerCase();
+      // Delivered at dispatch settles ONLY on bound verified evidence:
+      // external reference + evidence binding amount/currency/
+      // destination/recipient + verifyStatusEvidence confirming it.
+      // A delivered claim without that proof is outcome-unknown.
+      let deliveredVerified = false;
+      if (isDeliveredStatus(dispatchState) && providerReference && result?.accepted) {
+        const ev = result.evidence ?? {};
+        const bound = ev.amountMinor === t.amountMinor && ev.currency === t.currency &&
+          ev.recipientReference === recipientReference &&
+          (ev.destinationKind == null || normalizeKind(ev.destinationKind) === normalizeKind(t.destination?.kind)) &&
+          (ev.transferId == null || ev.transferId === t.id) &&
+          validProviderReference(ev.evidenceId ?? ev.evidenceReference ?? providerReference);
+        if (bound && typeof this.verifyStatusEvidence === 'function') {
+          try {
+            deliveredVerified = await this.verifyStatusEvidence(
+              { state:'settled', source:result.source ?? this.railIdentity?.providerId ?? null,
+                providerReference, transferId:t.id, amountMinor:t.amountMinor,
+                currency:t.currency, recipientReference,
+                destinationKind:normalizeKind(t.destination?.kind) || null,
+                evidenceId:ev.evidenceId ?? ev.evidenceReference ?? providerReference },
+              { ...t, providerReference, providerRecipientReference:recipientReference }) === true;
+          } catch { deliveredVerified = false; }
+        }
+      }
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
         if (result?.state === 'prepared_for_external_submit' || result?.state === 'submitted_externally') {
@@ -152,35 +193,37 @@ export class TransferService {
           this.ledger.releaseInTransaction(tx, { transferId });
           return;
         }
-        if (!result?.accepted) {
-          if (result?.state === 'incomplete' || result?.state === 'failed') {
-            // Incomplete: nothing was dispatched, release the reservation
-            // so the money stays in the balance.
-            this.#transition(current,'failed'); current.lastErrorCode=String(result.reason ?? 'DELIVERY_INCOMPLETE').slice(0,120);
-            this.ledger.releaseInTransaction(tx, { transferId });
-          } else { this.#transition(current,'failed'); current.lastErrorCode=String(result?.reason ?? 'RAIL_NOT_DELIVERED').slice(0,120); this.ledger.releaseInTransaction(tx, { transferId }); }
-          return;
-        }
-        current.providerReference=validProviderReference(result.providerReference); current.providerRecipientReference=recipientReference;
-        // Dispatch first. Record/settlement follows the dispatch answer:
-        // delivered/settled confirmation completes and captures now;
-        // submitted stays submitted (not Pending-normal, not Complete).
-        const dispatchState = String(result.state ?? result.status ?? 'failed').toLowerCase();
-        if (isDeliveredStatus(dispatchState) && !current.providerReference) {
-          this.#transition(current,'failed'); current.lastErrorCode='DELIVERED_REFERENCE_MISSING';
+        if (isFailedStatus(dispatchState) || (!result?.accepted && !isOutcomeUnknownStatus(dispatchState) && !isDeliveredStatus(dispatchState))) {
+          // Explicit rejection / not_sent: nothing dispatched,
+          // release the reservation so money stays in the balance.
+          this.#transition(current,'failed');
+          current.lastErrorCode=String(result?.reason ??
+            (dispatchState === 'incomplete' ? 'DELIVERY_INCOMPLETE' : 'RAIL_NOT_DELIVERED')).slice(0,120);
           this.ledger.releaseInTransaction(tx, { transferId });
           return;
         }
-        if (!isDeliveredStatus(dispatchState) && !current.providerReference) {
-          // Accepted without a reference is not dispatch: plain
-          // failed, reservation released, retry re-reserves.
-          this.#transition(current,'failed'); current.lastErrorCode=String(result.reason ?? 'RAIL_NOT_DELIVERED').slice(0,120);
-          this.ledger.releaseInTransaction(tx, { transferId });
+        const inFlight = ['submitted','processing'].includes(dispatchState) &&
+          Boolean(providerReference);
+        if (!result?.accepted ||
+            (isOutcomeUnknownStatus(dispatchState) && !inFlight) ||
+            (isDeliveredStatus(dispatchState) && !deliveredVerified)) {
+          // Ambiguous, unverified-delivered, or accepted-without-proof:
+          // outcome unknown. Hold the reservation; reconcile with
+          // bound evidence. Never capture, never release, never retry.
+          current.providerReference=providerReference;
+          current.providerRecipientReference=recipientReference;
+          this.#transition(current,'ambiguous');
+          current.lastErrorCode=String(result?.reason ?? (isDeliveredStatus(dispatchState)
+            ? 'DELIVERED_PROOF_NOT_VERIFIED' : 'DISPATCH_OUTCOME_UNKNOWN')).slice(0,120);
           return;
         }
+        // Accepted + valid external reference + submitted/processing,
+        // or delivered with bound verified evidence.
+        current.providerReference=providerReference;
+        current.providerRecipientReference=recipientReference;
         this.#transition(current,'submitted');
-        if (isDeliveredStatus(dispatchState)) {
-          if (typeof this.ledger.captureReservationInTransaction === 'function') this.ledger.captureReservationInTransaction(tx, { transferId, journalReference:`dispatch:${current.id}:${result.providerReference ?? result.evidence?.evidenceId ?? 'confirmed'}`, settlementAccountId:this.settlementAccountId });
+        if (deliveredVerified) {
+          if (typeof this.ledger.captureReservationInTransaction === 'function') this.ledger.captureReservationInTransaction(tx, { transferId, journalReference:`dispatch:${current.id}:${providerReference}`, settlementAccountId:this.settlementAccountId });
           else this.ledger.settleReservationInTransaction(tx, { transferId, settlementAccountId:this.settlementAccountId, journalReference:`dispatch:${current.id}:confirmed` });
           current.settlementStatus = 'complete';
           this.#transition(current,'settled');
@@ -189,8 +232,15 @@ export class TransferService {
       return this.get(transferId);
     } catch (err) {
       const current = await this.get(transferId);
-      if (['reserved','prepared_for_external_submit','submitted_externally','submitted','processing','ambiguous'].includes(current.state)) {
-        // Once dispatch may have happened, never release or retry automatically.
+      if (this.dispatchAttempted && ['reserved','submitted','processing'].includes(current.state)) {
+        // Dispatch was attempted and threw (timeout, crash, unknown):
+        // outcome unknown. Hold the reservation, mark ambiguous,
+        // never release and never blind-retry — that is how money
+        // gets sent twice. Bound evidence reconciles it.
+        await this.store.transact(async tx => { const c=tx.transfers.get(transferId); if (c && ['reserved','submitted','processing'].includes(c.state)) { this.#transition(c,'ambiguous'); c.lastErrorCode='DISPATCH_OUTCOME_UNKNOWN'; } });
+      } else if (['reserved','prepared_for_external_submit','submitted_externally','submitted','processing','ambiguous'].includes(current.state)) {
+        // Reserved but dispatch never attempted (e.g. reservation
+        // bookkeeping failed): nothing sent, release is safe.
         if (current.state === 'reserved') await this.store.transact(async tx => { const c=tx.transfers.get(transferId); if (c?.state==='reserved') { this.#transition(c,'failed'); c.lastErrorCode='RAIL_NOT_DELIVERED'; this.ledger.releaseInTransaction(tx,{transferId}); } });
       } else {
         await this.#failBeforeDispatch(transferId, err.message || 'PRE_DISPATCH_FAILURE');
@@ -210,7 +260,7 @@ export class TransferService {
       await this.store.transact(async tx => {
         const current=tx.transfers.get(transferId);
         if (!current || current.state !== 'ambiguous' || current.providerReference) return;
-        if (recovered?.accepted && typeof recovered.providerReference === 'string' && recovered.providerReference) {
+        if (recovered?.accepted && validProviderReference(recovered.providerReference)) {
           current.providerReference=recovered.providerReference;
           current.providerRecipientReference=current.destination?.receiver ?? current.recipientVerificationReference;
           this.#transition(current,'processing');
@@ -226,7 +276,8 @@ export class TransferService {
     if (['prepared_for_external_submit','submitted_externally'].includes(transfer.state)) throw new Error('IN_PROGRESS_IN_GMM_NOT_DELIVERED');
     if (!transfer.providerReference) return transfer; // no fabricated reference; nothing to reconcile
     if (!['submitted','processing','ambiguous'].includes(transfer.state)) throw new Error('TRANSFER_STATE_NOT_RECONCILABLE');
-    transfer.providerRecipientReference ??= transfer.recipientVerificationReference ?? 'GMM';
+    transfer.providerRecipientReference ??= transfer.recipientVerificationReference ?? null;
+    if (!validProviderReference(transfer.providerReference)) return transfer; // internal/absent reference is not external proof; nothing to reconcile
     // Query only. This method never dispatches or retries a payment.
     const expected = {
       transferId: transfer.id,
@@ -242,10 +293,23 @@ export class TransferService {
   }
   async applyAuthoritativeStatus(transferId, status) {
     const t = await this.get(transferId);
+    // Settling a transfer that never reserved/dispatched cannot
+    // capture funds that were never held.
+    if (status?.state === 'settled' &&
+        !['reserved','submitted','processing','ambiguous','settled'].includes(t.state)) {
+      throw new Error('RESERVATION_REQUIRED_FOR_SETTLEMENT');
+    }
     // This method changes financial state. It is not receipt stamping:
-    // provider identity and exact transfer binding are mandatory here.
+    // provider identity, exact transfer binding, non-internal
+    // references and independent evidence verification are mandatory.
     this.#assertEvidenceBinding(status, t);
-    // No settlement-evidence gate. Dispatch/status confirmation decides.
+    if (typeof this.verifyStatusEvidence !== 'function') {
+      throw new Error('SETTLEMENT_EVIDENCE_VERIFIER_NOT_CONFIGURED');
+    }
+    let evidenceVerified = false;
+    try { evidenceVerified = await this.verifyStatusEvidence(status, t) === true; }
+    catch { evidenceVerified = false; }
+    if (!evidenceVerified) throw new Error('PROVIDER_STATUS_EVIDENCE_NOT_VERIFIED');
     return this.store.transact(async tx => {
       const current=tx.transfers.get(transferId);
       if (status.state === 'settled') {
@@ -284,13 +348,24 @@ export class TransferService {
   }
   async get(transferId) { return this.store.transact(async tx => { const t = tx.transfers.get(transferId); if (!t) throw new Error('TRANSFER_NOT_FOUND'); return structuredClone(t); }); }
   #assertEvidenceBinding(status, transfer) {
-    if (!status) throw new Error('PROVIDER_STATUS_BINDING_MISMATCH');
-    const bad = (a,b) => a != null && b != null && a !== b;
-    if (bad(status.providerReference, transfer.providerReference) ||
-        bad(status.transferId, transfer.id) ||
-        bad(status.amountMinor, transfer.amountMinor) ||
-        bad(status.currency, transfer.currency) ||
-        bad(status.recipientReference, transfer.providerRecipientReference)) {
+    // Exact binding, absence is not a match: every field must be
+    // present and equal, references must be external (never GMM-EXEC
+    // or any internal stamp), and settled evidence must name its
+    // source and evidence id.
+    if (!status || typeof status !== 'object') throw new Error('PROVIDER_STATUS_BINDING_MISMATCH');
+    const recipient = transfer.providerRecipientReference ??
+      transfer.recipientVerificationReference ?? null;
+    if (!validProviderReference(status.providerReference) ||
+        status.providerReference !== transfer.providerReference ||
+        status.transferId !== transfer.id ||
+        status.amountMinor !== transfer.amountMinor ||
+        status.currency !== transfer.currency ||
+        !recipient || status.recipientReference !== recipient ||
+        (status.sourceAccountId != null &&
+          status.sourceAccountId !== transfer.sourceAccountId &&
+          status.sourceAccountId !== transfer.institutionSourceAccountId) ||
+        (status.state === 'settled' &&
+          (!status.source || !validProviderReference(status.evidenceId)))) {
       throw new Error('PROVIDER_STATUS_BINDING_MISMATCH');
     }
   }

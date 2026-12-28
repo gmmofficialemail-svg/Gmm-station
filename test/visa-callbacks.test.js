@@ -82,7 +82,7 @@ test('encrypted payload without MLE key fails plain', () => {
       store: [], save: () => {}, env: {},
     });
   assert.strictEqual(r.http, 503);
-  assert.strictEqual(r.payload.error, 'MLE_NOT_CONFIGURED');
+  assert.strictEqual(r.payload.error, 'VISA_CALLBACK_SECRET_NOT_CONFIGURED');
 });
 
 test('readiness requires station auth, shows config slots', async () => {
@@ -92,6 +92,29 @@ test('readiness requires station auth, shows config slots', async () => {
     headers: { Authorization: 'Bearer ' + process.env.GMM_WORKLOAD_IDENTITY } });
   assert.strictEqual(ok.status, 200);
   const json = await ok.json();
-  assert.strictEqual(json.visa.product, 'VisaNet Connect - Issuing');
+  assert.strictEqual(json.visa.product, 'Welcome/GMM card slots (Visa application waiting)');
+  assert.strictEqual(json.visa.visa_application_status, 'waiting_decision');
   assert.strictEqual(json.visa.secrets_in_code, false);
+});
+
+test('returns/unknown cards never credit or drive clearing negative', () => {
+  const checking = { id: 'checking', balance_minor: 1000 };
+  const clearing = { id: 'visa-clearing', balance_minor: 0 };
+  const store = [];
+  for (const event of ['returns', 'completions', 'inquiries',
+    'adjustments', 'authorizations']) {
+    const r = handleVisaCallback(event, {
+      transaction_id: 'unknown-' + event, amount_minor: 999999,
+      card_last4: '9999', currency: 'USD'
+    }, { 'x-visa-callback-secret': 's' }, {
+      checking: () => checking, clearing: () => clearing,
+      store, save: () => {}, env: { GMM_VISA_CALLBACK_SECRET: 's' }
+    });
+    assert.strictEqual(r.payload.approved, false);
+    assert.strictEqual(r.payload.credited_minor, 0);
+    assert.strictEqual(r.payload.clearing_touched, false);
+  }
+  assert.strictEqual(checking.balance_minor, 1000);
+  assert.strictEqual(clearing.balance_minor, 0);
+  assert.strictEqual(store.length, 0);
 });

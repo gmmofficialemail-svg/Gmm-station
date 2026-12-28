@@ -1,33 +1,17 @@
 'use strict';
 /*
- * GMM 4-card program lifecycle architecture (issuer: GMM;
- * authorization: Superwoman; BIN authority: Visa).
- *
- * Stages, in order:
- *   Architecture ready (Design) -> Issuer authorization ->
- *   BIN assignment -> Production credentials -> Card provisioning ->
- *   Wallet enrollment -> Live spend test -> Production live
- *
- * This is the lifecycle Lilith supplied: it tracks each stage as
- * ready / pending / complete / blocked and holds exactly four
- * card slots, a Google Pay wallet-enrollment slot per card, a
- * live-spend-test record slot, and signed-webhook security with
- * replay protection.
- *
- * Honesty: architecture ready is not issuer authorization. Until
- * Visa authorizes the issuer, assigns the production BIN, and
- * production credentials are configured, the program is awaiting
- * issuer authorization, actual BIN assignment is pending, stand-in
- * integration cards are not spendable on the network, and nothing
- * here claims activation or spendability. Production values swap
- * in by environment configuration only - no rebuild.
- *
- * Card safety: slots store card id + last4 + fingerprint only.
- * Full PAN/CVV are returned once at provisioning (by
- * card-issuing.js) and never persisted or logged here.
- */
+ * Welcome/GMM four-card-slot lifecycle. Exactly four slots drawing
+ * on shared Welcome/GMM Checking (no per-card balance; $150,000
+ * per-card limits and a NOT_ACTIVE sponsor credit limit are limits,
+ * never balances). The Visa application is waiting for Visa's
+ * decision: provisioning, wallet/Google enrollment, live spend and
+ * production-live are all blocked, env values are never issuer/BIN
+ * evidence, and stored status/token claims are never counted as
+ * production or enrolled. No PAN/CVV is generated or returned.
+ *//* (see header: fail-closed while Visa decision waits) */
 const crypto = require('node:crypto');
-const { binAuthorityConfig } = require('./bin-authority.js');
+const { binAuthorityConfig, WELCOME_GMM_CARD_PROGRAM } =
+  require('./bin-authority.js');
 const { cardIssuingConfig, issueVirtualCard, maskedCard } =
   require('./card-issuing.js');
 const { ensureEnrollment, enrollmentView } =
@@ -66,16 +50,22 @@ function emptySlot(slot) {
     slot, status: 'empty', card_id: null, card_last4: null,
     card_fingerprint: null, bin: null, bin_assigned: false,
     wallet_enrollment: {
-      provider: 'google_pay', status: 'slot_ready',
+      provider: 'google_pay',
+      status: 'blocked_pending_visa_decision',
       token_reference: null, enrolled_at: null,
     },
+    limits: {
+      per_transaction_minor: WELCOME_GMM_CARD_PROGRAM
+        .per_card_per_transaction_limit_minor,
+      daily_minor: WELCOME_GMM_CARD_PROGRAM
+        .per_card_daily_limit_minor },
+    limits_are_balances: false,
+    balance_minor: null,
     provisioned_at: null, updated_at: null,
   };
 }
 
-/* Program state lives in collections.card_program (persisted by
- * the caller) as a one-item array collection, matching every
- * other station collection. Exactly four slots, always. */
+/* (see header: fail-closed while Visa decision waits) */
 function ensureCardProgram(collections) {
   if (!Array.isArray(collections.card_program)) {
     collections.card_program = [];
@@ -109,17 +99,27 @@ function slotView(slot, cards, env) {
     ? cards.find((c) => c.id === slot.card_id) : null;
   return {
     slot: slot.slot,
-    status: slot.status,
+    // Stored provisioned/enrolled claims are not evidence while
+    // Visa's decision is waiting.
+    status: slot.card_id
+      ? 'blocked_pending_visa_decision' : 'empty',
     card: card ? maskedCard(card, env) : null,
     card_last4: slot.card_last4,
-    bin: slot.bin,
-    bin_assigned: !!slot.bin_assigned,
-    // A stand-in slot is an integration card, never spendable.
-    spendable_on_network: !!(card &&
-      cardIssuingConfig(env).spendable_on_network &&
-      card.bin_assigned),
-    wallet_enrollment: { ...slot.wallet_enrollment },
-    provisioned_at: slot.provisioned_at,
+    bin: null,
+    bin_assigned: false,
+    spendable_on_network: false,
+    limits: slot.limits || {
+      per_transaction_minor: WELCOME_GMM_CARD_PROGRAM
+        .per_card_per_transaction_limit_minor,
+      daily_minor: WELCOME_GMM_CARD_PROGRAM
+        .per_card_daily_limit_minor },
+    limits_are_balances: false,
+    balance_minor: null,
+    wallet_enrollment: {
+      provider: 'google_pay',
+      status: 'blocked_pending_visa_decision',
+      token_reference: null, enrolled_at: null },
+    provisioned_at: null,
     updated_at: slot.updated_at,
   };
 }
@@ -131,11 +131,8 @@ function cardProgramLifecycle({ program, cards = [],
   const slots = program && Array.isArray(program.slots)
     ? program.slots : [];
   const filled = slots.filter((s) => s.card_id);
-  const productionCards = filled.filter((s) => s.bin_assigned);
-  const enrolled = slots.filter((s) =>
-    s.wallet_enrollment &&
-    s.wallet_enrollment.status === 'enrolled' &&
-    s.wallet_enrollment.token_reference);
+  const productionCards = [];
+  const enrolled = [];
   // A configured reference is not an issuer approval. No independent
   // Visa/sponsor evidence verifier is wired into this lifecycle yet.
   const issuerComplete = false;
@@ -143,12 +140,12 @@ function cardProgramLifecycle({ program, cards = [],
   // Configured credential-shaped values are not evidence that Visa has
   // provisioned/activated the issuer connection. No live adapter is wired.
   const credentialsComplete = false;
-  const productionReady = authority.production_readiness.ready;
+  const productionReady = false;
   const provisioningComplete =
     productionCards.length === PROGRAM_CARD_COUNT;
   const walletComplete = enrolled.length === PROGRAM_CARD_COUNT;
   const test = program ? program.live_spend_test : null;
-  const testComplete = !!(test && test.result === 'approved');
+  const testComplete = false;
   const productionLive = issuerComplete && binComplete &&
     credentialsComplete && provisioningComplete && walletComplete &&
     testComplete;
@@ -184,7 +181,7 @@ function cardProgramLifecycle({ program, cards = [],
       ? stage('production_credentials', 'complete',
           'Production credential slots configured.')
       : stage('production_credentials',
-          binComplete ? 'ready' : 'pending',
+          'pending',
           'Production credentials pending: ' +
           authority.production_readiness.missing.join(', ') + '.'),
     provisioningComplete
@@ -192,31 +189,25 @@ function cardProgramLifecycle({ program, cards = [],
           'All four cards provisioned on the assigned BIN.')
       : filled.length === PROGRAM_CARD_COUNT
         ? stage('card_provisioning', 'pending',
-            'Four integration cards provisioned on the stand-in; ' +
-            'they reissue on the assigned BIN at production swap.')
-        : stage('card_provisioning', 'ready',
-            filled.length + ' of 4 card slots provisioned' +
+            'Stored slot records are not issued cards; provisioning ' +
+            'is blocked while the Visa application is waiting.')
+        : stage('card_provisioning', 'blocked',
+            filled.length + ' of 4 card slots have stored records; ' +
+            'none is an issued card' +
             (productionReady
               ? ' on the assigned BIN.'
               : ' as integration cards on the stand-in.')),
     walletComplete
       ? stage('wallet_enrollment', 'complete',
           'All four cards enrolled in Google Pay.')
-      : provisioningComplete && issuing.google_pay.issuer_id_configured
-        ? stage('wallet_enrollment', 'ready',
-            enrolled.length + ' of 4 cards enrolled in Google Pay.')
-        : stage('wallet_enrollment', 'blocked',
-            'Google Pay enrollment slot ready; enrollment needs ' +
-            'production cards and the Google Pay issuer id.',
-            provisioningComplete
-              ? 'google_pay_issuer_id' : 'card_provisioning'),
+      : stage('wallet_enrollment', 'blocked',
+            'Google Pay enrollment is blocked while the Visa ' +
+            'application is waiting.',
+            'issuer_authorization'),
     testComplete
       ? stage('live_spend_test', 'complete',
           'Live spend test approved and recorded.')
-      : walletComplete && productionReady
-        ? stage('live_spend_test', 'ready',
-            'Run one live spend and record its approved result.')
-        : stage('live_spend_test', 'blocked',
+      : stage('live_spend_test', 'blocked',
             'No live spend test yet; it runs only on production ' +
             'cards after wallet enrollment.',
             'wallet_enrollment'),
@@ -235,10 +226,14 @@ function cardProgramLifecycle({ program, cards = [],
 
   return {
     program: 'gmm_four_card_program',
-    issuer: 'GMM',
+    issuer: 'Welcome/GMM',
+    external_issuer_api: false,
+    card_program: WELCOME_GMM_CARD_PROGRAM,
+    visa_application_status: 'waiting_decision',
+    env_is_issuer_or_bin_evidence: false,
     authorization_engine: 'superwoman',
     bin_authority: 'Visa',
-    product: 'VisaNet Connect - Issuing',
+    product: 'Welcome/GMM card slots (Visa application waiting)',
     project: 'Gmm',
     card_count: PROGRAM_CARD_COUNT,
     stages,
@@ -268,7 +263,7 @@ function cardProgramLifecycle({ program, cards = [],
     live_spend_test: test
       ? { ...test } : { status: 'not_run', result: null },
     webhook_security: {
-      signed_webhook_verification_slot: 'ready',
+      signed_webhook_verification_slot: 'blocked_pending_visa_decision',
       secret_configured: has(env, 'GMM_CARD_WEBHOOK_SECRET'),
       signature_header: 'x-gmm-signature',
       signature_format: 'sha256=<hmac-sha256 hex of raw body>',
@@ -299,8 +294,10 @@ function cardProgramLifecycle({ program, cards = [],
       visa_readiness: 'GET /visa/readiness',
     },
     production_swap: {
-      rebuild_required: false,
-      code_change_required: false,
+      available: false,
+      env_swap_activates: false,
+      rebuild_required: true,
+      code_change_required: true,
       set_environment: [...LIFECYCLE_ENV],
     },
     awaiting_issuer_authorization: !issuerComplete,
@@ -326,15 +323,13 @@ function cardProgramLifecycle({ program, cards = [],
     active_bin_kind: authority.active_bin_kind,
     bin_assigned: binComplete,
     stand_in_cards_spendable_on_network: false,
-    spendable_on_network: productionReady,
-    production_live: productionLive,
+    spendable_on_network: false,
+    production_live: false,
     secrets_in_code: false,
   };
 }
 
-/* Provision one of the exactly four program cards. Issues through
- * card-issuing.js (PAN/CVV once, never persisted) and binds the
- * masked card to the next empty slot (or the named slot). */
+/* (see header: fail-closed while Visa decision waits) */
 function provisionProgramCard({ program, cards, body = {},
   env = process.env, save = () => {} }) {
   let slot = null;
@@ -357,41 +352,10 @@ function provisionProgramCard({ program, cards, body = {},
         message: 'All four GMM program card slots are filled.' } };
     }
   }
-  const issued = issueVirtualCard({ store: cards, body, env, save });
-  if (issued.http !== 201) return issued;
-  const card = cards.find((c) => c.id === issued.payload.card.id);
-  const now = new Date().toISOString();
-  slot.status = card.bin_assigned
-    ? 'provisioned_production' : 'provisioned_integration';
-  slot.card_id = card.id;
-  slot.card_last4 = card.card_last4;
-  slot.card_fingerprint = card.card_fingerprint;
-  slot.bin = card.bin;
-  slot.bin_assigned = card.bin_assigned;
-  slot.wallet_enrollment.status =
-    cardIssuingConfig(env).google_pay.issuer_id_configured
-      ? 'ready_to_provision' : 'slot_ready_issuer_id_pending';
-  slot.provisioned_at = now;
-  slot.updated_at = now;
-  save();
-  return { http: 201, payload: {
-    slot: slotView(slot, cards, env),
-    card: issued.payload.card,
-    pan_once: issued.payload.pan_once,
-    cvv_once: issued.payload.cvv_once,
-    expiration_date: issued.payload.card.expiry,
-    expiry_month: card.expiry_month,
-    expiry_year: card.expiry_year,
-    bin_assigned: issued.payload.bin_assigned,
-    spendable_on_network: issued.payload.spendable_on_network,
-    mode: issued.payload.mode,
-    lifecycle: cardProgramLifecycle({ program, cards, env }),
-  } };
+  return issueVirtualCard({ store: cards, body, env, save });
 }
 
-/* Google Pay wallet-enrollment slot for one program card. Without
- * a real token reference from Google tokenization nothing is
- * marked enrolled and no token is faked. */
+/* (see header: fail-closed while Visa decision waits) */
 function enrollProgramCardWallet({ program, cards, slotNumber,
   body = {}, env = process.env, save = () => {} }) {
   const slot = program.slots.find((s) => s.slot === slotNumber);
@@ -402,87 +366,25 @@ function enrollProgramCardWallet({ program, cards, slotNumber,
     return { http: 409, payload: { error: 'SLOT_EMPTY',
       message: 'Provision this card slot before wallet enrollment.' } };
   }
-  const issuing = cardIssuingConfig(env);
-  const tokenReference = String(body.token_reference || '').trim();
-  if (tokenReference) {
-    if (/^\d{13,19}$/.test(tokenReference.replace(/[\s-]/g, ''))) {
-      return { http: 422, payload: {
-        error: 'TOKEN_REFERENCE_INVALID',
-        message: 'Token reference must not be a card number.' } };
-    }
-    if (!issuing.spendable_on_network || !slot.bin_assigned ||
-        !issuing.google_pay.issuer_id_configured) {
-      return { http: 409, payload: {
-        error: 'WALLET_ENROLLMENT_NOT_LIVE',
-        message: 'Enrollment records only on a production card ' +
-          'with the Google Pay issuer id configured. ' +
-          'Nothing enrolled.' } };
-    }
-    slot.wallet_enrollment = {
-      provider: 'google_pay', status: 'enrolled',
-      token_reference: tokenReference.slice(0, 200),
-      enrolled_at: new Date().toISOString(),
-    };
-  } else {
-    slot.wallet_enrollment.status =
-      issuing.google_pay.issuer_id_configured
-        ? 'ready_to_provision' : 'slot_ready_issuer_id_pending';
-  }
-  slot.updated_at = new Date().toISOString();
-  save();
-  return { http: 200, payload: {
+  return { http: 409, payload: {
+    error: 'WALLET_ENROLLMENT_NOT_LIVE',
+    message: 'Google Pay enrollment is blocked while the Visa ' +
+      'application is waiting. Nothing enrolled, no token faked.',
+    visa_application_status: 'waiting_decision',
     slot: slotView(slot, cards, env),
-    wallet_enrollment: { ...slot.wallet_enrollment,
-      issuer_id_configured: issuing.google_pay.issuer_id_configured,
-      provisioned: slot.wallet_enrollment.status === 'enrolled' },
     lifecycle: cardProgramLifecycle({ program, cards, env }),
   } };
 }
 
-/* Live-spend-test record slot. Records an approved production
- * spend result; moves no money itself and refuses to record a
- * pass before production is actually configured. */
-function recordLiveSpendTest({ program, cards, body = {},
-  env = process.env, save = () => {} }) {
+/* (see header: fail-closed while Visa decision waits) */
+function recordLiveSpendTest({ env = process.env } = {}) {
   const authority = binAuthorityConfig(env);
-  if (!authority.production_readiness.ready) {
-    return { http: 409, payload: {
-      error: 'LIVE_SPEND_TEST_BLOCKED',
-      message: 'Live spend test runs only after issuer ' +
-        'authorization, Visa BIN assignment, and production ' +
-        'credentials. Nothing recorded as passed.',
-      missing: authority.production_readiness.missing } };
-  }
-  const slotNumber = body.slot;
-  const slot = program.slots.find((s) => s.slot === slotNumber);
-  if (!slot || !slot.card_id || !slot.bin_assigned) {
-    return { http: 422, payload: { error: 'SLOT_NOT_PRODUCTION',
-      message: 'Name a provisioned production card slot, 1 to 4.' } };
-  }
-  const reference = String(body.reference || '').trim();
-  if (!reference || /\s/.test(reference) || reference.length > 200) {
-    return { http: 422, payload: {
-      error: 'TRANSACTION_REFERENCE_REQUIRED' } };
-  }
-  if (!Number.isSafeInteger(body.amount_minor) ||
-      body.amount_minor <= 0) {
-    return { http: 422, payload: { error: 'AMOUNT_NOT_BOUND' } };
-  }
-  const approved = body.result === 'approved' ||
-    body.response_code === '00';
-  program.live_spend_test = {
-    status: approved ? 'passed' : 'failed',
-    result: approved ? 'approved' : 'declined',
-    slot: slot.slot, card_last4: slot.card_last4,
-    reference, amount_minor: body.amount_minor,
-    currency: 'USD', recorded_at: new Date().toISOString(),
-    money_moved_by_this_record: false,
-  };
-  save();
-  return { http: 200, payload: {
-    live_spend_test: { ...program.live_spend_test },
-    lifecycle: cardProgramLifecycle({ program, cards, env }),
-  } };
+  return { http: 409, payload: {
+    error: 'LIVE_SPEND_TEST_BLOCKED',
+    message: 'Live spend test is blocked while the Visa ' +
+      'application is waiting. Nothing recorded as passed.',
+    visa_application_status: 'waiting_decision',
+    missing: authority.production_readiness.missing } };
 }
 
 function parseSignatureHeader(header) {
@@ -503,74 +405,15 @@ function parseSignatureHeader(header) {
   return { signature: raw };
 }
 
-/* Signed webhook verification slot + replay protection.
- * HMAC-SHA256 over the raw body with GMM_CARD_WEBHOOK_SECRET,
- * timestamp inside the replay window, each event id accepted
- * once. Stores event id/type/hash only - never the payload. */
-function handleCardProgramWebhook({ program, rawBody, headers = {},
-  env = process.env, nowSeconds, save = () => {} }) {
-  const secret = env && env.GMM_CARD_WEBHOOK_SECRET;
-  if (!secret || !String(secret).trim()) {
-    return { http: 503, payload: {
-      error: 'WEBHOOK_SECRET_NOT_CONFIGURED',
-      message: 'Signed webhook slot is ready; set ' +
-        'GMM_CARD_WEBHOOK_SECRET to accept webhooks. ' +
-        'Nothing processed.' } };
-  }
-  const raw = typeof rawBody === 'string' ? rawBody : '';
-  const parsed = parseSignatureHeader(headers['x-gmm-signature']);
-  const expected = crypto.createHmac('sha256', String(secret))
-    .update(raw).digest('hex');
-  const presented = String(parsed.signature || '').toLowerCase();
-  const a = Buffer.from(presented); const b = Buffer.from(expected);
-  if (!presented || a.length !== b.length ||
-      !crypto.timingSafeEqual(a, b)) {
-    return { http: 401, payload: { error: 'SIGNATURE_INVALID' } };
-  }
-  let body;
-  try { body = JSON.parse(raw || '{}'); }
-  catch { return { http: 400, payload: { error: 'INVALID_JSON' } }; }
-  const eventId = String(body.event_id || body.id || '').trim();
-  if (!eventId || /\s/.test(eventId) || eventId.length > 200) {
-    return { http: 422, payload: { error: 'EVENT_ID_REQUIRED' } };
-  }
-  const tsRaw = headers['x-gmm-timestamp'] || parsed.timestamp ||
-    body.timestamp || body.created_at;
-  const ts = typeof tsRaw === 'number' ? tsRaw
-    : /^\d+$/.test(String(tsRaw || '').trim())
-      ? Number(String(tsRaw).trim())
-      : Math.floor(Date.parse(String(tsRaw || '')) / 1000);
-  const now = Number.isSafeInteger(nowSeconds)
-    ? nowSeconds : Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(ts) || ts <= 0) {
-    return { http: 422, payload: { error: 'TIMESTAMP_REQUIRED' } };
-  }
-  if (Math.abs(now - ts) > WEBHOOK_REPLAY_WINDOW_SECONDS) {
-    return { http: 422, payload: {
-      error: 'TIMESTAMP_OUTSIDE_REPLAY_WINDOW' } };
-  }
-  if (program.webhook_events.some((e) => e.event_id === eventId)) {
-    return { http: 200, payload: { received: true,
-      duplicate: true, event_id: eventId,
-      message: 'Replay ignored; event already processed once.' } };
-  }
-  const record = {
-    event_id: eventId,
-    type: String(body.type || body.event || 'card_program')
-      .slice(0, 80),
-    body_sha256: crypto.createHash('sha256').update(raw)
-      .digest('hex'),
-    received_at: new Date(now * 1000).toISOString(),
-  };
-  program.webhook_events.push(record);
-  // Keep the replay ledger bounded; newest events retained.
-  if (program.webhook_events.length > 1000) {
-    program.webhook_events =
-      program.webhook_events.slice(-1000);
-  }
-  save();
-  return { http: 200, payload: { received: true,
-    duplicate: false, event_id: eventId, type: record.type } };
+/* (see header: fail-closed while Visa decision waits) */
+function handleCardProgramWebhook() {
+  // No external issuer webhook is accepted while Visa's decision
+  // is waiting; a signed payload is not issuer evidence and no
+  // event record is stored that could be replayed as approval.
+  return { http: 503, payload: {
+    error: 'CARD_WEBHOOK_BLOCKED_PENDING_VISA_DECISION',
+    received: false,
+    visa_application_status: 'waiting_decision' } };
 }
 
 module.exports = {

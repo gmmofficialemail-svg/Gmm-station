@@ -11,16 +11,13 @@ export { buildDestinationAdapters, destinationAdapterConfig } from './destinatio
 export { endpointRecognitionConfig, verifyEndpointRecognition, fetchEndpointRecognition } from './endpoint-recognition.js';
 export { architectureCapabilities, architectureCapabilityReport, GMM_SUPERWOMAN_MODEL } from './architecture-capabilities.js';
 export { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage, bankCapabilityReport } from './bank-capabilities.js';
-export { createDynamicWorkloadIdentity, verifyDynamicAssertion, NO_STATIC_KEYS_ARCHITECTURE,
-  STATIC_CREDENTIAL_ENV_NAMES, SECRET_RETRIEVAL_ENV_REQUIREMENTS,
+export { createDynamicWorkloadIdentity, verifyDynamicAssertion,
+  createAssertionReplayCache, NO_STATIC_KEYS_ARCHITECTURE,
+  ASSERTION_MAX_TTL_SECONDS, STATIC_CREDENTIAL_ENV_NAMES,
   staticCredentialEnvNamesPresent, validateNoStaticKeysConfig,
-  WorkloadSecretSession, noStaticKeysReport, MAX_CREDENTIAL_TTL_SECONDS,
-  INTERNAL_SECRET_RETRIEVAL_PATH, ARCHITECTURE_03_DEFAULTS,
-  PAYPAL_CREDENTIAL_VAULT_ENV_NAMES, CREDENTIAL_REFERENCE_MAP,
-  INTERNAL_CREDENTIAL_TTL_SECONDS, resolveArchitecture03Env,
-  isInternalSecretRetrievalEndpoint, registerGmmWorkloadFingerprint,
-  trustedGmmWorkloadFingerprints, InternalSecretRetrievalService,
-  createInternalSecretRetrievalService } from './no-static-keys.js';
+  noStaticKeysReport, registerGmmWorkloadFingerprint,
+  deregisterGmmWorkloadFingerprint,
+  trustedGmmWorkloadFingerprints } from './no-static-keys.js';
 export { GmmPaymentEngine, validateInstitutionRailAdapter } from './payment-engine.js';
 
 /** Superwoman remains the facade/orchestrator; architecture modules are dependencies it calls. */
@@ -62,7 +59,7 @@ export { SuperwomanMasterControl } from './superwoman-master-control.js';
 export { createSuperwomanOwnerAuthenticator, createScryptPasswordHash } from './superwoman-auth.js';
 
 export { GmmAccountInfrastructure } from './gmm-account-infrastructure.js';
-export { IncreaseCapabilityArchitecture } from './increase-capabilities.js';
+export { GmmInternalCapabilityArchitecture, IncreaseCapabilityArchitecture } from './increase-capabilities.js';
 
 export { GmmInboundPaymentService } from './inbound-payments.js';
 export { EVIDENCE_OBJECT_TYPE, EVIDENCE_OBJECT_VERSION,
@@ -99,14 +96,13 @@ export { CARD_ARCHITECTURES, CARD_ENV_REQUIREMENTS, CARD_ACTIVATION_CHECKLIST,
   validateCardConfig, HttpCardIssuerAdapter, CardCapability } from './card-readiness.js';
 export { GmmCapabilityEngine, CAPABILITY_MAP, capabilityMapReport } from './capability-engine.js';
 export { NO_PAYMENT_PROCESSOR, assertGmmDecision,
-  PAYPAL_ARCHITECTURES, PAYPAL_ENV_REQUIREMENTS, PAYPAL_PURPOSES,
-  validatePayPalConfig, validatePayPalRecipient, PayPalPayoutsAdapter,
-  PayPalCapability, bindPayPalSettlementEvidence,
-  INCREASE_ARCHITECTURES, INCREASE_CARD_ARCHITECTURES, INCREASE_ENV_REQUIREMENTS,
-  validateIncreaseConfig, IncreaseCapabilityAdapter, IncreaseCapability,
-  bindIncreaseSettlementEvidence, capabilitySourcesReport,
-  reconcileAndStampReceipt } from './capability-sources.js';
+  WELCOME_ARCHITECTURES, WELCOME_ENV_REQUIREMENTS,
+  validateWelcomeConfig, validateDestinationRecipient,
+  bindWelcomeSettlementEvidence, WelcomeCapability,
+  capabilitySourcesReport, reconcileAndStampReceipt } from './capability-sources.js';
 export { CAPABILITY_120_MAP, assertCapability120Coverage,
   capability120Report } from './capability-map-120.js';
 export { PASSIVE_INCOME_CYCLE, EMPTY_SLOT_ARCHITECTURES, stationCycleState,
   allStationCycles, configureUsedOnly, simpleModelReport } from './simple-model.js';
+export { createOwnerMoneyFlow, RECORDED_OWNER_MONEY,
+  OWNER_SEND_PURPOSES, OWNER_DESTINATION_KINDS } from './owner-money-flow.js';

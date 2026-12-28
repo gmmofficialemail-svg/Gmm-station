@@ -1,21 +1,17 @@
 'use strict';
 /*
- * GMM card issuing architecture (issuer: GMM; authorization:
- * Superwoman). BIN stand-in + credentials stand-in slots hold the
- * integration open until Visa production assigns the live BIN/BID
- * and production credentials. Production swap is configuration
- * only (environment names below) - no rebuild, no code change.
- *
- * Honesty: the stand-in BIN (default sample 00000000) is NOT an
- * assigned BIN. Cards issued on it are integration cards:
- * spendable_on_network=false until a real assigned BIN and the
- * production credential slots are configured. Nothing here claims
- * Visa assigned anything.
- *
- * Card safety: full PAN + CVV are returned once at issue and never
- * persisted or logged; storage keeps last4 + fingerprint + CVV hash.
+ * Welcome/GMM card slots (four slots, shared Welcome/GMM Checking,
+ * no per-card balance). The Visa application is waiting for Visa's
+ * decision: no BIN assigned, no network spendability, Google Pay
+ * closed. There is NO external issuer API in this module and env
+ * values are never issuer/BIN evidence.
+ * Fail-closed: no local PAN/CVV generation, no local active status,
+ * no internal-balance network authorization. $150,000 figures are
+ * per-card limit defaults and a NOT_ACTIVE sponsor credit limit,
+ * never balances.
  */
-const { binAuthorityConfig } = require('./bin-authority.js');
+const { binAuthorityConfig, WELCOME_GMM_CARD_PROGRAM } =
+  require('./bin-authority.js');
 
 const SAMPLE_BIN_STANDIN = '00000000';
 const PRODUCTION_SWAP_ENV = Object.freeze([
@@ -66,9 +62,13 @@ function cardIssuingConfig(env = process.env) {
   // adapter or sponsor/network authorization. No adapter is wired here.
   const networkReady = false;
   return {
-    issuer: 'GMM',
+    issuer: 'Welcome/GMM',
+    external_issuer_api: false,
+    card_program: WELCOME_GMM_CARD_PROGRAM,
+    visa_application_status: 'waiting_decision',
+    env_is_issuer_or_bin_evidence: false,
     authorization_engine: 'superwoman',
-    product: 'VisaNet Connect - Issuing',
+    product: 'Welcome/GMM card slots (Visa application waiting)',
     project: 'Gmm',
     mode: authorityReady ? 'issuer_adapter_not_connected'
       : bin.bin_assigned ? 'bin_assigned_credentials_pending'
@@ -81,15 +81,17 @@ function cardIssuingConfig(env = process.env) {
       ...authority.production_readiness,
       ready: false,
       spendable_on_network: false,
-      missing: [...authority.production_readiness.missing, 'live_issuer_adapter_connection'],
+      missing: [...authority.production_readiness.missing, 'visa_application_decision'],
     },
     issuer_adapter_connected: false,
     credentials,
     credentials_complete: credentialsComplete,
     google_pay: {
       issuer_id_configured: has(env, 'GMM_GOOGLE_PAY_ISSUER_ID'),
-      tokenization_slot: 'ready',
+      // Env presence is not Google tokenization evidence.
+      tokenization_slot: 'blocked_pending_visa_decision',
       provisioned: false,
+      spendable: false,
     },
     integration_entry: {
       readiness: 'GET /v1/cards/readiness',
@@ -120,7 +122,10 @@ function cardIssuingConfig(env = process.env) {
       ],
     },
     production_swap: {
-      rebuild_required: false,
+      available: false,
+      env_swap_activates: false,
+      rebuild_required: true,
+      code_change_required: true,
       set_environment: [...PRODUCTION_SWAP_ENV],
     },
     spendable_on_network: networkReady,
@@ -135,19 +140,35 @@ function limitOf(v, fallback) {
 
 function maskedCard(card, env = process.env) {
   const cfg = cardIssuingConfig(env);
+  // A stored 'active'/'bin_assigned'/Google claim is not evidence
+  // while the Visa application is waiting; never echo it as fact.
+  const restrictive = ['frozen', 'blocked', 'closed']
+    .includes(card.status) ? card.status
+    : 'blocked_pending_visa_decision';
   return {
-    id: card.id, kind: 'virtual', network: 'Visa',
-    issuer: 'GMM', cardholder_name: card.cardholder_name,
+    id: card.id, kind: 'virtual',
+    network: 'Visa (application waiting)',
+    issuer: 'Welcome/GMM', cardholder_name: card.cardholder_name,
     account_id: card.account_id,
-    masked_pan: '•••• •••• •••• ' + card.card_last4,
-    card_last4: card.card_last4,
-    bin: card.bin, bin_assigned: card.bin_assigned,
-    expiry: String(card.expiry_month).padStart(2, '0') + '/' +
-      String(card.expiry_year).slice(-2),
-    status: card.status, limits: card.limits,
-    google_pay: card.google_pay,
-    spendable_on_network: cfg.spendable_on_network &&
-      card.bin_assigned,
+    masked_pan: card.card_last4
+      ? '•••• •••• •••• ' + card.card_last4 : null,
+    card_last4: card.card_last4 || null,
+    bin: null, bin_assigned: false,
+    expiry: card.expiry_month && card.expiry_year
+      ? String(card.expiry_month).padStart(2, '0') + '/' +
+        String(card.expiry_year).slice(-2) : null,
+    status: restrictive,
+    limits: card.limits || {
+      per_transaction_minor:
+        WELCOME_GMM_CARD_PROGRAM.per_card_per_transaction_limit_minor,
+      daily_minor:
+        WELCOME_GMM_CARD_PROGRAM.per_card_daily_limit_minor },
+    limits_are_balances: false,
+    balance_minor: null,
+    google_pay: { status: 'blocked_pending_visa_decision',
+      token_reference: null, provisioned: false },
+    spendable_on_network: false,
+    visa_application_status: cfg.visa_application_status,
     created_at: card.created_at, updated_at: card.updated_at,
   };
 }
@@ -160,13 +181,13 @@ function issueVirtualCard({ store, body = {} }) {
   }
   return { http: 503, payload: {
     error: 'REAL_CARD_ISSUER_NOT_CONNECTED',
-    status: 'blocked_pending_issuer_integration',
+    status: 'blocked_pending_visa_decision',
     card_created: false,
     card_usable: false,
     pan_returned: false,
     cvv_returned: false,
     records_created: 0,
-    message: 'No card number, CVV, active status, or spendability is generated locally. An authorized issuer must create and confirm the card.'
+    message: 'No card number, CVV, active status, or spendability is generated locally. Welcome/GMM slots stay blocked while the Visa application is waiting.'
   } };
 }
 
@@ -203,8 +224,13 @@ function setCardLimits({ store, id, body = {}, env = process.env,
     card.limits.per_transaction_minor);
   const daily = limitOf(body.daily_limit_minor,
     card.limits.daily_minor);
-  if (perTxn === null || daily === null) {
-    return { http: 422, payload: { error: 'LIMIT_INVALID' } };
+  if (perTxn === null || daily === null ||
+      perTxn > WELCOME_GMM_CARD_PROGRAM
+        .per_card_per_transaction_limit_minor ||
+      daily > WELCOME_GMM_CARD_PROGRAM.per_card_daily_limit_minor) {
+    return { http: 422, payload: { error: 'LIMIT_INVALID',
+      message: 'Limits cannot exceed the $150,000 per-card limit; ' +
+        'limits are not balances.' } };
   }
   card.limits = { per_transaction_minor: perTxn, daily_minor: daily };
   card.updated_at = new Date().toISOString();
@@ -242,23 +268,44 @@ function authorizeCard() {
 }
 
 function visaCardGate(cards, binding, amountMinor) {
-  if (!binding) return null;
-  const card = cards.find((c) =>
-    c.card_fingerprint === binding.card_fingerprint) ||
-    (cards.filter((c) => c.card_last4 === binding.card_last4)
-      .length === 1
-      ? cards.find((c) => c.card_last4 === binding.card_last4)
-      : null);
-  if (!card) return null;
-  if (card.status !== 'active') {
+  // Fail closed: unknown, ambiguous, unbound, non-active, or
+  // over-limit cards are DECLINED, never passed through (null
+  // previously meant "no objection" and let unknown cards approve
+  // in the old callback path). While the Visa application is
+  // waiting every network card is declined regardless of any
+  // stored status/limit claim.
+  if (!binding || !binding.card_last4) {
+    return { response_code: '14', decline_reason: 'unknown_card' };
+  }
+  const list = Array.isArray(cards) ? cards : [];
+  const byFingerprint = binding.card_fingerprint
+    ? list.filter((c) =>
+        c.card_fingerprint === binding.card_fingerprint) : [];
+  const matches = byFingerprint.length
+    ? byFingerprint
+    : list.filter((c) => c.card_last4 === binding.card_last4);
+  if (matches.length !== 1) {
+    return { response_code: '14', decline_reason: 'unknown_card' };
+  }
+  const card = matches[0];
+  if (card.status === 'frozen' || card.status === 'blocked' ||
+      card.status === 'closed') {
     return { response_code: '62', decline_reason: 'card_frozen' };
   }
-  if (Number.isSafeInteger(amountMinor) &&
-      amountMinor > card.limits.per_transaction_minor) {
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    return { response_code: '13', decline_reason: 'invalid_amount' };
+  }
+  const limit = card.limits &&
+      Number.isSafeInteger(card.limits.per_transaction_minor)
+    ? Math.min(card.limits.per_transaction_minor,
+        WELCOME_GMM_CARD_PROGRAM.per_card_per_transaction_limit_minor)
+    : WELCOME_GMM_CARD_PROGRAM.per_card_per_transaction_limit_minor;
+  if (amountMinor > limit) {
     return { response_code: '61',
       decline_reason: 'per_transaction_limit' };
   }
-  return null;
+  return { response_code: '91',
+    decline_reason: 'visa_application_waiting' };
 }
 
 module.exports = {

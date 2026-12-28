@@ -11,14 +11,13 @@ const packet = { reference: 'GMM-TEST-1', idempotency_key: 'k1',
   json_payload: { type: 'welcome_dispatch_packet',
     reference: 'GMM-TEST-1', amount_minor: 1234 } };
 
-test('rtp/fednow/wire adapters configured only with url+auth, pacs008/fedwire body', () => {
+test('rtp/fednow/wire adapters configured with url + dynamic assertion, pacs008/fedwire body', () => {
   for (const [id, prefix, fmt] of [
     ['rtp_https', 'GMM_WELCOME_RTP', 'iso20022_pacs008'],
     ['fednow_https', 'GMM_WELCOME_FEDNOW', 'iso20022_pacs008'],
     ['wire_https', 'GMM_WELCOME_WIRE', 'fedwire_funds_service']]) {
     const env = { GMM_WELCOME_RAIL_ADAPTER: id,
-      [prefix + '_URL']: 'https://bank.example.com/pay',
-      [prefix + '_SIGNING_KEY']: 'test-signing-key' };
+      [prefix + '_URL']: 'https://bank.example.com/pay' };
     const view = rail.welcomeRailView(env);
     assert.equal(view.selected_adapter, id);
     assert.equal(view.configured, true, id);
@@ -26,7 +25,14 @@ test('rtp/fednow/wire adapters configured only with url+auth, pacs008/fedwire bo
     const body = JSON.parse(sub.body);
     assert.equal(body.message_format, fmt);
     assert.equal(body.amount_minor, 1234);
-    assert.ok(sub.headers['X-GMM-Dispatch-Signature']);
+    assert.ok(sub.headers['X-GMM-Workload-Assertion']);
+    assert.equal(sub.headers.Authorization, undefined);
+    // Static signing-key env fails closed, never used.
+    const staticView = rail.welcomeRailView({ ...env,
+      [prefix + '_SIGNING_KEY']: 'test-signing-key' });
+    assert.equal(staticView.configured, false);
+    assert.ok(staticView.missing_env_names.includes(
+      'REMOVE_STATIC_CREDENTIAL_ENV:' + prefix + '_SIGNING_KEY'));
     const bare = rail.welcomeRailView(
       { GMM_WELCOME_RAIL_ADAPTER: id });
     assert.equal(bare.configured, false);

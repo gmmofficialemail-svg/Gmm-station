@@ -40,7 +40,7 @@ test('funding and sponsor fail closed without bound evidence', () => {
 test('internal journal balance is never externally available', () => {
   const b = separateBalances({ internalMinor: 672534011, externallyVerifiedMinor: 0 });
   assert.equal(b.available_for_external_payout_minor, 0);
-  assert.equal(b.architecture_capability, true);
+  assert.equal(b.evidence_state, 'internal_journal_separated_from_externally_verified');
 });
 
 test('recipient enrollment verifies only on bound provider evidence', () => {
@@ -110,6 +110,9 @@ test('card issuer slot, 15 stations, env presence stay truthful', () => {
   const stations = fifteenStationConnectionState();
   assert.equal(stations.total, 15);
   assert.equal(stations.connected_count, 0);
+  assert.equal(stations.workers_remaining, 14);
+  assert.equal(stations.converted_to_welcome, 1);
+  assert.equal(stations.workers_connected_count, 0);
   const env = renderEnvPresence({ DATABASE_URL: 'present-but-never-exposed' });
   assert.equal(env.presence.DATABASE_URL, true);
   assert.equal(env.values_exposed, false);

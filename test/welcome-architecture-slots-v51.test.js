@@ -101,10 +101,16 @@ test('PIN unlock fills every slot inside, wired, masked', async () => {
     slots.company_id.company_id_masked);
   assert.equal(served.secrets_returned, false);
 
-  // Wired: dispatch config now resolves the inside-filled rail
-  // and architecture-issued company ID; names only in the view.
+  // Wired: dispatch config resolves the inside-filled rail and
+  // architecture-issued company ID; names only in the view. The
+  // inside rail URL is her own station: internal acceptance
+  // only, so external submission is truthfully NOT configured
+  // (packet-ready/not-sent), never claimed submitted.
   const config = srv.v34DispatchConfig();
-  assert.equal(config.configured, true);
+  assert.equal(config.configured, false);
+  assert.ok(config.missing.includes(
+    'EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
+    'OWN_SERVICE_URL_IS_INTERNAL_ONLY'));
   assert.equal(config.adapter, 'generic_bank_api');
   assert.equal(config.rail_configured_inside_app, true);
   assert.equal(config.nacha_company_id.configured, true);

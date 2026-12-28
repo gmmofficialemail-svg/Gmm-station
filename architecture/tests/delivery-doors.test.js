@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDeliveryDoors, EXTERNAL_DESTINATION_KINDS } from '../src/delivery-doors.js';
-import { buildVenmoDeliveryDoor } from '../src/venmo-delivery-door.js';
-import { buildFailClosedHostAdapters } from '../src/render-host-adapters.js';
+import { buildDeliveryDoors, deliveryDoorConfig, EXTERNAL_DESTINATION_KINDS }
+  from '../src/delivery-doors.js';
 
 const ALL = 'card,bank,venmo,western_union,moneygram,cash_app,onepay';
 const envAll = {
@@ -24,53 +23,72 @@ const fakeFetch = async (url, opts = {}) => {
   }) };
 };
 
-test('all doors coded, no static keys, gateway configured in code, gmm_account ready', async () => {
+test('no env: doors represented only, not configured/recognized/activated, submit fails closed', async () => {
   const doors = buildDeliveryDoors({}, { fetchImpl: fakeFetch });
   const report = doors.doorReport();
+  assert.equal(doors.gatewayReady, false);
+  assert.deepEqual([...doors.readyKinds], []);
+  assert.deepEqual([...doors.dispatchConfiguredKinds], []);
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     assert.equal(report[kind].code_open, true, kind);
-    assert.equal(report[kind].configured, true, kind);
-    assert.equal(report[kind].direct_ready, true, kind);
-    assert.deepEqual(report[kind].missing, []);
-    assert.deepEqual(report[kind].missing_env, []);
-    assert.ok(!report[kind].missing_env.includes('GMM_RAIL_SUPPORTED_DESTINATIONS'));
+    assert.equal(report[kind].configured, false, kind);
+    assert.equal(report[kind].recognized, false, kind);
+    assert.equal(report[kind].recognition_status, 'not_recognized', kind);
+    assert.equal(report[kind].activated, false, kind);
+    assert.equal(report[kind].direct_ready, false, kind);
+    assert.equal(report[kind].welcome_in_path, true, kind);
+    assert.equal(report[kind].destination_only, true, kind);
+    assert.equal(report[kind].third_party_wired, false, kind);
+    assert.ok(report[kind].missing_env.includes('GMM_RAIL_WEBHOOK_URL'), kind);
     assert.equal(report[kind].static_credentials_required, false);
     assert.equal(report[kind].authentication, 'dynamic_workload_identity_no_static_keys');
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k1', destinationKind: kind });
-    assert.equal(r.accepted, true); assert.equal(r.state, 'settled');
+    assert.equal(r.accepted, false, kind);
+    assert.equal(r.providerReference, null, kind);
   }
+  // Internal GMM journal door is scoped internal only, not external activation.
   assert.equal(report.gmm_account.direct_ready, true);
-  assert.equal(doors.gatewayReady, true);
+  assert.equal(report.gmm_account.direct_ready_scope, 'internal_ledger_only');
+  assert.equal(report.gmm_account.activated, false);
+  assert.equal(deliveryDoorConfig({}).url, null);
 });
 
-test('gateway config without registered adapters does not activate outside doors', async () => {
+test('gateway env alone configures but does not recognize/activate; no adapter = no dispatch', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch });
   assert.equal(doors.gatewayReady, true);
-  assert.deepEqual([...doors.readyKinds], ['bank','venmo','card','western_union','moneygram','cash_app','onepay']);
+  assert.deepEqual([...doors.readyKinds], []);
+  assert.deepEqual([...doors.dispatchConfiguredKinds], []);
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     const d = doors.doorReport()[kind];
     assert.equal(d.configured, true, kind);
-    assert.equal(d.gateway_wired, true, kind);
     assert.equal(d.adapter_registered, false, kind);
-    assert.equal(d.activated, true, kind);
-    assert.equal(d.direct_ready, true, kind);
-    assert.deepEqual(d.missing, []);
+    assert.equal(d.dispatch_configured, false, kind);
+    assert.equal(d.activated, false, kind);
+    assert.equal(d.direct_ready, false, kind);
     const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind });
-    assert.equal(r.accepted, true, kind);
+    assert.equal(r.accepted, false, kind);
   }
 });
 
-test('dispatch-configured doors submit and are ready; recognition never gates; bound evidence only', async () => {
+test('supported-destinations list narrows configuration to listed kinds only', () => {
+  const doors = buildDeliveryDoors(
+    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
+    { fetchImpl: fakeFetch, adapterKinds: ['venmo', 'bank'] });
+  assert.equal(doors.doorReport().venmo.configured, true);
+  assert.equal(doors.doorReport().bank.configured, false);
+  assert.equal(doors.directDeliveryReady('venmo'), false); // not recognized yet
+  assert.equal(doors.directDeliveryReady('bank'), false);
+});
+
+test('configured + adapter dispatch-configured; activated only with bound recognition kinds', async () => {
   const doors = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
     adapterKinds: EXTERNAL_DESTINATION_KINDS });
-  assert.equal(doors.gatewayReady, true);
-  assert.deepEqual([...doors.readyKinds].sort(),
-    [...EXTERNAL_DESTINATION_KINDS].sort());
   assert.deepEqual([...doors.dispatchConfiguredKinds].sort(),
     [...EXTERNAL_DESTINATION_KINDS].sort());
+  assert.deepEqual([...doors.readyKinds], []);
   const recognized = buildDeliveryDoors(envAll, { fetchImpl: fakeFetch,
     adapterKinds: EXTERNAL_DESTINATION_KINDS,
     recognitionKinds: EXTERNAL_DESTINATION_KINDS });
@@ -81,56 +99,38 @@ test('dispatch-configured doors submit and are ready; recognition never gates; b
       recipientReference: 'rcpt-token', idempotencyKey: 'k-' + kind,
       destinationKind: kind, destinationLast4: '1234' });
     assert.equal(r.accepted, true, kind);
-    assert.equal(r.state, 'settled', kind); // delivered+reference
+    assert.equal(r.state, 'settled', kind);
     assert.equal(r.providerReference, 'REF-1234');
     const st = await doors.status('REF-1234', { transferId: 't-350',
       amountMinor: 35000, currency: 'USD', recipientReference: 'rcpt-token',
       destinationKind: kind });
     assert.equal(st.state, 'settled', kind);
+    assert.equal(st.providerVerified, true, kind);
     assert.equal(await doors.verifyStatusEvidence(st,
       { id: 't-350', amountMinor: 35000, providerReference: 'REF-1234',
-        destination: { kind } }), true, kind);
-    // Unbound amount never verifies.
+        recipientReference: 'rcpt-token', destination: { kind } }), true, kind);
     assert.equal(await doors.verifyStatusEvidence({ ...st, amountMinor: 1 },
+      { id: 't-350', amountMinor: 35000, providerReference: 'REF-1234',
+        destination: { kind } }), false, kind);
+    assert.equal(await doors.verifyStatusEvidence({ ...st, providerVerified: false },
       { id: 't-350', amountMinor: 35000, providerReference: 'REF-1234',
         destination: { kind } }), false, kind);
   }
 });
 
-test('supported-destinations list never narrows a send', async () => {
-  const doors = buildDeliveryDoors(
-    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
-    { fetchImpl: fakeFetch, adapterKinds: ['venmo', 'bank'] });
-  assert.equal(doors.directDeliveryReady('venmo'), true);
-  assert.equal(doors.directDeliveryReady('bank'), true);
-  assert.deepEqual(doors.doorReport().bank.missing_env, []);
-  const venmo = buildVenmoDeliveryDoor(
-    { ...envAll, GMM_RAIL_SUPPORTED_DESTINATIONS: 'venmo' },
-    { fetchImpl: fakeFetch, adapterKinds: ['venmo'] });
-  assert.equal(venmo.ready, true);
-});
-
-test('host adapters readiness reports every door, venmo first-class', async () => {
-  const pool = { connect: async () => ({}), query: async () => ({ rows: [] }) };
-  const closed = buildFailClosedHostAdapters({ pool, env: {} });
-  let r = await closed.getReadiness();
-  assert.equal(r.venmoDirectReady, true);
-  assert.equal(r.deliveryDoors.venmo.code_open, true);
-  assert.equal(r.deliveryDoors.card.configured, true);
-  assert.equal(r.deliveryDoors.gmm_account.direct_ready, true);
-  assert.equal(r.architecturesTotal, 31);
-  const open = buildFailClosedHostAdapters({ pool, env: envAll });
-  r = await open.getReadiness();
-  // Gateway wired/configured, no outside adapter registered: not activated.
-  assert.equal(r.gatewayWired, true);
-  assert.equal(r.registeredAdapterKinds.length, 7);
-  assert.equal(r.venmoDirectReady, true);
-  for (const kind of EXTERNAL_DESTINATION_KINDS) {
-    assert.equal(r.destinations[kind].direct_ready, true, kind);
-    assert.equal(r.deliveryDoors[kind].configured, true, kind);
-    assert.equal(r.deliveryDoors[kind].activated, true, kind);
-  }
-  assert.equal(r.directReady, true);
-  assert.equal(typeof open.gmmGateway.handleDeliver, 'function');
-  assert.equal(open.gmmGateway.registeredKinds.length, 7);
+test('unbound dispatch confirmation never settles', async () => {
+  const doors = buildDeliveryDoors(envAll, {
+    adapterKinds: ['venmo'],
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({
+      status: 'delivered', provider_reference: 'REF-9', transfer_id: 'other',
+      amount_minor: 35000, currency: 'USD', destination_kind: 'venmo',
+      recipient_reference: 'rcpt-token',
+    }) }),
+  });
+  const r = await doors.submit({ transferId: 't-350', amountMinor: 35000,
+    recipientReference: 'rcpt-token', idempotencyKey: 'k-unbound',
+    destinationKind: 'venmo' });
+  assert.equal(r.accepted, false);
+  assert.equal(r.reason, 'DELIVERY_DOOR_UNBOUND_CONFIRMATION');
+  assert.equal(r.providerReference, null);
 });

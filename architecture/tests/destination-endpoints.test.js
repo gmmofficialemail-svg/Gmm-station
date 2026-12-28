@@ -38,7 +38,10 @@ test('seven destination endpoint routes exist with adapter-derived URLs', async 
     const info = await endpoints.handle({ method: 'GET', path: paths.info });
     assert.equal(info.status, 200);
     assert.equal(info.body.endpoint_in_code, true);
-    assert.equal(info.body.activated, true);
+    assert.equal(info.body.configured, false, kind);
+    assert.equal(info.body.recognized, false, kind);
+    assert.equal(info.body.activated, false, kind);
+    assert.equal(info.body.direct_ready, false, kind);
   }
   const unknown = await endpoints.handle({ method: 'GET', path: '/v1/gmm/destinations/paypal' });
   assert.equal(unknown.status, 404);
@@ -122,7 +125,7 @@ test('signed deliver with no external executor is bound failed/not_sent, idempot
   }
 });
 
-test('recognition configured in code, activates', async () => {
+test('recognition without bound outside evidence never self-certifies', async () => {
   const identity = createDynamicWorkloadIdentity();
   const endpoints = createDestinationEndpoints({
     trustedFingerprints: [identity.fingerprint],
@@ -137,10 +140,12 @@ test('recognition configured in code, activates', async () => {
     headers: signed(identity, 'venmo', rawBody), body, rawBody,
   });
   assert.equal(r.status, 200);
-  assert.equal(r.body.recognized, true);
-  assert.equal(r.body.recognition_status, 'ready');
-  assert.equal(r.body.activated, true);
-  assert.deepEqual(r.body.missing, []);
+  assert.equal(r.body.recognized, false);
+  assert.equal(r.body.recognition_status, 'not_recognized');
+  assert.equal(r.body.recognition_reference, null);
+  assert.equal(r.body.activated, false);
+  assert.equal(r.body.direct_ready, false);
+  assert.deepEqual(r.body.missing, ['venmo_outside_recognition_evidence_missing']);
 });
 
 test('destination adapter contract round-trips against the endpoint handler', async () => {
@@ -214,4 +219,36 @@ test('injected executor evidence passes through only when bound', async () => {
   assert.equal(r.body.status, 'delivered');
   assert.equal(r.body.external_delivery, true);
   assert.equal(r.body.provider_reference, 'EXT-REF-1');
+});
+
+test('recognition only on bound provider evidence; report activated only with executor+proof', async () => {
+  const identity = createDynamicWorkloadIdentity();
+  const endpoints = createDestinationEndpoints({
+    trustedFingerprints: [identity.fingerprint],
+    executor: async () => ({ status: 'failed' }),
+    configuredKinds: ['venmo'],
+    deliveredProofKinds: () => ['venmo'],
+    recognitionProvider: async (kind, body) => ({
+      recognized: true, recognition_reference: 'TEST-ONLY-RECOGNITION-REF',
+      adapter_id: 'gmm-venmo-adapter', destination_kind: kind,
+      endpoint_url: body.endpoint_url,
+    }),
+  });
+  const info = await endpoints.handle({ method: 'GET', path: '/v1/gmm/destinations/venmo' });
+  assert.equal(info.body.configured, true);
+  assert.equal(info.body.recognized, true);
+  assert.equal(info.body.activated, true);
+  const bank = await endpoints.handle({ method: 'GET', path: '/v1/gmm/destinations/bank' });
+  assert.equal(bank.body.activated, false);
+  const body = {
+    destination_kind: 'venmo', adapter_id: 'gmm-venmo-adapter',
+    endpoint_url: 'https://gateway.example.test/v1/gmm/destinations/venmo/deliver',
+  };
+  const rawBody = JSON.stringify(body);
+  const r = await endpoints.handle({
+    method: 'POST', path: '/v1/gmm/destinations/venmo/recognition',
+    headers: signed(identity, 'venmo', rawBody), body, rawBody,
+  });
+  assert.equal(r.body.recognized, true);
+  assert.equal(r.body.recognition_status, 'bound_evidence_verified');
 });

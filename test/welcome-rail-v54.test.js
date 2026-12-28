@@ -9,7 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const rail = require('../welcome-rail.js');
-const { validateRailAck } = require('../welcome-rail-adapters.js');
+const { validateRailAck, signWorkloadAssertion } =
+  require('../welcome-rail-adapters.js');
 const { validateRailStatusResponse } =
   require('../welcome-backend-ops.js');
 const { fillArchitectureSlots, createInsideEvidenceValues,
@@ -38,12 +39,10 @@ test.before(async () => {
 });
 test.after(() => server.close());
 
-function sign(key, material) {
-  const ts = new Date().toISOString();
-  return { 'X-GMM-Dispatch-Timestamp': ts,
-    'X-GMM-Dispatch-Signature': 'sha256=' +
-      crypto.createHmac('sha256', key)
-        .update(ts + '.' + material).digest('hex') };
+// Dynamic workload assertion only: no static signing key.
+function sign(material, isPath = false) {
+  return signWorkloadAssertion(isPath
+    ? { path: material } : { payload: material });
 }
 const packet = { reference: 'WELCOME-RAIL-TEST-1',
   idempotency_key: 'welcome-dispatch:test-1', amount_minor: 2500,
@@ -110,7 +109,7 @@ test('old inside config migrates to Welcome rail, keys kept', () => {
     /gmm-station\.onrender\.com\/v1\/welcome\/rail\/status/);
 });
 
-test('live walk: PIN unlock, signed submit/status/events',
+test('live walk: PIN unlock, dynamic-assertion submit/status/events',
   async () => {
     const unlock = await fetch(base + '/v1/superwoman/pin-unlock', {
       method: 'POST',
@@ -128,9 +127,15 @@ test('live walk: PIN unlock, signed submit/status/events',
     assert.match(env.GMM_WELCOME_RAIL_STATUS_URL,
       /\/v1\/welcome\/rail\/status\/\{reference\}$/);
     const readiness = srv.welcomeRailReadiness();
-    assert.equal(readiness.working, true);
+    assert.equal(readiness.working, false);
     assert.equal(readiness.configured, true);
-    assert.equal(readiness.activated, true);
+    assert.equal(readiness.recognized, false);
+    assert.equal(readiness.activated, false);
+    assert.equal(readiness.static_credentials_present, false);
+    assert.equal(readiness.static_credentials_accepted, false);
+    assert.equal(readiness.no_static_keys_compliant, true);
+    assert.equal(readiness.authentication,
+      'dynamic_workload_identity_ed25519_assertion');
 
     const body = JSON.stringify(packet);
     const unsigned = await fetch(base + '/v1/welcome/rail/submit', {
@@ -138,11 +143,20 @@ test('live walk: PIN unlock, signed submit/status/events',
       headers: { 'Content-Type': 'application/json' }, body });
     assert.equal(unsigned.status, 401);
 
-    const key = srv.welcomeInsideSecrets().rail.signing_key;
+    // A static HMAC signature is not accepted anymore.
+    const ts = new Date().toISOString();
+    const legacy = await fetch(base + '/v1/welcome/rail/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+        'X-GMM-Dispatch-Timestamp': ts,
+        'X-GMM-Dispatch-Signature': 'sha256=' +
+          crypto.createHmac('sha256', 'any-static-key')
+            .update(ts + '.' + body).digest('hex') }, body });
+    assert.equal(legacy.status, 401);
     const submit = await fetch(base + '/v1/welcome/rail/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json',
-        ...sign(key, body) }, body });
+        ...sign(body) }, body });
     assert.equal(submit.status, 200);
     const ack = await submit.json();
     assert.equal(ack.acknowledged, true);
@@ -158,13 +172,13 @@ test('live walk: PIN unlock, signed submit/status/events',
     const again = await fetch(base + '/v1/welcome/rail/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json',
-        ...sign(key, body) }, body });
+        ...sign(body) }, body });
     assert.equal((await again.json()).duplicate, true);
 
     const statusPath = '/v1/welcome/rail/status/' +
       packet.reference;
     const status = await fetch(base + statusPath, {
-      headers: sign(key, statusPath) });
+      headers: sign(statusPath, true) });
     assert.equal(status.status, 200, await status.clone().text());
     const st = await status.json();
     assert.equal(st.status, 'accepted');
@@ -182,7 +196,7 @@ test('live walk: PIN unlock, signed submit/status/events',
     const ev = await fetch(base + '/v1/welcome/rail/events', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json',
-        ...sign(key, evBody) }, body: evBody });
+        ...sign(evBody) }, body: evBody });
     assert.equal(ev.status, 200);
     const evj = await ev.json();
     assert.equal(evj.status, 'destination_credited');

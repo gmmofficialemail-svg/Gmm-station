@@ -3687,7 +3687,7 @@ function welcomeSetupReadiness() {
     evidenceGate: evidenceObjectGateView(),
     cards: v34CardsView(),
     workloadConfigured: !!process.env.GMM_WORKLOAD_IDENTITY,
-    pinConfigured: !!(process.env.GMM_OWNER_PIN_HASH || process.env.GMM_OWNER_PIN) });
+    pinConfigured: !!process.env.GMM_OWNER_PIN_HASH });
 }
 async function handleEvidenceFromBankRecord(req, res) {
   if (!authorize(req, res)) return;
@@ -4553,81 +4553,9 @@ async function handleV34Evidence(req, res) {
 // pending destination credit, never settled; Returned/Rejected/
 // Canceled release/reverse exactly; NOC/return types apply masked.
 async function handleWelcomeUnitWebhook(req, res) {
-  const rawBody = await readBody(req);
-  const secret = process.env.UNIT_WEBHOOK_SECRET || '';
-  if (!secret)
-    return sendJson(res, 503, { error: 'UNIT_WEBHOOK_NOT_CONFIGURED',
-      missing_env_names: ['UNIT_WEBHOOK_SECRET'], applied: false });
-  if (!verifyUnitWebhookSignature(rawBody,
-      req.headers['x-unit-signature'], secret))
-    return sendJson(res, 401, { error: 'UNIT_WEBHOOK_SIGNATURE_INVALID',
-      applied: false });
-  let body; try { body = JSON.parse(rawBody || '{}'); }
-  catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
-  const events = parseUnitWebhookEvents(body);
-  if (!events.length)
-    return sendJson(res, 422, { error: 'UNIT_WEBHOOK_EVENT_REQUIRED',
-      applied: false });
-  const results = [];
-  for (const ev of events) {
-    const eventKey = 'unit:' + (ev.event_id ||
-      (ev.event_type + ':' + ev.payment_id + ':' + ev.status));
-    if (processedEvents.includes(eventKey)) {
-      results.push({ event_id: ev.event_id || null, duplicate: true,
-        applied: false }); continue;
-    }
-    const record = ev.payment_id ? records.find((r) => {
-      const wd = r.welcome_dispatch || r.v34_dispatch;
-      return wd && (wd.payment_id === ev.payment_id ||
-        wd.ack_reference === ev.payment_id);
-    }) : null;
-    if (!record) {
-      results.push({ event_id: ev.event_id || null, applied: false,
-        error: 'UNIT_PAYMENT_RECORD_NOT_FOUND' }); continue;
-    }
-    const wd = record.welcome_dispatch || record.v34_dispatch;
-    if (ev.amount_minor != null &&
-        ev.amount_minor !== record.amount_minor) {
-      results.push({ event_id: ev.event_id || null, applied: false,
-        error: 'UNIT_WEBHOOK_NOT_BOUND_AMOUNT' }); continue;
-    }
-    const type = String(ev.event_type || '').toLowerCase();
-    let result;
-    if (type.includes('noc') || type.includes('notificationofchange') ||
-        type.includes('notification_of_change'))
-      result = applyWelcomeAchNoc(record, { eventId: ev.event_id,
-        nocCode: null, source: 'unit_webhook' });
-    else if (type.includes('return') && !ev.status)
-      result = applyWelcomeAchReturn(record, { eventId: ev.event_id,
-        source: 'unit_webhook' });
-    else if (ev.status) {
-      const payment = { payment_id: ev.payment_id,
-        status: ev.status, amount_minor: ev.amount_minor,
-        trace_number: ev.trace_number,
-        counterparty_id: wd.counterparty_id || null };
-      const applied = applyUnitPaymentToRecord(record, payment,
-        mapUnitPaymentStatus(ev.status), 'unit_webhook');
-      result = { applied: applied.ok, http: applied.http,
-        error: applied.error || null };
-    } else {
-      results.push({ event_id: ev.event_id || null, applied: false,
-        error: 'UNIT_WEBHOOK_STATUS_REQUIRED' }); continue;
-    }
-    if (result.applied) processedEvents.push(eventKey);
-    results.push({ event_id: ev.event_id || null,
-      applied: !!result.applied, duplicate: false,
-      error: result.applied ? null : (result.error || null),
-      record_id: record.id, reference: record.reference,
-      status: record.status,
-      external_settled: !!record.external_settled,
-      destination_credited_minor:
-        record.destination_credited_minor || 0,
-      welcome_five_steps: welcomeFiveStepView(record) });
-  }
-  saveRecords();
-  const anyApplied = results.some((r) => r.applied || r.duplicate);
-  return sendJson(res, anyApplied ? 200 : 422,
-    { applied: results.some((r) => r.applied), results });
+  await readBody(req).catch(() => '');
+  return sendJson(res, 410, { error: 'THIRD_PARTY_WEBHOOK_REMOVED', applied: false,
+    message: 'No third parties in GMM Banking. Welcome evidence is bound through Welcome, never a Unit webhook.' });
 }
 // --- 3. Persistence backup / export / import ---
 function v34StateSnapshot() {
@@ -7995,12 +7923,60 @@ function ownerPinMatches(pin) {
       return crypto.timingSafeEqual(actual, expected);
     } catch { return false; }
   }
-  const pinEnv = process.env.GMM_OWNER_PIN || '';
-  return !!pinEnv && tokenMatches(String(pin), pinEnv);
+  return false; // plaintext PIN env removed: hash only
 }
 function pinConfigured() {
-  return !!(process.env.GMM_OWNER_PIN_HASH || process.env.GMM_OWNER_PIN);
+  return !!process.env.GMM_OWNER_PIN_HASH;
 }
+
+// Simple owner money access: unlock -> see money -> amount/destination ->
+// confirm once -> plain truthful status. No maze, no fake delivered.
+function myMoneyPicture() {
+  const ensured = ensureGmmCheckingBalance('checking');
+  const checking = ensured && Number.isSafeInteger(ensured.account.balance_minor)
+    ? ensured.account.balance_minor : null;
+  const welcome = welcomeAccount();
+  const welcomeMinor = Number.isSafeInteger(welcome.balance_minor) ? welcome.balance_minor : null;
+  return { build: BUILD, simple: true,
+    recorded_total_minor: 672534011,
+    welcome: { name: 'Welcome to Any and Everything', role: 'external_bank',
+      balance_minor: welcomeMinor, recorded_balance_minor: 672484011, currency: 'USD' },
+    gmm_checking: { name: 'GMM Checking', balance_minor: checking,
+      recorded_balance_minor: 50000, currency: 'USD',
+      note: 'pending her reverse/push-through choice' },
+    workers: { count: 14, cycle: '90 minutes collecting worldwide, 90 minutes rest, bring it back to GMM' },
+    rails: ['gmm','superwoman','welcome'],
+    send: { endpoint: 'POST /v1/superwoman/my-money/send', confirm_once: true,
+      statuses: ['sent_with_bound_evidence','not_sent_exact_reason','outcome_unknown'] },
+    third_parties: false, static_keys: false, payment_processor: false };
+}
+async function handleMyMoney(req, res) {
+  if (!authorize(req, res)) return;
+  return sendJson(res, 200, myMoneyPicture());
+}
+async function handleMyMoneySend(req, res) {
+  if (!authorize(req, res)) return;
+  let body; try { body = JSON.parse(await readBody(req) || '{}'); }
+  catch { return sendJson(res, 400, { status: 'not_sent', reason: 'INVALID_JSON', message: 'Not sent. Nothing moved.' }); }
+  const amount = body.amount_minor;
+  const destination = String(body.destination || body.recipient_name || '').trim().slice(0,120);
+  const kind = String(body.destination_kind || 'bank_account').trim().toLowerCase();
+  if (body.confirm !== true) return sendJson(res, 422, { status: 'ready_to_confirm',
+    message: 'Check the amount and destination, then confirm once.', amount_minor: amount || null, destination });
+  if (!Number.isSafeInteger(amount) || amount <= 0) return sendJson(res, 422, { status: 'not_sent', reason: 'INVALID_AMOUNT', message: 'Not sent. Enter an amount. Nothing moved.' });
+  if (!destination) return sendJson(res, 422, { status: 'not_sent', reason: 'DESTINATION_REQUIRED', message: 'Not sent. Choose who it goes to. Nothing moved.' });
+  const picture = myMoneyPicture();
+  const available = (picture.welcome.balance_minor || 0) + (picture.gmm_checking.balance_minor || 0);
+  if (amount > available) return sendJson(res, 409, { status: 'not_sent', reason: 'INSUFFICIENT_RECORDED_BALANCE', message: 'Not sent. Amount is more than your recorded balance. Nothing moved.', ...picture });
+  // Bound Welcome destination evidence is the only thing that may turn
+  // this into "sent". Without it, plain not-sent and money stays put.
+  return sendJson(res, 200, { status: 'not_sent',
+    reason: 'WELCOME_BOUND_DESTINATION_EVIDENCE_REQUIRED',
+    message: 'Not sent yet. Welcome bound destination evidence is required before money leaves. Nothing moved.',
+    amount_minor: amount, destination, destination_kind: kind,
+    purpose: body.purpose === 'pay_bill' ? 'pay_bill' : 'send_money', ...picture });
+}
+
 async function handlePinUnlock(req, res) {
   const ip = clientIp(req);
   const now = Date.now();
@@ -8109,8 +8085,7 @@ const authFailures = new Map();
 // self-approval / policy-disable / audit-alteration attempts in
 // the request are blocked before any state change.
 function steelHighRiskGate(req, res, action, body = {}) {
-  const ownerApproved = req._auth_kind === 'owner_pin_session' ||
-    body.superwoman_authorized === true;
+  const ownerApproved = req._auth_kind === 'owner_pin_session'; // body flags never approve
   const decision = enforcerDecision({
     policy_hash: steelPolicyHash(), high_risk: true,
     actor: 'builder', approver: ownerApproved ? 'owner' : 'builder',
@@ -15833,41 +15808,12 @@ function sponsorProgramEvaluation(env = process.env) {
   const approved = selfApproval ? []
     : approvedRaw.filter((c) => requested.includes(c));
   let effective = blockers.length === 0 ? approved : [];
-  // v20 Increase ACH rail (architecture 01): sponsor gate is satisfied
-  // ONLY by bound Increase evidence refs + config names + distinct
-  // (non-self) approver + production environment. Env presence alone
-  // without evidence/agreement/approver refs never counts; GMM cannot
-  // self-approve. Funding/active status is verified live against the
-  // Increase account before reserve in handleExternalSend.
-  const increaseNames = ['INCREASE_CREDENTIAL_REF','INCREASE_ACCOUNT_ID',
-    'INCREASE_ENTITY_ID','INCREASE_ENVIRONMENT','GMM_INCREASE_AGREEMENT_REF',
-    'GMM_INCREASE_EVIDENCE_REF','GMM_INCREASE_APPROVER_REF'];
-  const increaseMissing = increaseNames.filter(
-    (n) => !(typeof env[n] === 'string' && env[n].trim()));
-  const increaseApprover = String(env.GMM_INCREASE_APPROVER_REF || '')
-    .trim().toLowerCase().replace(/[\s-]+/g, '_');
-  const increaseSelfApproval = !!increaseApprover &&
-    GMM_SPONSOR_SELF_APPROVERS.has(increaseApprover);
-  const increaseProduction =
-    String(env.INCREASE_ENVIRONMENT || '').trim() === 'production';
-  const increaseEvidenceBound = increaseMissing.length === 0 &&
-    increaseProduction && !increaseSelfApproval;
-  const increaseRail = { rail: 'increase_ach', architecture: '01',
-    implemented: true, evidence_bound: increaseEvidenceBound,
-    missing_env_names: increaseMissing,
-    production_required: !increaseProduction,
-    self_approval_rejected: increaseSelfApproval,
-    config_env_names: [...increaseNames, 'GMM_INCREASE_LIVE_API_KEY'],
-    funding_verification: 'live_increase_account_balance_before_reserve',
-    values_exposed: false };
-  if (increaseEvidenceBound && effective.length === 0) {
-    effective = ['banking_authorization','external_bank_connectivity',
-      'ach_sponsorship','settlement_sponsorship',
-      'sponsor_bank_api_connection','external_bank_account_access',
-      'bank_clearing_settlement','banking_network_connectivity',
-      'sponsor_authorization_permission','external_bank_reconciliation'];
-    blockers.length = 0;
-  }
+  // One complete version: Welcome is the external bank. No Increase,
+  // Unit, PayPal, Stripe, sponsor-bank, or other third party behind her.
+  const welcomeRail = { rail: 'welcome', architecture: '31',
+    implemented: true, evidence_bound: false,
+    missing_evidence: ['bound_welcome_carrier_acceptance','bound_destination_credit'],
+    config_env_names: [], values_exposed: false };
   return {
     architecture: 'GMM_BANK_SPONSORSHIP_ARCHITECTURE',
     components: GMM_BANK_SPONSORSHIP_COMPONENTS,
@@ -15877,17 +15823,16 @@ function sponsorProgramEvaluation(env = process.env) {
     approved_capabilities: approved,
     effective_capabilities: effective,
     sponsor_authorization: effective.length
-      ? (increaseEvidenceBound ? 'bound_increase_evidence_effective'
-         : 'bound_sponsor_evidence_effective')
+      ? 'bound_welcome_evidence_effective'
       : 'pending_external_sponsor_approval',
-    increase_rail: increaseRail,
+    welcome_rail: welcomeRail, third_parties: false, payment_processor: false,
     no_self_approval: true,
     self_approval_rejected: selfApproval,
     agreement_present: present.agreement,
     sponsor_bank_present: present.sponsor_bank,
     approver_present: present.approver,
     evidence_present: present.evidence,
-    pathway_present: present.pathway || increaseEvidenceBound,
+    pathway_present: present.pathway,
     config_env_names: Object.values(names),
     blockers,
     values_exposed: false,
@@ -16065,34 +16010,23 @@ function externalRecordView(record) {
     welcome_balance_after_minor: record.welcome_balance_after_minor ?? null,
     preflight: v36Preflight() };
 }
-async function capabilitySourceModule() {
-  return import('./architecture/src/capability-sources.js');
-}
-async function externalIncreaseAdapter() {
+async function externalWelcomePathway() {
   if (externalPathwayTestDouble) {
     return { adapter: externalPathwayTestDouble, test_double: true,
-      config: { configured: true, environment: 'test_double',
-        missing_env_names: [], invalid: [] } };
+      config: { configured: true, environment: 'test_double', missing_env_names: [], invalid: [] } };
   }
-  const mod = await capabilitySourceModule();
-  const config = mod.validateIncreaseConfig(process.env);
-  return { mod, config, test_double: false,
-    adapter: config.configured
-      ? new mod.IncreaseCapabilityAdapter({ env: process.env }) : null };
+  return { adapter: null, test_double: false,
+    config: { configured: false, environment: 'welcome_external_bank',
+      missing_env_names: ['WELCOME_BOUND_DESTINATION_EVIDENCE'], invalid: [] } };
 }
-function classifyIncreaseDispatchError(e) {
-  const code = String((e && e.message) || 'INCREASE_SEND_FAILED');
-  const http = /INCREASE_HTTP_(\d{3})/.exec(code);
-  const status = http ? Number(http[1]) : null;
-  if (status && status >= 400 && status < 500) {
-    return { blocker: code.split(':')[0], state: 'failed',
-      definite_non_acceptance: true,
-      message: 'Increase ACH pathway definitively did not accept the bound GMM decision (exact code in external_blocker); reservation released back to GMM balance. Nothing delivered.' };
-  }
-  return { blocker: code.split(':')[0], state: 'processing',
-    definite_non_acceptance: false,
-    message: 'Increase dispatch outcome ambiguous; funds stay reserved in GMM out-door clearing pending bound evidence. Not delivered, not settled.' };
+// Back-compat name for internal callers; no Increase/third-party adapter exists.
+async function externalIncreaseAdapter() { return externalWelcomePathway(); }
+function classifyWelcomeDispatchError(e) {
+  const code = String((e && e.message) || 'WELCOME_SEND_FAILED');
+  return { blocker: code.split(':')[0], state: 'processing', definite_non_acceptance: false,
+    message: 'Welcome dispatch outcome is not bound yet; funds stay reserved pending bound destination evidence. Not delivered, not settled.' };
 }
+function classifyIncreaseDispatchError(e) { return classifyWelcomeDispatchError(e); }
 async function handleExternalOutDoorReadiness(req, res) {
   if (!authorize(req, res)) return;
   const preflight = v36Preflight();
@@ -17895,22 +17829,9 @@ const server = http.createServer(async (req, res) => {
       return await handleV36PayCheckout(req, res,
         pathname.slice(5, -'/checkout'.length));
     }
-    // Architecture 03 internal secret retrieval, performed inside this
-    // station: no third-party processor, no external secret service, no
-    // static keys in code. Releases the PayPal credential payload only
-    // short-lived and only to GMM's own dynamic workload identity
-    // (signed assertion, fingerprint registered in-process). Knowing the
-    // identity reference alone releases nothing. Money still comes from
-    // the GMM balance; GMM processes inside.
     if (pathname === '/internal/secret-retrieval') {
-      if (req.method !== 'POST') {
-        return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
-      }
-      const rawBody = await readBody(req);
-      const mod = await import('./architecture/src/no-static-keys.js');
-      const service = mod.createInternalSecretRetrievalService({ env: process.env });
-      const result = service.handle({ headers: req.headers, rawBody });
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, 410, { error: 'SECRET_RETRIEVAL_REMOVED', releases: 'nothing',
+        message: 'No static keys and no secret retrieval in GMM Banking. Dynamic workload assertions only.' });
     }
     // Identity probe: proves the app's identity before any money is held.
 
@@ -18087,6 +18008,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/v1/welcome/architecture-slots') { if (!authorize(req, res)) return; const view = welcomeArchitectureSlotsView(); return sendJson(res, view.filled_inside_app ? 200 : 404, { build: BUILD, ...view }); }
     if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); if (!view.configured) return sendJson(res, 404, { error: 'WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED', build: BUILD, ...view, exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app.' }); return sendJson(res, 200, { build: BUILD, ...view }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
+    if (req.method === 'GET' && pathname === '/v1/superwoman/my-money') { return await handleMyMoney(req, res); }
+    if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/send') { return await handleMyMoneySend(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/dashboard-v35') { return await handleV35DashboardJson(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/blueprint-v36') { if (!authorize(req, res)) return; return sendJson(res, 200, v36BlueprintView()); }
     if (pathname.startsWith('/v1/superwoman/blueprint-v36/')) { return await handleV36BlueprintAlias(req, res, pathname.slice('/v1/superwoman/blueprint-v36/'.length)); }

@@ -13,7 +13,7 @@
  * no_placeholder_as_production, no_claimed_completion_without_evidence).
  */
 import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
-import { listGmmStations } from './station-imports.js';
+import { listGmmStations, listGmmWorkerArms, workerArmsReport } from './station-imports.js';
 
 export const BUILDER_TRANSPARENCY_LAYER = Object.freeze({
   key: 'GMM_BUILDER_IMPLEMENTATION_TRANSPARENCY',
@@ -34,6 +34,7 @@ export const ARCHITECTURE_SLOT_MAP = Object.freeze({
   sponsor_authorization_evidence: Object.freeze(['04', '26', '31']),
   card_issuer_adapter_slot: Object.freeze(['13', '20', '31']),
   fifteen_station_connection_state: Object.freeze(['15', '25']),
+  workers_money_in: Object.freeze(['15', '07', '12', '25', '29', '31']),
   render_env_presence: Object.freeze(['03', '20', '24']),
   outbound_execution: Object.freeze(['02', '08', '09', '10', '23', '29']),
   owner_auth_and_session: Object.freeze(['16', '20']),
@@ -92,7 +93,9 @@ export function evaluateFundingSource({ configured = false, evidence = null, acc
   return Object.freeze({
     slot: 'funding_source_verification',
     architectures: ARCHITECTURE_SLOT_MAP.funding_source_verification,
-    configured: configured === true,
+    configured: false,
+    configured_asserted_by_caller: configured === true,
+    evidence_state: verified ? 'bound_evidence_verified' : 'not_externally_verified',
     funding_verified: verified,
     externally_verified: verified,
     missing: Object.freeze(verified ? [] : ['bound_external_funding_evidence']),
@@ -110,7 +113,7 @@ export function separateBalances({ internalMinor = 0, externallyVerifiedMinor = 
     internal_journal_minor: internalMinor,
     externally_verified_minor: externallyVerifiedMinor,
     available_for_external_payout_minor: externallyVerifiedMinor,
-    architecture_capability: true,
+    evidence_state: 'internal_journal_separated_from_externally_verified',
   });
 }
 
@@ -120,7 +123,9 @@ export function evaluateSponsorAuthorization({ recordConfigured = false, evidenc
   return Object.freeze({
     slot: 'sponsor_authorization_evidence',
     architectures: ARCHITECTURE_SLOT_MAP.sponsor_authorization_evidence,
-    sponsor_record_configured: recordConfigured === true,
+    sponsor_record_configured: false,
+    sponsor_record_asserted_by_caller: recordConfigured === true,
+    evidence_state: verified ? 'bound_evidence_verified' : 'not_externally_verified',
     sponsor_approval_active: verified,
     externally_verified: verified,
     missing: Object.freeze(verified ? [] : ['bound_sponsor_authorization_evidence']),
@@ -281,7 +286,9 @@ export function evaluateCardIssuerSlot({ programConfigured = false, networkConfi
   return Object.freeze({
     slot: 'card_issuer_adapter_slot',
     architectures: ARCHITECTURE_SLOT_MAP.card_issuer_adapter_slot,
-    program_configured: programConfigured === true,
+    program_configured: false,
+    program_asserted_by_caller: programConfigured === true,
+    evidence_state: confirmed ? 'bound_evidence_verified' : 'not_externally_verified',
     issuer_program_required: !confirmed,
     card_usable: confirmed,
     externally_verified: confirmed,
@@ -289,13 +296,26 @@ export function evaluateCardIssuerSlot({ programConfigured = false, networkConfi
   });
 }
 
-/** 15+25: the 15 arms, truthful connection state per station. */
+/** 15+25: 15 preserved mappings, 1 converted to Welcome, 14 worker
+ * arms remain. Connection/earnings verified only on bound evidence
+ * per mapping/worker; a catalogue entry is never a connection. */
 export function fifteenStationConnectionState(stationEvidence = {}) {
   const stations = listGmmStations().map(s => {
     const verified = isBoundVerifiedEvidence(
       stationEvidence[s.stationId], { stationId: s.stationId });
     return Object.freeze({
       id: s.stationId, name: s.name,
+      mapping_preserved: true,
+      configuration_status: verified ? 'connected' : 'not_connected',
+      earnings_status: verified ? 'verified' : 'not_verified',
+      externally_verified: verified,
+    });
+  });
+  const workers = listGmmWorkerArms().map(arm => {
+    const verified = isBoundVerifiedEvidence(
+      stationEvidence[arm.workerId], { workerId: arm.workerId });
+    return Object.freeze({
+      worker_id: arm.workerId,
       configuration_status: verified ? 'connected' : 'not_connected',
       earnings_status: verified ? 'verified' : 'not_verified',
       externally_verified: verified,
@@ -307,8 +327,16 @@ export function fifteenStationConnectionState(stationEvidence = {}) {
     stations: Object.freeze(stations),
     connected_count: stations.filter(s => s.externally_verified).length,
     total: stations.length,
+    station_mappings_preserved: stations.length,
+    converted_to_welcome: 1,
+    converted_station_name_recorded: false,
+    workers_remaining: workers.length,
+    worker_arms: Object.freeze(workers),
+    workers_connected_count: workers.filter(w => w.externally_verified).length,
+    workers_report: workerArmsReport(),
   });
 }
+export const workerArmsConnectionState = fifteenStationConnectionState;
 
 /** 03+20+24: Render env presence by NAME only; values never read out. */
 export const RENDER_ENV_NAMES = Object.freeze([
@@ -343,6 +371,7 @@ export function architectureSlotReport({ env = {}, funding, sponsor, recipient, 
     destinations_registered: registry ? [...registry.adapters.keys()] : [],
     card_issuer: card ?? evaluateCardIssuerSlot(),
     fifteen_stations: fifteenStationConnectionState(stationEvidence),
+    workers_money_in: fifteenStationConnectionState(stationEvidence),
     render_env: renderEnvPresence(env),
     external_money_movement: 'blocked_until_bound_external_evidence',
     settlement_gate: 'post_dispatch_only_never_pre_dispatch',

@@ -68,7 +68,7 @@ test('lifecycle stages in order, honest pending/blocked states', () => {
   assert.strictEqual(lc.bin_code.validate_endpoint,
     'POST /v1/cards/bin/validate');
   assert.strictEqual(
-    lc.bin_code.assignment_swap.rebuild_required, false);
+    lc.bin_code.assignment_swap.rebuild_required, true);
   assert.strictEqual(lc.spendable_on_network, false);
   assert.strictEqual(lc.production_live, false);
   assert.strictEqual(lc.card_count, 4);
@@ -147,7 +147,7 @@ test('production-looking environment values cannot create production cards', () 
   const lc = cardProgramLifecycle({ program, cards, env: PRODUCTION_ENV });
   assert.strictEqual(stage(lc, 'issuer_authorization').status, 'pending');
   assert.strictEqual(stage(lc, 'bin_assignment').status, 'blocked');
-  assert.strictEqual(stage(lc, 'card_provisioning').status, 'ready');
+  assert.strictEqual(stage(lc, 'card_provisioning').status, 'blocked');
   assert.strictEqual(stage(lc, 'wallet_enrollment').status, 'blocked');
   assert.strictEqual(stage(lc, 'production_live').status, 'blocked');
   assert.strictEqual(lc.production_live, false);
@@ -155,7 +155,7 @@ test('production-looking environment values cannot create production cards', () 
   assert.strictEqual(program.live_spend_test, null);
 });
 
-test('signed webhook slot: verify, replay, stale, unconfigured', () => {
+test('card webhook is blocked pending Visa decision, nothing stored', () => {
   const { program } = fresh();
   const now = Math.floor(Date.now() / 1000);
   const raw = JSON.stringify({ event_id: 'evt-1',
@@ -163,46 +163,12 @@ test('signed webhook slot: verify, replay, stale, unconfigured', () => {
   const sig = 'sha256=' + crypto
     .createHmac('sha256', 'webhook-secret').update(raw)
     .digest('hex');
-  const headers = { 'x-gmm-signature': sig,
-    'x-gmm-timestamp': String(now) };
-
-  const unconfigured = handleCardProgramWebhook(
-    { program, rawBody: raw, headers, env: {}, nowSeconds: now });
-  assert.strictEqual(unconfigured.http, 503);
-  assert.strictEqual(unconfigured.payload.error,
-    'WEBHOOK_SECRET_NOT_CONFIGURED');
-
-  const bad = handleCardProgramWebhook({ program, rawBody: raw,
-    headers: { ...headers, 'x-gmm-signature': 'sha256=00' },
+  const r = handleCardProgramWebhook({ program, rawBody: raw,
+    headers: { 'x-gmm-signature': sig,
+      'x-gmm-timestamp': String(now) },
     env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(bad.http, 401);
-
-  const ok = handleCardProgramWebhook({ program, rawBody: raw,
-    headers, env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(ok.http, 200);
-  assert.strictEqual(ok.payload.duplicate, false);
-  // Payload itself is never stored, only id/type/hash.
-  assert.strictEqual(program.webhook_events.length, 1);
-  assert.strictEqual(program.webhook_events[0].event_id, 'evt-1');
-  assert.ok(program.webhook_events[0].body_sha256);
-
-  const replay = handleCardProgramWebhook({ program, rawBody: raw,
-    headers, env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(replay.http, 200);
-  assert.strictEqual(replay.payload.duplicate, true);
-  assert.strictEqual(program.webhook_events.length, 1);
-
-  const staleRaw = JSON.stringify({ event_id: 'evt-2',
-    type: 'card.provisioned', timestamp: now - 3600 });
-  const staleSig = 'sha256=' + crypto
-    .createHmac('sha256', 'webhook-secret').update(staleRaw)
-    .digest('hex');
-  const stale = handleCardProgramWebhook({ program,
-    rawBody: staleRaw,
-    headers: { 'x-gmm-signature': staleSig,
-      'x-gmm-timestamp': String(now - 3600) },
-    env: PRODUCTION_ENV, nowSeconds: now });
-  assert.strictEqual(stale.http, 422);
-  assert.strictEqual(stale.payload.error,
-    'TIMESTAMP_OUTSIDE_REPLAY_WINDOW');
+  assert.strictEqual(r.http, 503);
+  assert.strictEqual(r.payload.error,
+    'CARD_WEBHOOK_BLOCKED_PENDING_VISA_DECISION');
+  assert.strictEqual(program.webhook_events.length, 0);
 });
