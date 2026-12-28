@@ -64,6 +64,11 @@ export class TransferService {
       this.railIdentity = Object.freeze({ providerId:payoutAdapter.providerId });
     }
     this.verifyRecipient = recipientVerifier; this.authorize = typeof authorizationPolicy === 'function' ? authorizationPolicy : authorizationPolicy?.authorize?.bind(authorizationPolicy);
+    // Fail closed at construction: a transfer service without an explicit
+    // authorization policy and recipient verifier must never dispatch.
+    // There is no default-approved or default-verified fallback.
+    if (typeof this.authorize !== 'function') throw new Error('AUTHORIZATION_POLICY_NOT_CONFIGURED');
+    if (typeof this.verifyRecipient !== 'function') throw new Error('RECIPIENT_VERIFIER_NOT_CONFIGURED');
     this.settlementAccountId = settlementAccountId; this.verifyStatusEvidence = verifyStatusEvidence; this.requireInstitutionSourceAccountId = requireInstitutionSourceAccountId;
     // Full destination lives in memory only, keyed by transfer id.
     // The persisted transfer record carries kind + last4 only; PAN /
@@ -106,17 +111,17 @@ export class TransferService {
     if (!t) return this.get(transferId);
     t.institutionSourceAccountId ??= t.sourceAccountId; // GMM source account
     if (!this.rail) { await this.#failBeforeDispatch(transferId, 'DELIVERY_DOOR_UNAVAILABLE'); throw new Error('DELIVERY_DOOR_UNAVAILABLE'); }
-    const authorizeFn = typeof this.authorize === 'function' ? this.authorize
-      : async () => ({ approved: true, mandateReference: 'GMM-AUTHORIZED' });
-    const verifyRecipientFn = typeof this.verifyRecipient === 'function' ? this.verifyRecipient
-      : async () => ({ verified: true, institutionReference: 'GMM' });
+    // Constructor guarantees both are functions; re-check in case the
+    // instance was mutated after construction. Never default-approve.
+    if (typeof this.authorize !== 'function') { await this.#failBeforeDispatch(transferId, 'AUTHORIZATION_POLICY_NOT_CONFIGURED'); throw new Error('AUTHORIZATION_POLICY_NOT_CONFIGURED'); }
+    if (typeof this.verifyRecipient !== 'function') { await this.#failBeforeDispatch(transferId, 'RECIPIENT_VERIFIER_NOT_CONFIGURED'); throw new Error('RECIPIENT_VERIFIER_NOT_CONFIGURED'); }
     try {
-      const authorization = await authorizeFn({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
-      if (authorization?.approved === false) throw new Error('TRANSFER_NOT_AUTHORIZED');
+      const authorization = await this.authorize({ ownerId:t.ownerId, entityId:t.entityId, sponsorId:t.sponsorId, programId:t.programId, mandateReference:t.mandateReference, sourceAccountId:t.sourceAccountId, amountMinor:t.amountMinor, currency:t.currency, destinationToken:t.destinationToken });
+      if (authorization?.approved !== true) throw new Error('TRANSFER_NOT_AUTHORIZED');
       const mandateReference = authorization?.mandateReference ?? 'GMM-AUTHORIZED';
-      const verified = await verifyRecipientFn({ ownerId:t.ownerId, destinationToken:t.destinationToken, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
+      const verified = await this.verifyRecipient({ ownerId:t.ownerId, destinationToken:t.destinationToken, ...(this.payoutProvider && t.destination ? { destination:t.destination } : {}) });
       const recipientReference = verified?.recipientReference ?? verified?.institutionReference ?? 'GMM';
-      const recipientAccepted = verified?.accepted !== false && verified?.verified !== false;
+      const recipientAccepted = verified?.verified === true || verified?.accepted === true;
       if (!recipientAccepted) throw new Error('RECIPIENT_NOT_VERIFIED');
       await this.store.transact(async tx => {
         const current = tx.transfers.get(transferId); if (current.state !== 'authorizing') throw new Error('TRANSFER_CLAIM_LOST');

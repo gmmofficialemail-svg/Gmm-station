@@ -77,6 +77,10 @@ test('09/10/29: authorize+reserve, internal delivery settles, receipt last', asy
     destination: { kind: 'gmm_internal', internalRoutingCode: b.internalRoutingCode },
   });
   assert.equal(done.delivered, true);
+  assert.equal(done.internal_delivered, true);
+  assert.equal(done.delivered_external, false);
+  assert.equal(done.settlement_confirmed_external, false);
+  assert.equal(done.external_recognition, 'internal_delivery');
   assert.equal(done.receipt.stamped, 'last_after_reconciliation');
   assert.equal((await e.balance(b.accountId)).postedMinor, 2500);
   assert.equal((await e.balance(a.accountId)).postedMinor, 7500);
@@ -97,6 +101,8 @@ test('10/29/31: external send without pathway stays prepared, never faked', asyn
   const prepared = await e.executeSend({ intentId: intent.intentId, destination: { kind: 'external_bank' } });
   assert.equal(prepared.dispatched, false);
   assert.equal(prepared.delivered, false);
+  assert.equal(prepared.internal_delivered, false);
+  assert.equal(prepared.delivered_external, false);
   assert.equal(prepared.settlement_confirmed, false);
   assert.equal(prepared.capability, 'performed_inside_gmm');
   const cancelled = await e.cancelSend({ intentId: intent.intentId });
@@ -127,6 +133,8 @@ test('10/29: external dispatch via wired pathway, settlement only on bound evide
     evidence: evidence({ transferId: intent.intentId, providerReference: 'prov-123', amountMinor: 100, status: 'settled' }),
   });
   assert.equal(settled.settlement_confirmed, true);
+  assert.equal(settled.delivered_external, true);
+  assert.equal(settled.internal_delivered, false);
   assert.equal(settled.receipt.stamped, 'last_after_reconciliation');
 });
 

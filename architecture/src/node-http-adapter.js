@@ -3,7 +3,12 @@ import { URL } from 'node:url';
 import { createSuperwomanRouteHandler } from './superwoman-routes.js';
 import { createUnitExternalBankHandler } from './unit-external-bank.js';
 
-const MAX_BODY_BYTES = 64 * 1024;
+// Aligned with the station server's default JSON body limit
+// (server.js readBody: 256 * 1024). The previous 64 KiB cap rejected
+// legitimate Superwoman API payloads with REQUEST_BODY_TOO_LARGE in
+// production logs. Bodies are never truncated: over-limit requests
+// fail closed with a clear 413 naming the limit.
+export const MAX_BODY_BYTES = 256 * 1024;
 
 /**
  * Creates the Superwoman API HTTP server. Owner authentication is supplied by
@@ -54,8 +59,11 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
     } catch (error) {
       const code = error?.message === 'REQUEST_BODY_TOO_LARGE' ? 413
         : error?.message === 'INVALID_JSON_BODY' ? 400 : 500;
-      logger({ event: 'superwoman_http_error', code: error?.message ?? 'UNKNOWN' });
-      sendJson(res, code, { error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR' });
+      logger({ event: 'superwoman_http_error', code: error?.message ?? 'UNKNOWN',
+        method: req.method ?? null, path: (() => { try { return new URL(req.url ?? '/', 'http://localhost').pathname; } catch { return null; } })(),
+        ...(code === 413 ? { max_body_bytes: MAX_BODY_BYTES } : {}) });
+      sendJson(res, code, { error: code === 413 ? 'REQUEST_BODY_TOO_LARGE' : code === 400 ? 'INVALID_JSON_BODY' : 'INTERNAL_SERVER_ERROR',
+        ...(code === 413 ? { max_body_bytes: MAX_BODY_BYTES } : {}) });
     }
   });
 }
@@ -67,6 +75,8 @@ function sendJson(res, status, body) {
 
 async function readRequestBody(req) {
   if (!['POST', 'PUT', 'PATCH'].includes(String(req.method).toUpperCase())) return { body:{}, rawBody:'' };
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw new Error('REQUEST_BODY_TOO_LARGE');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {

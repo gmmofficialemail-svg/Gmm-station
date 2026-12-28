@@ -227,7 +227,7 @@ test('four-digit PIN is cryptographically random, returned once, and stored only
   const set = setCardPin({ cards, id, env: {} });
   assert.strictEqual(set.http, 200);
   const pin = set.payload.pin_once;
-  assert.match(pin, /^\\d{4}$/);
+  assert.match(pin, /^\d{4}$/);
   assert.strictEqual(set.payload.pin_length, 4);
   assert.strictEqual(set.payload.pin_stored_plaintext, false);
   assert.ok(!JSON.stringify(cards).includes(pin));

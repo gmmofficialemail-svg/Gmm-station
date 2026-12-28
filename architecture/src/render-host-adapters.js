@@ -230,7 +230,7 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
   const refreshDoorRecognition = async kind => {
     const kinds = kind ? [kind]
       : Object.keys(destinationAdapterConfig(env));
-    for (const k of kinds) {
+    await Promise.all(kinds.map(async k => {
       // A delivered Superwoman execution with an external reference is
       // recognition evidence for that door; queuing alone is not.
       try {
@@ -241,11 +241,11 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
             adapterId: `gmm-${k}-adapter`,
             recognitionReference: proof.recognitionReference,
           });
-          continue;
+          return;
         }
       } catch { /* proof lookup never blocks readiness */ }
       await doorRegistry.refreshRecognition(k);
-    }
+    }));
     return doorRegistry.registeredKinds;
   };
   const venmoDoor = Object.freeze({

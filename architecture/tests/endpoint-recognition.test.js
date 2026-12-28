@@ -118,3 +118,12 @@ test('unbound recognition evidence never verifies; door stays open', () => {
   assert.equal(registry.doorReport().venmo.recognition_status,
     'ready');
 });
+
+test('recognition fetch times out instead of hanging readiness', async () => {
+  const hangingFetch = (url, opts) => new Promise((resolve, reject) => {
+    opts.signal.addEventListener('abort', () => reject(opts.signal.reason));
+  });
+  await assert.rejects(
+    () => fetchEndpointRecognition('venmo', { env, fetchImpl: hangingFetch, timeoutMs: 20 }),
+    /abort|timeout/i);
+});

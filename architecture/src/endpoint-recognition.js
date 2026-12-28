@@ -70,6 +70,10 @@ export function verifyEndpointRecognition(kind, envelope, {
 export async function fetchEndpointRecognition(kind, {
   env = {}, fetchImpl = globalThis.fetch,
   identity = createDynamicWorkloadIdentity(), clock,
+  // Recognition is a readiness/records lookup: it must never hang
+  // readiness (or a test) on an unreachable endpoint. Fail closed
+  // after a bounded wait; callers already treat failure as unrecognized.
+  timeoutMs = 3000,
 } = {}) {
   const k = normalizeDestinationKind(kind);
   const config = endpointRecognitionConfig(env)[k];
@@ -85,6 +89,7 @@ export async function fetchEndpointRecognition(kind, {
   const a = identity.signAssertion({ destinationKind: k, payload });
   const res = await fetchImpl(config.recognition_url, {
     method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       'Content-Type': 'application/json',
       'X-GMM-Assertion': a.assertion,

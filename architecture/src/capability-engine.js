@@ -520,6 +520,10 @@ export class GmmCapabilityEngine {
       this.#event('send_delivered_internal', intentId, { target: target.accountId });
       return Object.freeze({
         ...intent, dispatched: true, delivered: true,
+        // Unambiguous scope: this is in-ledger GMM delivery only. It is
+        // NOT external/network delivery and must never be read as such.
+        internal_delivered: true, delivered_external: false,
+        settlement_confirmed_external: false,
         capability: 'performed_inside_gmm', external_recognition: 'internal_delivery',
         architectures: Object.freeze(['10', '29', '02', '07', '12']),
       });
@@ -539,7 +543,9 @@ export class GmmCapabilityEngine {
       intent.state = 'prepared_awaiting_external_recognition';
       this.#event('send_prepared_external', intentId, { kind: destination.kind });
       return Object.freeze({
-        ...intent, dispatched: false, delivered: false, settlement_confirmed: false,
+        ...intent, dispatched: false, delivered: false,
+        internal_delivered: false, delivered_external: false,
+        settlement_confirmed: false, settlement_confirmed_external: false,
         capability: 'performed_inside_gmm',
         external_recognition: 'awaiting_approved_delivery_pathway',
         missing: Object.freeze(['approved_external_delivery_pathway_recognition']),
@@ -562,6 +568,8 @@ export class GmmCapabilityEngine {
     this.#event('send_submitted_external', intentId, { providerReference });
     return Object.freeze({
       ...intent, dispatched: providerReference !== null, delivered: false,
+      internal_delivered: false, delivered_external: false,
+      settlement_confirmed_external: false,
       orchestration_owner: 'gmm_superwoman_capability_engine',
       settlement_confirmed: false, // proof comes after dispatch (29/31)
       capability: 'performed_inside_gmm',
@@ -587,7 +595,9 @@ export class GmmCapabilityEngine {
     if (!bound) {
       this.#event('delivery_evidence_rejected_unbound', intentId, {});
       return Object.freeze({
-        ...intent, settlement_confirmed: false,
+        ...intent, delivered: false, internal_delivered: false,
+        delivered_external: false,
+        settlement_confirmed: false, settlement_confirmed_external: false,
         external_recognition: 'evidence_not_bound',
         missing: Object.freeze(['bound_delivery_settlement_evidence']),
       });
@@ -610,7 +620,9 @@ export class GmmCapabilityEngine {
     });
     this.#event('send_settled_external', intentId, {});
     return Object.freeze({
-      ...intent, delivered: true, settlement_confirmed: true,
+      ...intent, delivered: true, internal_delivered: false,
+      delivered_external: true,
+      settlement_confirmed: true, settlement_confirmed_external: true,
       capability: 'performed_inside_gmm', external_recognition: 'bound_evidence',
       architectures: Object.freeze(['29', '11', '12', '07', '31']),
     });
