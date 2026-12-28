@@ -44,6 +44,12 @@ function cardDetailsView({ slot = 1, card = {}, profile = {} } = {}) {
     cvv: { label: 'CVV', masked: '•••', stored: false,
       reveal_available: false,
       reveal_gate: 'ISSUER_BIN_TOKENIZATION_EVIDENCE_REQUIRED' },
+    expiry: { label: 'Expiry', masked: card.expiry_masked || '••/••',
+      present: !!card.expiry_masked, reveal_gate: 'ISSUER_BIN_TOKENIZATION_EVIDENCE_REQUIRED' },
+    name_on_card: card.name_on_card || profile.name_on_card || null,
+    network: card.network || 'Visa partner application waiting',
+    activation: { activated: false, status: 'not_activated_pending_issuer_evidence',
+      exact_gate: 'Bound issuer authorization + assigned BIN + tokenization evidence required; Visa model decision pending' },
     billing_zip: profile.billing_zip || null,
     billing_address: profile.billing_address || null,
     phone_number_masked: maskPhone(profile.phone_number),
@@ -55,7 +61,7 @@ function cardDetailsView({ slot = 1, card = {}, profile = {} } = {}) {
   };
 }
 function revealCardDetails({ ownerAuthenticated, issuerEvidenceBound,
-  transientPan, transientCvv } = {}) {
+  transientPan, transientCvv, transientExpiry } = {}) {
   if (!ownerAuthenticated) return { ok: false, status: 'not_revealed',
     reason: 'OWNER_AUTHENTICATION_REQUIRED', message: 'Unlock first. Nothing revealed.' };
   if (!issuerEvidenceBound) return { ok: false, status: 'not_revealed',
@@ -68,7 +74,7 @@ function revealCardDetails({ ownerAuthenticated, issuerEvidenceBound,
     message: 'Issuer CVV is not available. Nothing revealed.' };
   const d = String(transientPan).replace(/\D/g, '');
   return { ok: true, status: 'revealed_once', cache_control: 'no-store',
-    card_number: d.replace(/(\d{4})(?=\d)/g, '$1 '), cvv: String(transientCvv),
+    card_number: d.replace(/(\d{4})(?=\d)/g, '$1 '), cvv: String(transientCvv), expiry: transientExpiry || null,
     stored: false, logged: false };
 }
 module.exports = { luhn16, cleanProfile, cardDetailsView, revealCardDetails };

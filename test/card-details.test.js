@@ -8,7 +8,7 @@ test('fields present, masked, limits not balances',()=>{
  assert.equal(v.cvv.masked,'•••');assert.equal(v.cvv.stored,false);
  assert.equal(v.billing_zip,'60601');assert.equal(v.billing_address,'1 Main St');
  assert.equal(v.phone_number_masked,'•••-•••-0100');
- assert.equal(v.limits.limits_are_balances,false);
+ assert.equal(v.limits.limits_are_balances,false);assert.equal(v.expiry.masked,'••/••');assert.equal(v.activation.activated,false);assert.match(v.activation.exact_gate,/issuer authorization/);
 });
 test('PAN/CVV never stored in profile',()=>{
  assert.equal(cleanProfile({zip:'60601',address:'1 Main',phone:'3125550100',cvv:'123'}).ok,false);

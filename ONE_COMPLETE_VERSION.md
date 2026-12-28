@@ -42,7 +42,7 @@ way out. Workers run 90 minutes, sleep 90 minutes.
   173 is not a code count and is not carried as a fake total.
 
 ## Card fields in the app
-16-digit card number, CVV, ZIP, address, and phone number fields are in
+Four cards, each with 16-digit card number, CVV, expiry/full info, ZIP, address, and phone number fields. Activation is truthful: not activated until bound issuer/BIN/tokenization evidence, exact gate shown are in
 the simple owner flow (`/v1/superwoman/my-money/card-details`).
 Masked by default, authenticated owner reveal only, CVV never stored or
 logged, full PAN never stored/displayed in plaintext records/logs,
