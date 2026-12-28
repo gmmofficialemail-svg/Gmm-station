@@ -356,14 +356,25 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
         const sourceOk = destinationAccountId
           ? Boolean(sourceAccountId && sourceAccountId !== destinationAccountId)
           : sourceAccountId === sponsor?.account_id;
-        if (!sponsor || ownerId !== sponsor.owner_id || !sourceOk ||
-            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
-            amountMinor > cap) {
+        const internal = Boolean(destinationAccountId);
+        const approved = internal
+          ? Boolean(ownerId && sourceAccountId && sourceAccountId !== destinationAccountId &&
+              Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
+              amountMinor <= MAX_EXTERNAL_SEND_MINOR)
+          : Boolean(sponsor && ownerId === sponsor.owner_id && sourceOk &&
+              Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
+              amountMinor <= cap);
+        if (!approved) {
           return Object.freeze({ approved: false, reference: null,
             reason: 'TRANSFER_LIMIT_EXCEEDED' });
         }
+        // Internal GMM account moves use the authenticated owner's
+        // internal authorization policy; they do not require external
+        // sponsorship approval or invent an external bank reference.
         return Object.freeze({ approved: true,
-          reference: sponsor.approval_reference });
+          reference: internal
+            ? `gmm-internal-limit:${ownerId}:${sourceAccountId}:${destinationAccountId}`
+            : sponsor.approval_reference });
       }
     }),
     consent: Object.freeze({
@@ -374,14 +385,24 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
           ? Boolean(sourceAccountId && sourceAccountId !== destinationAccountId)
           : sourceAccountId === sponsor?.account_id &&
             mandateReference === sponsor?.mandate_reference;
-        if (!sponsor || ownerId !== sponsor.owner_id || !bound ||
-            !Number.isSafeInteger(amountMinor) || amountMinor <= 0 ||
-            amountMinor > MAX_EXTERNAL_SEND_MINOR) {
+        const internal = Boolean(destinationAccountId);
+        const approved = internal
+          ? Boolean(ownerId && sourceAccountId && sourceAccountId !== destinationAccountId &&
+              Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
+              amountMinor <= MAX_EXTERNAL_SEND_MINOR)
+          : Boolean(sponsor && ownerId === sponsor.owner_id && bound &&
+              Number.isSafeInteger(amountMinor) && amountMinor > 0 &&
+              amountMinor <= MAX_EXTERNAL_SEND_MINOR);
+        if (!approved) {
           return Object.freeze({ approved: false, reference: null,
             reason: 'TRANSFER_CONSENT_REQUIRED' });
         }
+        // Internal consent is scoped to the authenticated owner and
+        // exact GMM account pair; no outside sponsor is represented.
         return Object.freeze({ approved: true,
-          reference: sponsor.mandate_reference });
+          reference: internal
+            ? `gmm-internal-consent:${ownerId}:${sourceAccountId}:${destinationAccountId}`
+            : sponsor.mandate_reference });
       }
     }),
 
