@@ -4,6 +4,12 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const _crypto = require('node:crypto');
+
+const _devicePair = _crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const _devicePublicDer = _devicePair.publicKey.export({ type: 'spki', format: 'der' });
+const _deviceFingerprint = _crypto.createHash('sha256').update(_devicePublicDer).digest('hex');
+process.env.GMM_DEVICE_TRUSTED_FINGERPRINTS = _deviceFingerprint;
 
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
 // Owner PIN unlock (hash only): high-risk binds/issuance require
@@ -29,6 +35,27 @@ test.after(() => { server.close(); server.closeAllConnections?.(); });
 
 const auth = { 'Authorization': 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
+
+function deviceHeaders(method, pathname, body = '', pair = _devicePair, nonce = _crypto.randomUUID()) {
+  const pub = pair.publicKey.export({ type: 'spki', format: 'der' });
+  const fingerprint = _crypto.createHash('sha256').update(pub).digest('hex');
+  const timestamp = Math.floor(Date.now() / 1000);
+  const bodyHash = _crypto.createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex');
+  const origin = new URL(base).origin;
+  const canonical = [method.toUpperCase(), origin + pathname, bodyHash,
+    String(timestamp), nonce].join('\\n');
+  const signature = _crypto.sign('sha256', Buffer.from(canonical, 'utf8'),
+    pair.privateKey).toString('base64url');
+  return {
+    'X-GMM-Device-Key': pub.toString('base64url'),
+    'X-GMM-Device-Fingerprint': fingerprint,
+    'X-GMM-Device-Timestamp': String(timestamp),
+    'X-GMM-Device-Nonce': nonce,
+    'X-GMM-Device-Body-SHA256': bodyHash,
+    'X-GMM-Device-Signature': signature,
+    'Content-Type': 'application/json'
+  };
+}
 
 let _ownerAuth = null;
 async function ownerHeaders() {
@@ -64,7 +91,6 @@ async function bindRealNumbers(pathname, routing, account) {
 // v48 signed evidence helper: Welcome is the external approver;
 // her fingerprint is served at GET /v1/welcome/evidence-approver
 // (URL, not an allowlist). Legacy default signs as Welcome.
-const _crypto = require('node:crypto');
 const _evPair = _crypto.generateKeyPairSync('ed25519');
 function signEvidence(fields, approverId = 'external-approver-1', ttlMs = 3600000) {
   // Test-only external signer. The station has no trusted external
@@ -110,6 +136,49 @@ const recipient = {
     zip: '60601', country: 'US' },
   phone: '555-0100', email: 'test@example.com',
 };
+
+test('device-signed short-lived request proves identity without a bearer token', async () => {
+  const pathname = '/v1/identity/probe';
+  const res = await fetch(base + pathname, {
+    headers: deviceHeaders('GET', pathname)
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.identity, 'proven');
+});
+
+test('device request assertion is one-use and replay is rejected', async () => {
+  const pathname = '/v1/identity/probe';
+  const headers = deviceHeaders('GET', pathname);
+  const first = await fetch(base + pathname, { headers });
+  assert.equal(first.status, 200);
+  const replay = await fetch(base + pathname, { headers });
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json()).error, 'DEVICE_ASSERTION_REPLAYED');
+});
+
+test('untrusted device fingerprint is refused before station access', async () => {
+  const otherPair = _crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pathname = '/v1/identity/probe';
+  const res = await fetch(base + pathname, {
+    headers: deviceHeaders('GET', pathname, '', otherPair)
+  });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error, 'DEVICE_IDENTITY_NOT_TRUSTED');
+});
+
+test('signed device assertion binds the request body', async () => {
+  const pathname = '/v1/settlements';
+  const signedBody = JSON.stringify({ amount_minor: 150000, currency: 'USD', recipient: {} });
+  const alteredBody = JSON.stringify({ amount_minor: 150001, currency: 'USD', recipient: {} });
+  const headers = deviceHeaders('POST', pathname, signedBody);
+  headers['Idempotency-Key'] = 'device-body-binding-0001';
+  const res = await fetch(base + pathname, {
+    method: 'POST', headers, body: alteredBody
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'INVALID_JSON');
+});
 
 test('identity probe refuses wrong identity, proves right identity', async () => {
   let res = await fetch(base + '/v1/identity/probe',
