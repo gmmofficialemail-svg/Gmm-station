@@ -76,7 +76,7 @@ export class SuperwomanMasterControl {
       paymentProcessor: 'none_gmm_owned',
       staticKeyPolicy: 'forbidden_workload_identity_required',
       externalMoneyMovement: readiness.directReady ? 'direct_gmm_straight_shot' : 'blocked_direct_delivery_door_not_configured',
-      outgoingMode: 'direct_gmm_straight_shot', endpointStatus: readiness.endpointStatus ?? 'direct_gmm_straight_shot', directReady: readiness.directReady === true, destinations: readiness.destinations ?? null, directMissing: readiness.directMissing ?? [], externalProviderInCode: true, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
+      outgoingMode: 'direct_gmm_straight_shot', endpointStatus: readiness.endpointStatus ?? 'direct_gmm_straight_shot', directReady: readiness.directReady === true, destinations: readiness.destinations ?? null, directMissing: readiness.directMissing ?? [], externalProviderInCode: false, architecturesTotal: ALL_GMM_ARCHITECTURES.length,
       architecturePlacement: architecturePlacement(),
       architectureSlots: architectureSlotReport(),
       sendingReadiness: this.sendingCapability.readiness(),
