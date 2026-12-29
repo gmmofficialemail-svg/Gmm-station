@@ -33,6 +33,40 @@ test('GMM internal transfer rejects foreign accounts, same account and insuffici
   await assert.rejects(()=>service.transfer({ownerId:'owner-1',sourceAccountId:'source',destinationAccountId:'destination',amountMinor:5000,idempotencyKey:'internal-transfer-0004'}),/INSUFFICIENT_AVAILABLE_FUNDS/);
 });
 
+test('ledger rechecks owner and account state atomically for internal transfers', async () => {
+  const {ledger,store}=await fixture();
+  await assert.rejects(
+    () => ledger.postOwnerTransfer({
+      ownerId:'owner-1', debitAccountId:'source', creditAccountId:'foreign',
+      amountMinor:100, currency:'USD', reference:'direct-owner-check-1'
+    }),
+    /GMM_INTERNAL_TRANSFER_ACCOUNT_NOT_FOUND/
+  );
+  await store.seedAccount('restricted',0,{ownerId:'owner-1',status:'restricted'});
+  await assert.rejects(
+    () => ledger.postOwnerTransfer({
+      ownerId:'owner-1', debitAccountId:'source', creditAccountId:'restricted',
+      amountMinor:100, currency:'USD', reference:'direct-owner-check-2'
+    }),
+    /GMM_INTERNAL_TRANSFER_ACCOUNT_NOT_FOUND/
+  );
+  assert.equal((await ledger.balance('source')).postedMinor,1000);
+});
+
+test('simultaneous GMM internal transfers cannot spend the same available balance twice', async () => {
+  const {ledger,service,store}=await fixture();
+  const request=(idempotencyKey)=>service.transfer({
+    ownerId:'owner-1',sourceAccountId:'source',destinationAccountId:'destination',
+    amountMinor:750,currency:'USD',idempotencyKey
+  });
+  const results=await Promise.allSettled([request('concurrent-transfer-0001'),request('concurrent-transfer-0002')]);
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(results.filter(x=>x.status==='rejected').length,1);
+  assert.equal((await ledger.balance('source')).postedMinor,250);
+  assert.equal((await ledger.balance('destination')).postedMinor,750);
+  assert.equal(store.journals.size,1);
+});
+
 test('GMM internal routing code resolves only accounts belonging to the owner',async()=>{
   const {store}=await fixture();
   const accounts=new GmmAccountInfrastructure({store:{createAccount:async()=>{},findAccountByCreationIdempotency:async()=>null,listAccountsForOwner:ownerId=>store.listAccountsForOwner(ownerId),getAccount:id=>store.getAccount(id),findAccountByInternalRoutingCode:code=>store.findAccountByInternalRoutingCode(code)}});
