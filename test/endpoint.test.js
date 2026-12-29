@@ -5129,10 +5129,10 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
     assert.ok(j.external_capabilities.includes(id), id);
   for (const m of j.modules.filter((x) => x.external_facing)) {
     assert.equal(m.route,
-      'gmm_account_to_destination', m.id); assert.equal(m.welcome_in_path,false,m.id);
+      'gmm_account_to_destination_external_dispatch_not_configured', m.id); assert.equal(m.welcome_in_path,false,m.id);
     assert.equal(m.through, 'gmm_account',
       m.id);
-    assert.equal(m.direct_ready, true, m.id);
+    assert.equal(m.direct_ready, false, m.id);
     assert.equal(m.paypal_authority, false, m.id);
     assert.equal(m.dispatch_endpoint,
       'POST /v1/superwoman/settlements', m.id);
@@ -5143,8 +5143,7 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
     { headers: auth });
   const bp = await res.json();
   for (const f of bp.functions) {
-    assert.equal(f.through, 'welcome_to_any_and_everything_banking',
-      f.id);
+    assert.equal(f.through, 'gmm_account', f.id);
     assert.equal(f.welcome_identity.role, 'external_account', f.id);
     assert.equal(f.paypal_authority, false, f.id);
   }
@@ -5156,14 +5155,8 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   assert.ok(!sendHtml.includes('#0070e0'));
 });
 
-test('no verification gates: complete Venmo-card preflight ready, dispatch automatic', async () => {
+test('external preflight stays blocked without an authorized destination executor', async () => {
   const m = require('../server.js');
-  // Every destination kind direct-ready through Welcome, no door gate.
-  for (const kind of ['card','bank','venmo','western_union','moneygram',
-      'cash_app','onepay','external_bank_account']) {
-    assert.equal(m.missingCapabilityFor(kind), null, kind);
-  }
-  assert.equal(m.welcomeRailPreflightBlocker({}), null);
   const saved = { ...process.env };
   Object.assign(process.env, { GMM_OWNER_ID: 'o', GMM_OWNER_PASSWORD: 'p',
     GMM_ACCOUNT_ID: 'acct-1' });
@@ -5177,12 +5170,13 @@ test('no verification gates: complete Venmo-card preflight ready, dispatch autom
           card_number: '4111110000056403', card_expiry: '12/28',
           cardholder_name: 'Test Person', billing_zip: '60601' } }) });
     const j = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(j.ready, true);
-    assert.deepEqual(j.blockers, []);
+    assert.equal(res.status, 422);
+    assert.equal(j.ready, false);
+    assert.ok(j.blockers.includes('external_dispatch_not_configured'));
     assert.equal(j.recipient_complete, true);
-    assert.equal(j.dispatch_attemptable, true);
-    assert.equal(m._records().length, before); // preflight creates nothing
+    assert.equal(j.dispatch_attemptable, false);
+    assert.equal(j.direct_ready, false);
+    assert.equal(m._records().length, before);
   } finally {
     for (const k of Object.keys(process.env)) {
       if (!(k in saved)) delete process.env[k];
