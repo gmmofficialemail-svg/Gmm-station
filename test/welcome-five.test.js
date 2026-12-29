@@ -62,7 +62,7 @@ test.before(async () => {
   assert.equal(status, 200);
   welcomeAcct().balance_minor = 1000000;
 });
-test.after(() => { global.fetch = realFetch; server.close(); });
+test.after(() => { global.fetch = realFetch; server.closeAllConnections?.(); server.close(); });
 
 test('no configured external executor: send blocked before reserve', async () => {
   const before = welcomeAcct().balance_minor;
