@@ -14920,87 +14920,11 @@ function moveGmmToWelcomeForPayout(amountMinor,idempotencyKey){
 // Email destination: reserve Welcome -> destination clearing pending
 // recognition. No PayPal dispatch; destination credit only on bound
 // destination evidence (see payout evidence handler).
-function payoutCapabilityEmailSend({amountMinor,recipientName,receiverEmail,
-    consentReference,idempotencyKey}){
-  const intentId='gmm_'+crypto.createHash('sha256')
-    .update('external-send:'+idempotencyKey).digest('hex').slice(0,32);
-  const existing=records.find(r=>r.id===intentId);
-  if(existing)return {http:200,payload:payoutRecordView(existing)};
-  const railBlocker=welcomeRailPreflightBlocker();
-  const railConfig=v34DispatchConfig();
-  const preBlockers=[];
-  if(railBlocker)preBlockers.push(railBlocker);
-  if(railConfig.configured&&railConfig.adapter!=='unit_ach'&&
-      !v34DecryptedNumbers('welcome'))
-    preBlockers.push(v36SendBlocker('WELCOME_NUMBERS_NOT_ENTERED',
-      'Bind real Welcome routing + full account same-request first; blocked before any GMM-to-Welcome move or reserve.'));
-  if(preBlockers.length)return {http:409,payload:{
-    error:preBlockers[0].error,blockers:preBlockers,
-    preflight:v36Preflight(),preflight_blocked:true,
-    settled_claimed:false,credited_minor_claimed:0,
-    message:'Preflight blocked this send before any move, reserve, or enrollment. Nothing moved.'}};
-  const moved=moveGmmToWelcomeForPayout(amountMinor,idempotencyKey);
-  if(moved.http)return moved;
-  const welcome=moved.welcome;
-  const clearing=gmmNamedAccount('welcome-destination-clearing',
-    'Welcome destination external-account clearing','external_clearing');
-  const now=new Date().toISOString();
-  welcome.balance_minor-=amountMinor;clearing.balance_minor+=amountMinor;
-  const reference='GMM-PAYOUT-'+intentId.slice(4,20).toUpperCase();
-  const record={id:intentId,execution_command_id:'cmd_'+intentId.slice(4),
-    command_id:'cmd_'+intentId.slice(4),idempotency_key:idempotencyKey,
-    status:'ready',amount_minor:amountMinor,
-    currency:'USD',rail:'gmm_external_out_door',
-    destination:{kind:'paypal_email',name:recipientName||null,
-      email_masked:receiverEmail.replace(/^(.{2})[^@]*(@.*)$/,'$1***$2')},
-    consent_reference:consentReference||null,reference,
-    provider_reference:null,settled_at:null,internal_settled:false,
-    welcome_settled:false,external_settled:false,
-    external_receipt_verified:false,destination_credited_minor:0,
-    external_recognition:'welcome_to_any_and_everything_banking_destination_credit_only_on_bound_evidence',
-    external_blocker:null,
-    reservation_state:'reserved_in_welcome_destination_clearing_pending_recognition',
-    clearing_account_id:clearing.id,
-    delivery_status:'pending_destination_recognition_not_delivered',
-    attempts:1,fee_minor:0,provider:'gmm_payout_capability_inside',
-    third_party:'welcome_to_any_and_everything_banking',
-    other_third_parties:'none',delivery_door:welcomeDeliveryDoor(),
-    payout_capability:payoutCapability(),
-    dispatch:{door:'welcome_delivery_door',dispatched_at:now,
-      welcome_debited_minor:amountMinor,destination_credited_minor:0,
-      reserved_minor:amountMinor,
-      lifecycle:['intent','authorize','reserve','dispatch',
-        'ready']},
-    processor:{architecture_02:'no_payment_processor_inside_gmm',
-      architecture_03:'no_static_keys_dynamic_identity',
-      external_processor:null,controls:'superwoman',
-      money_source:'gmm_balance_to_welcome_balance',
-      steps:{intent:{at:now,by:'gmm_inside'},
-        authorize:{at:now,by:'superwoman'},
-        reserve:{at:now,by:'welcome_ledger'},
-        dispatch:{at:now,by:'welcome_delivery_door'},
-        destination_credit:{at:null,by:'destination_ledger_only'},
-        evidence:{at:null,by:'bound_destination_evidence'},
-        receipt:{at:now,by:'gmm_inside_reservation_receipt_not_settlement'}}},
-    journal:[
-      {account_id:welcome.id,debit_minor:amountMinor,credit_minor:0,
-        leg:'reserve_debit_welcome_third_party'},
-      {account_id:clearing.id,debit_minor:0,credit_minor:amountMinor,
-        leg:'reserve_in_destination_clearing_pending_recognition'}],
-    reconciled_at:now,
-    receipt:{reference,kind:'reservation_receipt_not_settlement',
-      stamped:'last_after_reconciliation'},
-    receipt_stamped_at:now,
-    source_balance_after_minor:moved.checking?moved.checking.balance_minor:null,
-    welcome_balance_after_minor:welcome.balance_minor,
-    recipient_balance_after_minor:clearing.balance_minor,
-    clearing_balance_after_minor:clearing.balance_minor,
-    message:'GMM payout capability inside: intent, authorize, reserve, dispatch through Welcome (third party) pending destination recognition. PayPal is capability source reference only — no partnership, approval, balance, or settlement authority. NOT delivered until bound destination credit evidence.',
-    created_at:now,updated_at:now};
-  bindSuperwomanAuthorization(record,{recipientName,
-    destKind:'paypal_email',via:'payout_capability_email'});
-  records.push(record);saveRecords();
-  return {http:202,payload:payoutRecordView(record)};
+function payoutCapabilityEmailSend() {
+  return { http: 409, payload: {
+    error: 'DESTINATION_ADAPTER_NOT_REGISTERED',
+    settled_claimed: false, credited_minor_claimed: 0,
+    message: 'PayPal is a destination reference only. No PayPal API, processor, funding connection, reserve, or dispatch is authorized.' } };
 }
 async function handlePayoutCapabilitySendOut(req,res){
   if(!authorize(req,res))return;
