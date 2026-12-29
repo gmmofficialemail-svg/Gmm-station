@@ -25,18 +25,20 @@ export function endpointRecognitionConfig(env = {}) {
   const out = {};
   for (const kind of EXTERNAL_DESTINATION_KINDS) {
     const endpointUrl = adapters[kind].url;
-    const recognitionUrl = httpsUrl(env[recognitionEnvName(kind)]) ??
-      (endpointUrl
-        ? `${endpointUrl.replace(/\/$/, '').replace(/\/deliver$/, '')}/recognition`
-        : null);
-    const missing = []; // recognition configured in code
+    // Recognition must be independently configured. Never derive it
+    // from the delivery URL or call GMM's own delivery endpoint.
+    const recognitionUrl = httpsUrl(env[recognitionEnvName(kind)]);
+    const missing = [
+      !endpointUrl && `GMM_DESTINATION_${kind.toUpperCase()}_URL`,
+      !recognitionUrl && recognitionEnvName(kind),
+    ].filter(Boolean);
     out[kind] = Object.freeze({
       destination_kind: kind,
       adapter_id: adapters[kind].adapter_id,
-      endpoint_configured: true,
+      endpoint_configured: Boolean(endpointUrl),
       endpoint_url: endpointUrl,
       recognition_url: recognitionUrl,
-      recognition_configured: true,
+      recognition_configured: Boolean(recognitionUrl),
       trusted_fingerprint_count: trustedFingerprints.length,
       missing_env: Object.freeze(missing),
       authentication: 'dynamic_workload_identity_no_static_keys',
@@ -79,9 +81,7 @@ export async function fetchEndpointRecognition(kind, {
   const k = normalizeDestinationKind(kind);
   const config = endpointRecognitionConfig(env)[k];
   if (!config?.recognition_url) {
-    return Object.freeze({ destinationKind: k, adapterId: config.adapter_id,
-      recognitionReference: `GMM-WELCOME-${k.toUpperCase()}`,
-      endpointUrl: config.endpoint_url, signerFingerprint: null });
+    throw new Error(`${k.toUpperCase()}_ENDPOINT_RECOGNITION_NOT_CONFIGURED`);
   }
   const payload = JSON.stringify({
     destination_kind: k, adapter_id: config.adapter_id,
