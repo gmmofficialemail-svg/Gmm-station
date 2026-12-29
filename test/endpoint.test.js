@@ -2819,6 +2819,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   const srv = require('../server.js');
   const checking = srv._collections().accounts.find((a) => a.id === 'checking');
   const before = checking.balance_minor;
+  const destinationsBefore = coll.destinations.length;
   const res = await fetch(base + '/v1/superwoman/external-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v14-venmo-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
@@ -3157,7 +3158,7 @@ test('v21 external bank slot: no provider, no false readiness, no reserve', asyn
   assert.equal((await res.json()).error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
   assert.equal(welcome.balance_minor, 300000);
   assert.equal(checking.balance_minor, 200000);
-  assert.equal(coll.destinations.length, 0);
+  assert.equal(coll.destinations.length, destinationsBefore);
 });
 
 test('v18 internal GMM account transfer remains separate from external delivery', async () => {
