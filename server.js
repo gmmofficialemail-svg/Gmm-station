@@ -7663,6 +7663,8 @@ function destinationDoorReady(kind, env = process.env) {
   const normalized = normalizeKind(kind || '');
   const rail = configuredRail(env);
   if (normalized === 'gmm_account') return true;
+  // PayPal is destination-reference-only; no PayPal API/processor is authorized.
+  if (normalized === 'paypal_email' || normalized === 'paypal') return false;
   if (genericGmmEndpointReady(env)) return true;
   if (!rail.configured) return false;
   if (normalized === 'external_bank_account')
@@ -16136,6 +16138,10 @@ async function handleExternalOutDoorReadiness(req, res) {
 }
 async function handleExternalSend(req, res) {
   if (!authorize(req, res)) return;
+  const requestedKind = normalizeKind((req.body && (req.body.destination_kind || req.body.kind)) || '');
+  if (requestedKind === 'paypal_email' || requestedKind === 'paypal')
+    return sendJson(res, 409, { error: 'DESTINATION_ADAPTER_NOT_REGISTERED',
+      message: 'PayPal is a destination reference only. No PayPal API, processor, or funding connection is authorized; no money moved.' });
   let body;
   try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
