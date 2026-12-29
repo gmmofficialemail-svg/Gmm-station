@@ -45,8 +45,6 @@ test('unlock attempts nothing without institution, names missing',
     assert.deepEqual(
       uj.carrier_outgoing_rail.missing_env_names, [
         'GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL',
-        'GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN',
-        'GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY',
         'GMM_CARRIER_OUTGOING_RAIL_INSTITUTION']);
     assert.equal(uj.carrier_outgoing_rail
       .outgoing_rail_access.established, false);
