@@ -67,13 +67,8 @@ async function bindRealNumbers(pathname, routing, account) {
 const _crypto = require('node:crypto');
 const _evPair = _crypto.generateKeyPairSync('ed25519');
 function signEvidence(fields, approverId = 'external-approver-1', ttlMs = 3600000) {
-  if ((approverId === 'external-approver-1' ||
-      approverId === 'welcome-to-any-and-everything-banking') &&
-      ttlMs > 0) {
-    return require('../server.js').signWelcomeEvidenceObject(
-      { ...fields, ttl_ms: ttlMs },
-      { destination_credit_evidenced: true });
-  }
+  // Test-only external signer. The station has no trusted external
+  // verifier configured, so these signatures must remain unaccepted.
   const now = Date.now();
   const obj = { object_type: 'GMM_EVIDENCE_OBJECT', version: 1,
     gate: fields.gate, subject_id: fields.subject_id,
