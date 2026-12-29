@@ -18,6 +18,7 @@
  */
 import { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage } from './bank-capabilities.js';
 import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
+import { ARCHITECTURE_SLOT_MAP } from './architecture-slots.js';
 
 const ARCHITECTURE_BY_ID = new Map(ALL_GMM_ARCHITECTURES.map(a => [a.id, a]));
 
@@ -96,6 +97,41 @@ function placementsFor(c) {
   return Object.freeze(base);
 }
 
+const PLACEMENT_SLOT_KEYS = Object.freeze({
+  gmm_account_core: ['externally_verified_balance_separation', 'internal_rail_settlement_account', 'internal_routing'],
+  ledger_record: ['externally_verified_balance_separation', 'settlement_feed_ingestion', 'transaction_continuity', 'reconciliation'],
+  workers_money_in: ['workers_money_in', 'fifteen_station_connection_state'],
+  outbound_execution: ['outbound_execution', 'host_adapter_rail_slot'],
+  welcome_pathway_out: ['funding_source_verification', 'host_adapter_rail_slot', 'outbound_execution'],
+  destination_doors: ['destination_adapter_registry', 'recipient_enrollment'],
+  delivery_assurance: ['delivery_assurance', 'endpoint_status_callback'],
+  destination_registry: ['destination_adapter_registry'],
+  other_gmm_accounts: ['internal_routing', 'externally_verified_balance_separation'],
+  authorization: ['owner_auth_and_session', 'outbound_execution', 'immunity_integrity_enforcer'],
+  evidence_validation: ['autonomous_testing_verification', 'integrity_guard'],
+  fail_closed_gates: ['immunity_integrity_enforcer', 'gmm_implementation_governance'],
+  card_capability: ['card_issuer_adapter_slot', 'android_client_truthfulness'],
+  card_issuer_slot: ['card_issuer_adapter_slot'],
+  station_infrastructure: ['fifteen_station_connection_state', 'integrate_connect_wire_activate'],
+  architecture_registry: ['dependency_intelligence', 'completion_and_fit'],
+  activation_operations: ['integrate_connect_wire_activate', 'completion_and_fit'],
+  readiness_reporting: ['status_registry', 'delivery_assurance'],
+  master_control: ['dependency_intelligence', 'gmm_implementation_governance'],
+  transaction_lifecycle: ['transaction_continuity', 'endpoint_status_callback'],
+  reconciliation: ['settlement_feed_ingestion', 'link_statement_feed', 'data_synchronization'],
+  blocker_resolution: ['self_healing_recovery', 'completion_and_fit'],
+  endpoint_recognition: ['destination_adapter_registry', 'autonomous_testing_verification'],
+  readiness_propagation: ['status_registry', 'render_env_presence'],
+});
+
+function architectureIdsForPlacement(placement, capability) {
+  const keys = PLACEMENT_SLOT_KEYS[placement.place];
+  if (!keys?.length) throw new Error(`CAPABILITY_120_UNKNOWN_PLACEMENT_SLOT:${capability.id}:${placement.place}`);
+  const ids = new Set(keys.flatMap(key => ARCHITECTURE_SLOT_MAP[key] ?? []));
+  if (!ids.size) throw new Error(`CAPABILITY_120_EMPTY_PLACEMENT_SLOT:${capability.id}:${placement.place}`);
+  return Object.freeze([...ids].sort());
+}
+
 function architectureIdsFor(c) {
   const ids = new Set(c.architecture_ids);
   if ([1, 2, 4, 5, 7, 8].includes(c.section) || (c.id >= 36 && c.id <= 43)) ids.add('02');
@@ -106,16 +142,20 @@ function architectureIdsFor(c) {
 
 export const CAPABILITY_120_MAP = Object.freeze(GMM_BANK_CAPABILITIES.map(c => {
   const architecture_ids = architectureIdsFor(c);
-  const placements = Object.freeze(placementsFor(c).map(placement => Object.freeze({
-    ...placement,
-    // Each capability slot explicitly carries the architectures assigned to it.
-    architecture_ids,
-    architecture_bindings: Object.freeze(architecture_ids.map(id => {
-      const architecture = ARCHITECTURE_BY_ID.get(id);
-      if (!architecture) throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE:${c.id}:${id}`);
-      return Object.freeze({ id, name: architecture.name, module: architecture.module });
-    })),
-  })));
+  const placements = Object.freeze(placementsFor(c).map(placement => {
+    const placementArchitectureIds = architectureIdsForPlacement(placement, c);
+    return Object.freeze({
+      ...placement,
+      // Bind only the architectures assigned to this exact slot, not every
+      // architecture attached to the capability's broader section.
+      architecture_ids: placementArchitectureIds,
+      architecture_bindings: Object.freeze(placementArchitectureIds.map(id => {
+        const architecture = ARCHITECTURE_BY_ID.get(id);
+        if (!architecture) throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE:${c.id}:${id}`);
+        return Object.freeze({ id, name: architecture.name, module: architecture.module });
+      })),
+    });
+  }));
   return Object.freeze({
     id: c.id, section: c.section, section_name: c.section_name, name: c.name,
     destination_kind: c.destination_kind,
@@ -138,8 +178,15 @@ export function assertCapability120Coverage() {
       if (!ARCHITECTURE_BY_ID.has(id)) throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE:${c.id}:${id}`);
     }
     for (const placement of c.placements) {
+      const expectedSlotIds = architectureIdsForPlacement(placement, c);
       if (!placement.architecture_ids?.length || placement.architecture_ids.some(id => !ARCHITECTURE_BY_ID.has(id))) {
         throw new Error(`CAPABILITY_120_SLOT_ARCHITECTURE_MISSING:${c.id}:${placement.place}`);
+      }
+      if (placement.architecture_ids.join(',') !== expectedSlotIds.join(',')) {
+        throw new Error(`CAPABILITY_120_SLOT_ARCHITECTURE_MISMATCH:${c.id}:${placement.place}`);
+      }
+      if (placement.architecture_bindings.length !== placement.architecture_ids.length) {
+        throw new Error(`CAPABILITY_120_SLOT_BINDING_COUNT:${c.id}:${placement.place}`);
       }
     }
     if (c.sources.some(s => !['gmm', 'superwoman', 'welcome', 'destination'].includes(s))) {
