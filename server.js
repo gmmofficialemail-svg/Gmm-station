@@ -14774,12 +14774,13 @@ async function handleStatus(req, res, id, verify) {
 }
 async function handleResume(req, res, id) {
   if (!authorize(req, res)) return;
-  if (normalizeKind(record.destination?.kind) !== 'gmm_account' && !directDoorReady())
-    return sendJson(res, 409, {
-      error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
-      message: 'No authorized external destination executor is configured. Existing transfer state is unchanged.' });
   const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
+  if (normalizeKind(record.destination?.kind) !== 'gmm_account' &&
+      !destinationDoorReady(record.destination?.kind))
+    return sendJson(res, 409, {
+      error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+      message: 'No authorized executor is configured for this destination. Existing transfer state is unchanged.' });
   ensureExecutionCommandId(record);
   if (['prepared_for_external_submit', 'submitted_externally'].includes(record.status)) {
     await readBody(req).catch(() => '');
