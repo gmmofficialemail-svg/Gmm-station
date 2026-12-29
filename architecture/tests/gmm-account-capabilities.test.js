@@ -177,18 +177,18 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   const handler = createSuperwomanRouteHandler({
     gmm: { createTransfer(){}, getTransfer(){}, executeTransfer(){}, reconcileTransfer(){} },
     authenticateOwner: async () => ({ authenticated: true, ownerId: 'owner-1' }),
-    getReadiness: async () => ({ ready: true, bankingRailAuthorized: false, settlementFeedAvailable: false, directReady: false, detail: 'Direct GMM straight shot: delivery door not configured.' })
+    getReadiness: async () => ({ ready: false, bankingRailAuthorized: false, settlementFeedAvailable: false, directReady: false, detail: 'Direct GMM straight shot: delivery door not configured.' })
   });
   const readiness = await handler({ method: 'GET', path: SUPERWOMAN_ROUTE_PATHS.readiness });
   assert.equal(readiness.status, 200);
   assert.equal(readiness.body.architectures_total, 31);
   assert.equal(readiness.body.banking_rail_authorized, false);
-  assert.equal(readiness.body.external_provider_in_code, true);
+  assert.equal(readiness.body.external_provider_in_code, false);
   assert.equal(readiness.body.account_capabilities.controller, 'Superwoman');
   assert.equal(readiness.body.account_capabilities.capabilities.length, EXPECTED_KEYS.length);
   assert.equal(readiness.body.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.body.direct_ready, true);
-  assert.deepEqual(readiness.body.destinations.venmo.missing, []);
+  assert.equal(readiness.body.direct_ready, false);
+  assert.deepEqual(readiness.body.destinations.venmo.missing, ['venmo_delivery_door_not_configured']);
   assert.equal(readiness.body.account_capabilities.bound_delivery_evidence_required, true);
   assert.equal(readiness.body.account_capabilities.capabilities_enabled, true);
   assert.equal(readiness.body.account_capabilities.payouts_enabled, true);
