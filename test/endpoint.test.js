@@ -3038,69 +3038,26 @@ test('cards projector/checkout display: fields truthful, nothing fake to type', 
   assert.equal(coll.accounts.find((x) => x.id === 'checking').balance_minor, 100000);
 });
 
-test('v25 email destination: payout capability inside GMM through Welcome, evidence settles', async () => {
+test('PayPal email is destination-reference-only; no processor or reserve', async () => {
   const srv = require('../server.js');
   const coll = srv._collections();
-  let checking = coll.accounts.find((a) => a.id === 'checking');
-  if (!checking) { checking = { id: 'checking', type: 'checking', currency: 'USD' }; coll.accounts.push(checking); }
-  checking.balance_minor = 500000;
-  const welcome = coll.accounts.find((x) =>
-    x.id === 'welcome-any-and-everything-banking-account');
-  welcome.balance_minor = 0;
-  // Even with a PayPal test double installed, it must never be called.
-  srv._setExternalPathwayForTest({
-    async submitPayout() { throw new Error('PAYPAL_MUST_NOT_DISPATCH'); },
-    async getPayoutBatch() { throw new Error('PAYPAL_MUST_NOT_POLL'); },
-  });
+  const checking = coll.accounts.find((a) => a.id === 'checking');
+  const welcome = coll.accounts.find((a) => a.id === 'welcome-any-and-everything-banking-account');
+  checking.balance_minor = 500000; welcome.balance_minor = 0;
+  const recordsBefore = srv._records().length;
+  srv._setExternalPathwayForTest({ async submitPayout() {
+    throw new Error('PAYPAL_MUST_NOT_DISPATCH'); } });
   try {
-    const res = await fetch(base + '/v1/superwoman/external-send', { method: 'POST',
-      headers: { ...auth, 'Idempotency-Key': 'v14-paypal-1500-001' },
+    const res = await fetch(base + '/v1/superwoman/external-send', {
+      method: 'POST', headers: { ...auth, 'Idempotency-Key': 'v25-paypal-001' },
       body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
-        recipient_name: 'Test Recipient', receiver_email: 'v14@example.com',
+        recipient_name: 'Test Recipient', receiver_email: 'v25@example.com',
         destination_kind: 'paypal_email', consent_reference: 'test-consent' }) });
-    assert.equal(res.status, 202);
-    const j = await res.json();
-    assert.equal(j.status, 'ready');
-    assert.equal(j.external_settled, false);
-    assert.equal(j.destination_credited_minor, 0);
-    assert.equal(j.payout_capability.paypal_role, 'capability_source_reference_only');
-    assert.equal(j.payout_capability.paypal_partnership, false);
-    assert.equal(j.payout_capability.paypal_approval_required, false);
-    assert.equal(j.payout_capability.paypal_balance_required, false);
-    assert.deepEqual(j.payout_capability.steps,
-      ['intent','authorize','reserve','dispatch','destination_credit','evidence','receipt']);
-    assert.equal(checking.balance_minor, 350000);
-    assert.equal(welcome.balance_minor, 0); // GMM -> Welcome -> clearing
-    assert.equal(j.receipt.kind, 'reservation_receipt_not_settlement');
-    const again = await fetch(base + '/v1/superwoman/external-send', { method: 'POST',
-      headers: { ...auth, 'Idempotency-Key': 'v14-paypal-1500-001' },
-      body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
-        receiver_email: 'v14@example.com', destination_kind: 'paypal_email',
-        consent_reference: 'test-consent' }) });
-    assert.equal((await again.json()).id, j.id);
-    assert.equal(checking.balance_minor, 350000);
-    const st = await fetch(base + '/v1/superwoman/external-status', { method: 'POST',
-      headers: auth, body: JSON.stringify({ record_id: j.id }) });
-    assert.equal((await st.json()).status, 'ready');
-    // Unbound evidence refused; bound destination credit settles.
-    let ev = await fetch(base + '/v1/superwoman/payout-capability/evidence',
-      { method: 'POST', headers: auth, body: JSON.stringify({
-        superwoman_authorized: true, id: j.id, event_id: 'v25-ev-0',
-        amount_minor: 149999, destination_reference: 'dest-credit-1' }) });
-    assert.equal(ev.status, 422);
-    ev = await fetch(base + '/v1/superwoman/payout-capability/evidence',
-      { method: 'POST', headers: auth, body: JSON.stringify({
-        superwoman_authorized: true, id: j.id, event_id: 'v25-ev-1',
-        amount_minor: 150000, destination_reference: 'dest-credit-1',
-        evidence_object: signEvidence({ gate: 'destination_credit',
-          subject_id: j.id, amount_minor: 150000,
-          evidence_reference: 'dest-credit-1' }) }) });
-    assert.equal(ev.status, 200);
-    const sj = await ev.json();
-    assert.equal(sj.status, 'settled');
-    assert.equal(sj.external_settled, true);
-    assert.equal(sj.destination_credited_minor, 150000);
-    assert.equal(sj.receipt.kind, 'settlement_receipt_bound_destination_evidence');
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).error, 'DESTINATION_ADAPTER_NOT_REGISTERED');
+    assert.equal(checking.balance_minor, 500000);
+    assert.equal(welcome.balance_minor, 0);
+    assert.equal(srv._records().length, recordsBefore);
   } finally { srv._setExternalPathwayForTest(null); }
 });
 
