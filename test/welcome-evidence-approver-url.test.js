@@ -31,7 +31,7 @@ test.before(async () => {
   auth = { Authorization: 'Bearer ' + body.session_token,
     'Content-Type': 'application/json' };
 });
-test.after(() => server.close());
+test.after(() => { server.closeAllConnections?.(); server.close(); });
 
 test('no in-app key is represented as an independent external approver', async () => {
   const view = srv.welcomeEvidenceApproverView();
