@@ -14620,9 +14620,11 @@ function outgoingPreflight(body, preset = {}) {
   }
   const problems = recipientProblems(recipientWhole);
   if (problems.length) blockers.push('recipient_incomplete:' + problems.join(','));
+  const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
+  const internalGmmDestination = destKind === 'gmm_account';
   const apiConfigured = false; // No production external executor is registered.
-  const externalDispatchReady = directDoorReady();
-  let mode = 'none';
+  const externalDispatchReady = internalGmmDestination || directDoorReady();
+  let mode = internalGmmDestination ? 'gmm_internal_account' : 'none';
   if (!externalDispatchReady)
     blockers.push('external_dispatch_not_configured');
   if (apiConfigured) {
@@ -14635,7 +14637,6 @@ function outgoingPreflight(body, preset = {}) {
   // approval is the only verification; dispatch is attempted
   // automatically and its answer is reported plainly. Funding state
   // stays visible in funding_rail for records, never as a blocker.
-  const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
   const sourceRouting = String(body.source_gmm_routing_code ||
     body.source?.gmm_routing_code || body.source?.routing_code ||
     process.env.GMM_SOURCE_ROUTING_CODE || '').trim().toUpperCase() || null;
@@ -14663,12 +14664,13 @@ function outgoingPreflight(body, preset = {}) {
     money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     outgoing_mode: outgoingMode(), external_provider_in_code: false,
-    endpoint_status: 'external_destination_not_configured',
-    direct_ready: false,
+    endpoint_status: internalGmmDestination
+      ? 'gmm_internal_account_transfer' : 'external_destination_not_configured',
+    direct_ready: internalGmmDestination,
     destinations: directDestinations(),
     architectures_total: 31,
     outgoing_configured: false,
-    dispatch_attemptable: false, dispatch_first: false,
+    dispatch_attemptable: internalGmmDestination, dispatch_first: internalGmmDestination,
     settlement_in_front_of_dispatch: false, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
@@ -14679,9 +14681,9 @@ function outgoingPreflight(body, preset = {}) {
     execution_command_id: suppliedCommandId || null,
     command_id: suppliedCommandId || null,
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
-    note: 'Preflight submits nothing and creates no record. Send ' +
-      'directly from GMM account automatically on owner approval; Welcome is not in the path; no ' +
-      'verification or delivery-door gate.' };
+    note: internalGmmDestination
+      ? 'Internal GMM account transfer preflight only; no external destination is involved.'
+      : 'External preflight submits nothing. No authorized external destination executor is configured, so the request cannot reserve or dispatch.' };
 }
 function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
   if (!Number.isSafeInteger(amountMinor)) return null;
