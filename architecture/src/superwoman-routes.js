@@ -397,7 +397,7 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
         return response(410, { error: 'DIRECT_GMM_STRAIGHT_SHOT_ONLY',
           outgoing_mode: 'direct_gmm_straight_shot',
           endpoint_status: 'direct_gmm_straight_shot',
-          external_provider_in_code: true, architectures_total: 31 });
+          external_provider_in_code: false, architectures_total: 31 });
       }
       if (route === SUPERWOMAN_ROUTE_PATHS.externalCancel && verb === 'POST') {
         // Owner-decision path only: release a legacy in-flight
@@ -449,7 +449,7 @@ function publicTransfer(t) {
     destination_kind: t.destinationKind ?? t.destination?.kind ?? null,
     destination_last4: t.destinationLast4 ?? t.destination?.card_last4 ?? t.destination?.bank_last4 ?? t.destination?.handle_last4 ?? null,
     destination: t.destination ?? null,
-    outgoing_mode: 'direct_gmm_straight_shot', external_provider_in_code: true,
+    outgoing_mode: 'direct_gmm_straight_shot', external_provider_in_code: false,
     architectures_total: 31,
     destination_token: t.destinationToken ?? null, destination: t.destination ?? null,
     status_evidence: t.statusEvidence ?? null
