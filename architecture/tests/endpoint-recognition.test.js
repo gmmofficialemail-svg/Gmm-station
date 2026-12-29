@@ -26,8 +26,11 @@ const envelope = p => {
 
 test('endpoint recognition config: venmo first, missing names only', () => {
   assert.equal(endpointRecognitionConfig(env).venmo.endpoint_configured, true);
-  assert.equal(endpointRecognitionConfig(env).venmo.recognition_configured, true);
-  assert.deepEqual(endpointRecognitionConfig({}).venmo.missing_env, []);
+  assert.equal(endpointRecognitionConfig(env).venmo.recognition_configured, false);
+  assert.equal(endpointRecognitionConfig(env).venmo.recognition_url, null);
+  assert.equal(endpointRecognitionConfig({}).venmo.endpoint_configured, false);
+  assert.deepEqual(endpointRecognitionConfig({}).venmo.missing_env,
+    ['GMM_DESTINATION_VENMO_URL', 'GMM_DESTINATION_VENMO_RECOGNITION_URL']);
 });
 
 test('recognition bound to exact endpoint only', () => {
@@ -48,13 +51,9 @@ test('recognition handshake fetches signed envelope, no static keys', async () =
   assert.equal(out.recognitionReference, 'rec-venmo-1');
   assert.equal(calls[0].url, 'https://destination.example/recognition');
   assert.ok(calls[0].opts.headers['X-GMM-Assertion']);
-  const bare = await fetchEndpointRecognition('venmo', { env: {},
-    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({
-      recognized: true, recognition_reference: 'GMM-WELCOME-VENMO',
-      destination_kind: 'venmo', adapter_id: 'gmm-venmo-adapter',
-      endpoint_url: 'https://superwoman-gmm-api.onrender.com/v1/gmm/destinations/venmo/deliver',
-      capabilities: ['deliver'] }) }) }).catch(() => null);
-  assert.ok(bare === null || bare.recognitionReference); // never NOT_CONFIGURED
+  await assert.rejects(
+    () => fetchEndpointRecognition('venmo', { env: {}, fetchImpl }),
+    /VENMO_ENDPOINT_RECOGNITION_NOT_CONFIGURED/);
 });
 
 test('unconfigured adapters register nothing; recognition alone never activates', () => {
