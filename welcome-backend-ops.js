@@ -248,106 +248,55 @@ function welcomeSetupReadinessView({ env = {}, build = null,
       exact_next_step: ready ? null : exact_next_step, ...extra });
   const checklist = [
     item('owner_pin_configured', pinConfigured,
-      'Set GMM_OWNER_PIN_HASH (preferred) or GMM_OWNER_PIN in ' +
-      'Render env via secure entry only, never chat. PIN, not ' +
-      'sign-in; until set, dashboard unlock answers PIN_NOT_SET.',
-      { env_names: ['GMM_OWNER_PIN_HASH', 'GMM_OWNER_PIN'] }),
+      'Set the owner PIN hash through secure configuration; never place the PIN in source or chat.',
+      { env_names: ['GMM_OWNER_PIN_HASH'] }),
     item('workload_identity', workloadConfigured,
-      'Set GMM_WORKLOAD_IDENTITY in Render env (value never in ' +
-      'chat/git); it authenticates owner routes and encrypts ' +
-      'bound numbers/destinations at rest.',
+      'Configure GMM workload identity for owner routes and protected account data.',
       { env_names: ['GMM_WORKLOAD_IDENTITY'] }),
-    item('welcome_numbers_entered', welcomeNumbers.numbers_entered,
-      'Issue Welcome numbers inside the app, or bind real ' +
-      'Welcome routing + full account same-request (masked ' +
-      'last4 only, encrypted at rest). Issued inside the app ' +
-      'is not outside network registration.',
-      { endpoint: 'POST /v1/superwoman/number-issuance/issue',
-        numbers: welcomeNumbers }),
     item('gmm_numbers_entered', gmmNumbers.numbers_entered,
-      'Issue GMM numbers inside the app, or bind real GMM ' +
-      'routing + full account same-request (masked last4 ' +
-      'only). Not required for a Welcome send-out; required ' +
-      'for GMM direct-deposit identity.',
+      'Bind GMM source-account routing and account details through the secure account flow. Do not invent or expose full numbers.',
       { endpoint: 'POST /v1/superwoman/number-issuance/issue',
-        required_for_welcome_send_out: false,
-        numbers: gmmNumbers }),
+        required_for_welcome_send_out: false, numbers: gmmNumbers }),
+    item('external_account_slot_numbers_entered', welcomeNumbers.numbers_entered,
+      'Bind the external-account slot record only. Internal account numbers do not establish an external bank identity or activate a delivery rail.',
+      { endpoint: 'POST /v1/superwoman/welcome-routing-account/bind-real-numbers',
+        numbers: welcomeNumbers }),
     item('rail_transport_configured', dispatch.configured,
-      'Select and configure ONE rail transport under Welcome ' +
-      '(manual_nacha_download default submits nothing). Exact ' +
-      'missing env names are in rail_adapters; code cannot grant ' +
-      'bank approval, funding, or credentials. Unit/PayPal/' +
-      'Stripe are replaced by architecture slots.',
+      'Configure the GMM-owned destination endpoint using the existing dynamic workload-identity rail adapter. Manual packet generation does not submit money; third-party providers and static API keys are not enabled.',
       { selected_rail_adapter: dispatch.selected_rail_adapter || null,
         missing_env_names: dispatch.missing_env_names || [],
         rail_adapters: rail }),
     item('rail_status_polling_configured', status.configured,
-      'Optional but recommended for generic/ACH rails: set ' +
-      RAIL_STATUS_ENV + ' to the bank status URL template ' +
-      '({reference}/{ack_reference}) so outcome-unknown and ' +
-      'acked dispatches can be reconciled without reposting. ' +
-      'Replaced-by-architecture providers need no status URL.',
-      { env_names: [RAIL_STATUS_ENV],
-        required_for_welcome_send_out: false,
+      'Optional status polling for outcome-unknown and acknowledged dispatches. Polling never settles or credits a transfer.',
+      { env_names: [RAIL_STATUS_ENV], required_for_welcome_send_out: false,
         rail_status: status,
-        reconciliation_endpoint:
-          'POST /v1/superwoman/welcome-reconciliation/run' }),
-    item('unit_webhook_registered', false,
-      'Unit is replaced by GMM architecture slots: no Unit ' +
-      'webhook registration is required or authorized. UNIT_* ' +
-      'env values are ignored for route selection and should ' +
-      'be removed from Render. The legacy webhook endpoint ' +
-      'remains only for in-flight legacy records.',
-      { env_names: ['UNIT_ENVIRONMENT', 'UNIT_API_TOKEN',
-          'UNIT_CUSTOMER_ID', 'UNIT_DEPOSIT_ACCOUNT_ID',
-          'UNIT_WEBHOOK_SECRET', 'GMM_PUBLIC_BASE_URL'],
-        webhook_endpoint:
-          'POST /v1/superwoman/welcome-unit-webhook',
-        webhook_url: publicBaseValid
-          ? publicBase.replace(/\/+$/, '') +
-            '/v1/superwoman/welcome-unit-webhook' : null,
-        required_for_welcome_send_out: false,
-        replaced_by_architecture: true }),
-    item('welcome_evidence_approver_url_configured',
+        reconciliation_endpoint: 'POST /v1/superwoman/welcome-reconciliation/run' }),
+    item('third_party_provider_integrations_disabled', true,
+      'No third-party provider integration is authorized or active. GMM-owned account and destination architecture remains in place.',
+      { required_for_welcome_send_out: false }),
+    item('independent_external_evidence_verifier_configured',
       evidenceGate.welcome_evidence_approver_url_configured,
-      'Owner PIN unlock generates Welcome evidence-approver key ' +
-      'inside the app; her fingerprint is served at GET ' +
-      '/v1/welcome/evidence-approver (optional HTTPS override ' +
-      'GMM_WELCOME_EVIDENCE_APPROVER_URL). URL, not an allowlist.',
-      { endpoint: 'GET /v1/welcome/evidence-approver',
-        env_names: ['GMM_WELCOME_EVIDENCE_APPROVER_URL'],
-        evidence_object: evidenceGate }),
-    item('persistence_disk_mounted',
-      persistence.disk_mounted_claimed,
-      'Paid Render persistent disk at /var/data + ' +
-      'GMM_STATION_DATA_FILE=/var/data/gmm-station-data.json, ' +
-      'then manual deploy (auto-deploy never works for GMM). ' +
-      'Until then state is ephemeral across deploy/restart; ' +
-      'rotating local backups + backup/import mitigate ' +
-      'corruption, not ephemerality.',
+      'An independently operated destination verifier must provide signed evidence. This app cannot sign its own external settlement proof.',
+      { required_for_welcome_send_out: false, evidence_object: evidenceGate }),
+    item('persistence_disk_mounted', persistence.disk_mounted_claimed,
+      'Mount durable storage for transfer records before live money movement.',
       { env_names: ['GMM_STATION_DATA_FILE',
-          'GMM_PERSISTENT_DISK_MOUNT_PATH'],
-        persistence,
-        backup_endpoint:
-          'GET /v1/superwoman/complete-out-v34/backup',
-        import_endpoint:
-          'POST /v1/superwoman/complete-out-v34/import' }),
+        'GMM_PERSISTENT_DISK_MOUNT_PATH'], persistence,
+        backup_endpoint: 'GET /v1/superwoman/complete-out-v34/backup',
+        import_endpoint: 'POST /v1/superwoman/complete-out-v34/import' }),
     item('cards_spendable_retail_online',
       Array.isArray(cards.slots) && cards.slots.length > 0 &&
-        cards.slots.every((s) => s.spendable_retail_online),
-      'Bind issuer/network/BIN/expiry/token per slot and satisfy ' +
-      'card-network signed-evidence gates. Code cannot issue ' +
-      'cards, BINs, or Google Pay tokens; no PAN/CVV ever.',
+        cards.slots.every((slot) => slot.spendable_retail_online),
+      'Issuer, network, BIN, tokenization, and card-spend evidence are not provisioned by app code.',
       { endpoint: 'POST /v1/superwoman/complete-out-v34/cards/bind',
         required_for_welcome_send_out: false, cards }),
-  ];
+  ];;
   const sendRequired = checklist.filter((c) =>
     c.required_for_welcome_send_out !== false &&
     c.id !== 'gmm_numbers_entered');
-  const blockers = []; // architectures are the capability; doors open, nothing missing
+  const blockers = sendRequired.filter((entry) => !entry.ready);
   return { build,
-    model: 'gmm_inside_superwoman_controls_welcome_external_' +
-      'account_third_party_holds_money_sends_out',
+    model: 'gmm_account_superwoman_authorizes_gmm_owned_rail_destination_only',
     paypal_authority: false,
     paypal_role: 'capability_source_only_never_holds_never_pays',
     destination_rule: 'routing_plus_full_account_same_page_same_' +
