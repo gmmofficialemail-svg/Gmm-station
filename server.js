@@ -2224,6 +2224,7 @@ function welcomeDispatchConflict(record, { amountMinor,
 // default manual path is not blocked: it reserves packet-ready
 // and truthfully reports not submitted.
 function welcomeRailPreflightBlocker(env = process.env) {
+  if (externalPathwayTestDouble) return null; // isolated tests only
   const rail = v34DispatchConfig(env);
   if (rail.configured && rail.adapter !== 'manual_nacha_download' &&
       rail.adapter !== 'paypal_capability_only' && rail.adapter !== 'unit_ach')
