@@ -2,10 +2,10 @@
 /*
  * Welcome rail adapters (v38 audit follow-up).
  *
- * GMM inside -> Welcome to Any and Everything Banking (outside
- * recognition / third party / external bank in the pathway out, dispatch authority; not a designated bank, not interface-only)
- * -> destination. This module is ONLY the submission transport from
- * Welcome to a real rail. It never claims delivery: `submitted`
+ * GMM account -> Superwoman -> destination. Welcome is an internal
+ * external-account slot, not a bank or third-party provider. This module
+ * is only a GMM-owned destination transport adapter and never proves
+ * destination credit. It never claims delivery: `submitted`
  * requires a bound acknowledgement (see validateRailAck), and
  * destination credit / settled still requires bound destination
  * evidence elsewhere. Unit, PayPal and Stripe are replaced by
@@ -48,9 +48,8 @@ const SELECTABLE_ADAPTER_IDS = Object.freeze(ADAPTER_IDS.filter(
 
 // Legacy Unit env names, recognized only to report them as
 // replaced-by-architecture; they no longer select or configure
-// an outgoing route. Welcome to
-// Any and Everything Banking remains the external bank in the pathway out (not a designated bank, not interface-only) identity
-// that holds GMM money and sends; Unit never replaces that identity,
+// an outgoing route. The Welcome slot remains an internal account record, not an external
+// bank or provider. Unit is not selectable and never replaces GMM's account.
 // and no Unit value (token/customer/deposit/webhook secret) is ever
 // returned by a view function -- env NAMES and missing lists only.
 const UNIT_ENV_NAMES = Object.freeze([
@@ -919,7 +918,7 @@ function unitRailView(env = {}) {
     missing_env_names: [UNIT_REMOVED],
     exact_next_step: 'Unit is replaced by GMM architecture ' +
       'slots and is not selectable. Remove UNIT_* env names; ' +
-      'Welcome is the external bank and destinations are ' +
+      'GMM is the account holder and destinations are ' +
       'destinations only.' };
 }
 function buildUnitCounterpartyBody() {
