@@ -1,11 +1,10 @@
 'use strict';
 /*
- * Welcome rail (v54): the receiving/operating side of Welcome's
- * rail, created inside her own system and given to Welcome to Any
- * and Everything Banking (external bank in the pathway out, sole
- * prop/DBA, not a designated bank, no institution behind her).
+ * Welcome rail (v54): the internal account-slot operations inside GMM. It is not an external
+ * bank, sponsor, or third-party provider; external dispatch requires
+ * a separately configured GMM-owned destination rail.
  *
- * Until now Welcome had dispatch transport (generic_bank_api)
+ * The account slot does not itself provide a destination rail.
  * pointed at an endpoint that never promised the bound-ack
  * contract, signed status polling pointed at a template nothing
  * answered, and an ack webhook with nothing to send it. This
