@@ -10332,10 +10332,10 @@ function fundingRailVerification(env = process.env, stateOverride) {
     endpoint_status: 'direct_gmm_straight_shot',
     direct_ready: directDoorReady(env),
     destinations: directDestinations(env),
-    external_provider_in_code: true, architectures_total: 31,
+    external_provider_in_code: false, architectures_total: 31,
     configured, verified,
-    dispatch_attemptable: configured,
-    connected: configured,
+    dispatch_attemptable: configured && directDoorReady(env),
+    connected: configured && directDoorReady(env),
     funding_verified: verified,
     bound_funding_evidence: boundEvidence,
     source: mode === 'superwoman_api'
@@ -10345,7 +10345,7 @@ function fundingRailVerification(env = process.env, stateOverride) {
     optional_evidence_refs_configured: optionalEvidenceRefs.length,
     status: verified
       ? 'source_configured_bound_funding_evidence_recorded_provider_confirmation_at_execution'
-      : configured ? 'source_configured_dispatch_attemptable_funding_not_verified'
+      : configured ? 'source_configured_but_external_dispatch_not_configured'
       : mode === 'none' ? 'not_configured'
       : 'configured_source_incomplete',
     gates: gateList, unmet_requirements: unmet,
@@ -10357,13 +10357,13 @@ function fundingRailVerification(env = process.env, stateOverride) {
     note: verified
       ? 'Source is configured and bound external funding evidence is recorded in station state; provider confirmation still comes from the API/rail response at execution, and delivery is proven only by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
       : configured
-        ? 'Source is configured, so dispatch may be attempted with owner authorization, balance check and idempotent reserve. Funding is not verified: no bound external funding evidence is recorded yet, and typed evidence-ref env strings never verify. Attemptable is not settled; provider rejection or unknown outcome is reported plainly and nothing settles in-ledger.'
+        ? 'Source configuration is present, but no authorized external destination executor is registered. No dispatch is attempted and no reserve is created; external funding remains unverified.'
         : 'Source configuration is incomplete; unmet_requirements names exactly what is absent, and dispatch is refused before reserve. Configuration alone is not funding verification, and nothing settles in-ledger.',
   };
 }
 function outgoingConfigured(env = process.env) {
-  // Configured is not verified: see fundingRailVerification.
-  return fundingRailVerification(env).configured;
+  // Source configuration alone cannot enable an external send.
+  return fundingRailVerification(env).configured && directDoorReady(env);
 }
 function architectureRegistry(env = process.env) {
   const outgoing = outgoingConfigured(env);
