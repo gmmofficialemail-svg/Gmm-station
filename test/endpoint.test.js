@@ -4386,6 +4386,7 @@ test('v37 account records remain masked; ACH, microdeposit, and external verific
   };
   let res = await fetch(base + '/v1/superwoman/routing-account-v37');
   assert.equal(res.status, 401);
+  await res.arrayBuffer();
   let [status, j] = await get('/v1/superwoman/routing-account-v37');
   assert.equal(status, 200);
   assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
