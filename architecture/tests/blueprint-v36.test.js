@@ -128,7 +128,7 @@ test('v36 missing-message audit: wiring present, external gates exact', () => {
       'welcome_numbers_not_entered', 'rail_transport_not_configured',
       'persistence_disk_not_mounted',
       // v48: Welcome approver by URL, allowlist deleted (owner correction).
-      'pending_welcome_evidence_approver_url',
+      'independent_external_evidence_verifier_not_configured',
       'destination_credit_pending_bound_evidence',
       'crypto_holdings_not_held_pending_setup',
       'notification_channel_delivery_pending'])
