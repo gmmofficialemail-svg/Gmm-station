@@ -1295,7 +1295,8 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
  records.push(record);if(mod.money_out){await submitWelcomeDispatchRail(record,{destRouting:routing,destAccount:account,recipientName:String(body.recipient_name||'Recipient'),accountType:'checking',destKind:'external_bank_account',via:'v27_'+cap});if(record.welcome_dispatch&&record.welcome_dispatch.submitted)record.status='submitted_pending_destination_credit';}const st=v27State();st.notifications.push({record_id:id,channel:'pending_channel_confirmation',status:'queued_not_delivered',at:now});saveRecords();return sendJson(res,200,v27RecordView(record));}
 function v27RecordView(r){return{build:BUILD,id:r.id,capability:r.capability,status:r.status,amount_minor:r.amount_minor,reference:r.reference,external_settled:r.external_settled,settled_at:r.settled_at,destination_credited_minor:r.destination_credited_minor,destination:r.destination,card:r.card||null,message:r.message,evidence_required:r.evidence_required,journal:r.journal,receipt:r.receipt,welcome_balance_after_minor:r.welcome_balance_after_minor,note:r.message_text,...(r.capability?v38CapabilityRoute(r.capability):{}),welcome_dispatch:r.welcome_dispatch||null,dispatch:r.welcome_dispatch||null,submitted:!!(r.welcome_dispatch&&r.welcome_dispatch.submitted)};}
 async function handleV27Status(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND'});return sendJson(res,200,v27RecordView(r));}
-async function handleV27Evidence(req,res){if(!authorize(req,res))return;
+async function handleV27Evidence(req,res){if(!authorize(req,res))return; 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
       applied: false, external_settled: false, destination_credited_minor: 0,
@@ -6435,7 +6436,8 @@ async function handleV37AchReceive(req, res) {
   return sendJson(res, replay ? 200 : 201,
     v37RecordView(record, { idempotent_replay: replay }));
 }
-async function handleV37AchEvidence(req, res, id) {
+async function handleV37AchEvidence(req, res, id) { 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
       applied: false, external_settled: false, destination_credited_minor: 0,
@@ -6515,7 +6517,8 @@ async function handleV37AchEvidence(req, res, id) {
   saveRecords();
   return sendJson(res, 200, v37RecordView(record, { applied: true }));
 }
-async function handleV37AchReturn(req, res, id) {
+async function handleV37AchReturn(req, res, id) { 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
       applied: false, reserve_released: false,
@@ -6571,7 +6574,8 @@ function v37MicroAmountsHash(amounts) {
     .update('gmm-microdeposit:' + [...amounts].sort((a, b) => a - b)
       .join(':')).digest('hex');
 }
-async function handleV37MicrodepositCreate(req, res) {
+async function handleV37MicrodepositCreate(req, res) { 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured ||
       !directDoorReady())
     return sendJson(res, 409, { error: 'EXTERNAL_BANK_VERIFICATION_NOT_CONFIGURED',
@@ -6657,7 +6661,8 @@ async function handleV37MicrodepositCreate(req, res) {
   v37Commit('microdeposits', record);
   return sendJson(res, 201, v37RecordView(record));
 }
-async function handleV37MicrodepositVerify(req, res, id) {
+async function handleV37MicrodepositVerify(req, res, id) { 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'EXTERNAL_BANK_VERIFICATION_NOT_CONFIGURED',
       applied: false, bank_verified_claimed: false,
@@ -14798,7 +14803,8 @@ function monotonicTerminal(record, next) {
   }
   return true;
 }
-async function handleEvidence(req, res, id) {
+async function handleEvidence(req, res, id) { 
+  req.resume();
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
       applied: false, external_settled: false, destination_credited_minor: 0,
@@ -15023,7 +15029,8 @@ async function handlePayoutCapabilityStatus(req,res){
 // Bound destination evidence is the only settlement flip. Email
 // destinations bind on exact amount + destination reference; bank
 // destinations also require account last4 (welcome door events rule).
-async function handlePayoutCapabilityEvidence(req,res){
+async function handlePayoutCapabilityEvidence(req,res){ 
+  req.resume();
   if(!authorize(req,res))return;
   if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
     return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
