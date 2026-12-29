@@ -1,15 +1,10 @@
 'use strict';
-/* Mocked five-step wiring tests. No real rail, no real money:
- * loopback mock rail only. Unit is removed and never called;
- * the fetch guard below proves no Unit endpoint is touched.
- * Owner PIN unlock approves high-risk binds; no static keys. */
+/* Fail-closed external account tests. No real rail, provider, or money movement. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
 
 process.env.GMM_WORKLOAD_IDENTITY = 'test-identity-value';
 process.env.GMM_OWNER_PIN_HASH =
@@ -31,44 +26,16 @@ let base;
 let auth = { Authorization: 'Bearer test-identity-value',
   'Content-Type': 'application/json' };
 const realFetch = global.fetch;
-let unitPaymentStatus = 'Pending';
 let unitHits = [];
-function mockUnitFetch(url, opts = {}) {
+global.fetch = async (url, opts = {}) => {
   const u = String(url);
-  if (!u.includes('api.s.unit.sh') && !u.includes('api.unit.co'))
-    return realFetch(url, opts);
-  unitHits.push({ url: u, method: opts.method || 'GET',
-    body: opts.body || null });
-  const json = (obj, status = 200) => Promise.resolve({
-    ok: status < 300, status,
-    text: async () => JSON.stringify(obj) });
-  if (u.endsWith('/counterparties'))
-    return json({ data: { id: 'cp-mock-1', type: 'counterparty' } });
-  if (u.endsWith('/payments') && opts.method === 'POST') {
-    const amount = JSON.parse(opts.body).data.attributes.amount;
-    return json({ data: { id: 'pay-mock-1', type: 'achPayment',
-      attributes: { status: unitPaymentStatus, amount,
-        direction: 'Credit', traceNumber: 'trace-mock-1' },
-      relationships: { counterparty: { data: { id: 'cp-mock-1' } },
-        account: { data: { id: 'dep-mock' } } } } });
-  }
-  if (u.includes('/payments/'))
-    return json({ data: { id: 'pay-mock-1', type: 'achPayment',
-      attributes: { status: unitPaymentStatus, amount: 7000,
-        direction: 'Credit', traceNumber: 'trace-mock-1' },
-      relationships: { counterparty: { data: { id: 'cp-mock-1' } },
-        account: { data: { id: 'dep-mock' } } } } });
-  return json({ error: 'mock_not_found' }, 404);
-}
-global.fetch = mockUnitFetch;
+  if (u.includes('api.s.unit.sh') || u.includes('api.unit.co'))
+    unitHits.push({ url: u, method: opts.method || 'GET' });
+  return realFetch(url, opts);
+};
 
-function signEvidence(fields) {
-  // Welcome is the external approver (URL, not an allowlist).
-  return srv.signWelcomeEvidenceObject(fields,
-    { destination_credit_evidenced: true });
-}
-async function post(p, body, headers = auth) {
-  const r = await realFetch(base + p, { method: 'POST', headers,
+async function post(pathname, body, headers = auth) {
+  const r = await realFetch(base + pathname, { method: 'POST', headers,
     body: JSON.stringify(body) });
   return [r.status, await r.json()];
 }
@@ -76,326 +43,86 @@ function welcomeAcct() {
   return srv._collections().accounts.find((a) =>
     a.id === 'welcome-any-and-everything-banking-account');
 }
-function clearRailEnv() {
-  for (const n of ['GMM_WELCOME_RAIL_ADAPTER',
-    'GMM_OUTSIDE_DISPATCH_URL', 'GMM_OUTSIDE_DISPATCH_SIGNING_KEY',
-    'GMM_WELCOME_ACH_FILE_URL', 'GMM_WELCOME_ACH_SIGNING_KEY',
-    'GMM_WELCOME_NACHA_COMPANY_ID', 'UNIT_ENVIRONMENT',
-    'UNIT_API_TOKEN', 'UNIT_CUSTOMER_ID', 'UNIT_DEPOSIT_ACCOUNT_ID',
-    'UNIT_WEBHOOK_SECRET', 'GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST'])
-    delete process.env[n];
-}
 test.before(async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = 'http://127.0.0.1:' + server.address().port;
-  // Her PIN unlock: numbers issue inside the app automatically;
-  // binding real numbers confirms replacing the issued last4.
-  const un = await realFetch(base + '/v1/superwoman/pin-unlock', {
+  const unlock = await realFetch(base + '/v1/superwoman/pin-unlock', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin: '2468' }) });
-  assert.equal(un.status, 200);
-  const uj = await un.json();
-  auth = { Authorization: 'Bearer ' + uj.session_token,
+  assert.equal(unlock.status, 200);
+  const body = await unlock.json();
+  auth = { Authorization: 'Bearer ' + body.session_token,
     'Content-Type': 'application/json' };
-  const [st] = await post(
+  const [status] = await post(
     '/v1/superwoman/welcome-routing-account/bind-real-numbers', {
       superwoman_authorized: true, routing_number: '011000015',
       account_number: '123456789012',
       confirm_replace_old_account_last4:
-        uj.number_issuance.welcome_numbers.account_last4 });
-  assert.equal(st, 200);
+        body.number_issuance.welcome_numbers.account_last4 });
+  assert.equal(status, 200);
   welcomeAcct().balance_minor = 1000000;
 });
 test.after(() => { global.fetch = realFetch; server.close(); });
 
-test('step1-2 manual default: packet-ready not submitted, authorization bound, evidence before submission refused', async () => {
-  clearRailEnv();
+test('no configured external executor: send blocked before reserve', async () => {
   const before = welcomeAcct().balance_minor;
-  const [st, j] = await post('/v1/superwoman/welcome-send-out', {
+  const recordsBefore = srv._records().length;
+  const [status, body] = await post('/v1/superwoman/welcome-send-out', {
     superwoman_authorized: true, amount_minor: 10000,
-    recipient_name: 'Dest Person', routing_number: '021000021',
+    recipient_name: 'Destination', routing_number: '021000021',
     account_number: '444555666777',
-    idempotency_key: 'five-manual-001' });
-  assert.equal(st, 200);
-  assert.equal(j.submitted, false);
-  assert.equal(j.external_settled, false);
-  assert.equal(j.destination_credited_minor, 0);
-  assert.equal(welcomeAcct().balance_minor, before - 10000);
-  assert.equal(j.superwoman_authorization.authorizer, 'superwoman');
-  assert.equal(j.superwoman_authorization.amount_minor, 10000);
-  assert.equal(j.superwoman_authorization
-    .destination_account_last4, '6777');
-  const five = j.welcome_five_steps;
-  // Own-station rail URL is internal only: packet-ready/not-sent
-  // with the plain exact reason, never claimed submitted.
-  assert.equal(five.step_1_outgoing_endpoint_connected.state,
-    'rail_not_configured_exact_missing_env_names');
-  assert.deepEqual(
-    five.step_1_outgoing_endpoint_connected.missing_env_names,
-    ['EXTERNAL_ORIGINATION_TRANSPORT_NOT_CONFIGURED_' +
-     'OWN_SERVICE_URL_IS_INTERNAL_ONLY']);
-  assert.equal(five.step_2_superwoman_authorizes_executes.state,
-    'authorized_bound');
-  assert.equal(five.step_3_welcome_communicates_external_destination
-    .state, 'packet_ready_not_submitted');
-  assert.equal(five.step_4_receiving_accepts.state,
-    'not_submitted_not_accepted');
-  assert.equal(five.step_5_external_evidence_confirms.state,
-    'pending_bound_destination_evidence');
-  // Welcome role reconciliation: external bank in pathway out,
-  // never a designated bank and never interface-only.
-  for (const identity of [j.welcome_identity,
-      srv.WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
-      srv.WELCOME_OUTSIDE_RECOGNITION,
-      srv.SYSTEM_IDENTITY.bosses.welcome]) {
-    assert.equal(identity.bank_kind, 'external_bank');
-    assert.equal(identity.is_external_bank, true);
-    assert.equal(identity.designated_bank, false);
-    assert.equal(identity.interface_only, false);
-    assert.equal(identity.pathway, 'external_account_record');
-    assert.equal(identity.pathway_out, false);
-    assert.equal(identity.in_pathway_out, false);
-    assert.equal(identity.holds_gmm_money, false);
-    assert.equal(identity.sends_to_real_world, false);
-    assert.equal(identity.dispatch_authority, false);
-  }
-  assert.equal(srv.SYSTEM_IDENTITY.welcome_designated_bank, false);
-  assert.equal(srv.SYSTEM_IDENTITY.welcome_interface_only, false);
-  assert.equal(srv.SYSTEM_IDENTITY.welcome_in_pathway_out, false);
-  const dispatch = srv.welcomeDispatchView({});
-  assert.equal(dispatch.bank_kind, 'external_bank');
-  assert.equal(dispatch.designated_bank, false);
-  assert.equal(dispatch.interface_only, false);
-  assert.equal(dispatch.in_pathway_out, false);
-  const [est, ej] = await post(
-    '/v1/superwoman/complete-out-v34/evidence', {
-      superwoman_authorized: true, type: 'destination_credit',
-      event_id: 'five-ev-early', record_id: j.id,
-      amount_minor: 10000, account_last4: '6777',
-      routing_last4: '0021',
-      evidence_object: signEvidence({
-        gate: 'v34_destination_credit', subject_id: j.id,
-        amount_minor: 10000, account_last4: '6777',
-        routing_last4: '0021', evidence_reference: 'early-1' }) });
-  assert.equal(est, 409);
-  assert.equal(ej.error, 'EVIDENCE_BEFORE_RAIL_SUBMISSION');
-  // Conflict replay: different amount never rebinds.
-  const [cst, cj] = await post('/v1/superwoman/welcome-send-out', {
-    superwoman_authorized: true, amount_minor: 9999,
-    recipient_name: 'Dest Person', routing_number: '021000021',
-    account_number: '444555666777',
-    idempotency_key: 'five-manual-001' });
-  assert.equal(cst, 409);
-  assert.equal(cj.error, 'IDEMPOTENCY_KEY_CONFLICT');
-  assert.equal(welcomeAcct().balance_minor, before - 10000);
+    idempotency_key: 'five-no-executor-001' });
+  assert.equal(status, 409);
+  assert.equal(body.error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(body.settled_claimed, false);
+  assert.equal(body.credited_minor_claimed, 0);
+  assert.equal(welcomeAcct().balance_minor, before);
+  assert.equal(srv._records().length, recordsBefore);
+  const door = srv.welcomeDispatchView({});
+  assert.equal(door.configured_in_code, false);
+  assert.equal(door.direct_ready, false);
+  assert.ok(door.direct_missing.includes('external_dispatch_executor_not_configured'));
 });
 
-test('step1 legacy unit env replaced by architectures: dispatch attempted, no Unit call, never fake submitted', async () => {
-  clearRailEnv();
-  process.env.UNIT_API_TOKEN = 'mock-token';
+test('Unit environment variables do not activate a provider or send money', async () => {
+  Object.assign(process.env, { UNIT_ENVIRONMENT: 'sandbox',
+    UNIT_API_TOKEN: 'must-not-be-used', UNIT_CUSTOMER_ID: 'cust-mock',
+    UNIT_DEPOSIT_ACCOUNT_ID: 'dep-mock', UNIT_WEBHOOK_SECRET: 'mock-secret' });
+  unitHits = [];
   const before = welcomeAcct().balance_minor;
   const recordsBefore = srv._records().length;
-  const [st, j] = await post('/v1/superwoman/welcome-send-out', {
+  const [status, body] = await post('/v1/superwoman/welcome-send-out', {
     superwoman_authorized: true, amount_minor: 5000,
-    recipient_name: 'Dest Person', routing_number: '021000021',
+    recipient_name: 'Destination', routing_number: '021000021',
     account_number: '444555666777',
-    idempotency_key: 'five-unit-partial-001' });
-  assert.equal(st, 200);
-  assert.notEqual(j.external_settled, true);
-  assert.equal(j.submitted, false);
-  assert.ok(!JSON.stringify(j).includes('mock-token'));
-  assert.equal(welcomeAcct().balance_minor, before - 5000);
-  assert.equal(srv._records().length, recordsBefore + 1);
-  clearRailEnv();
-});
-
-test('steps 3-5 generic loopback rail: bound ack accepted, bound evidence settles, journal balanced', async () => {
-  clearRailEnv();
-  let hits = 0;
-  const mock = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      hits++;
-      const payload = JSON.parse(Buffer.concat(chunks).toString());
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ acknowledged: true,
-        status: 'accepted', ack_reference: 'mock-ack-five-1',
-        reference: payload.reference,
-        idempotency_key: payload.idempotency_key,
-        amount_minor: payload.amount_minor, currency: 'USD',
-        nacha_sha256: payload.nacha_sha256 }));
-    });
-  });
-  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
-  process.env.GMM_OUTSIDE_DISPATCH_URL =
-    'http://127.0.0.1:' + mock.address().port + '/rail';
-  process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
-  try {
-    const [st, j] = await post('/v1/superwoman/welcome-dispatch', {
-      superwoman_authorized: true, amount_minor: 20000,
-      recipient_name: 'Dest Person', routing_number: '021000021',
-      account_number: '444555666777',
-      idempotency_key: 'five-generic-001' });
-    assert.equal(st, 200);
-    assert.equal(j.status, 'submitted_pending_destination_credit');
-    assert.equal(j.submitted, true);
-    assert.equal(j.welcome_dispatch.rail_accepted, true);
-    assert.equal(j.external_settled, false);
-    assert.equal(j.destination_credited_minor, 0);
-    assert.equal(j.welcome_five_steps.step_4_receiving_accepts
-      .state, 'rail_accepted_pending_destination_credit');
-    // Unbound evidence (no trace/ack) refused.
-    const [ust, uj] = await post(
-      '/v1/superwoman/complete-out-v34/evidence', {
-        superwoman_authorized: true, type: 'destination_credit',
-        event_id: 'five-ev-unbound', record_id: j.id,
-        amount_minor: 20000, account_last4: '6777',
-        routing_last4: '0021',
-        evidence_object: signEvidence({
-          gate: 'v34_destination_credit', subject_id: j.id,
-          amount_minor: 20000, account_last4: '6777',
-          routing_last4: '0021', evidence_reference: 'x-1' }) });
-    assert.equal(ust, 422);
-    assert.match(uj.error, /EVIDENCE_NOT_BOUND/);
-    const [est, ej] = await post(
-      '/v1/superwoman/complete-out-v34/evidence', {
-        superwoman_authorized: true, type: 'destination_credit',
-        event_id: 'five-ev-bound', record_id: j.id,
-        amount_minor: 20000, account_last4: '6777',
-        routing_last4: '0021',
-        ack_reference: 'mock-ack-five-1',
-        trace_number: j.welcome_dispatch.entry_trace_number,
-        nacha_sha256: j.welcome_dispatch.nacha_sha256,
-        evidence_object: signEvidence({
-          gate: 'v34_destination_credit', subject_id: j.id,
-          amount_minor: 20000, account_last4: '6777',
-          routing_last4: '0021',
-          evidence_reference: 'dest-credit-five-1' }) });
-    assert.equal(est, 200);
-    assert.equal(ej.status, 'settled');
-    assert.equal(ej.destination_credited_minor, 20000);
-    assert.equal(ej.welcome_five_steps
-      .step_5_external_evidence_confirms.state,
-      'destination_credited_settled_bound_evidence');
-    const debits = ej.journal.reduce((n, e) => n + e.debit_minor, 0);
-    const credits = ej.journal.reduce(
-      (n, e) => n + e.credit_minor, 0);
-    assert.equal(debits, credits);
-    assert.equal(hits, 1);
-  } finally { mock.close(); clearRailEnv(); }
-});
-
-test('unit replaced by architectures: no Unit call, never fake submitted/settled', async () => {
-  clearRailEnv();
-  Object.assign(process.env, { GMM_WELCOME_RAIL_ADAPTER: 'unit_ach',
-    UNIT_ENVIRONMENT: 'sandbox', UNIT_API_TOKEN: 'mock-token',
-    UNIT_CUSTOMER_ID: 'cust-mock',
-    UNIT_DEPOSIT_ACCOUNT_ID: 'dep-mock',
-    UNIT_WEBHOOK_SECRET: 'mock-webhook-secret' });
-  unitPaymentStatus = 'Pending'; unitHits = [];
-  const before = welcomeAcct().balance_minor;
-  const [st, j] = await post('/v1/superwoman/welcome-send-out', {
-    superwoman_authorized: true, amount_minor: 7000,
-    recipient_name: 'Dest Person', routing_number: '021000021',
-    account_number: '444555666777',
-    idempotency_key: 'five-unit-001' });
-  // Unit/PayPal/Stripe are replaced by architecture slots: no
-  // Unit endpoint is ever called and no settlement is claimed.
-  // No verification gate blocks the dispatch attempt either.
-  assert.equal(st, 200);
-  assert.notEqual(j.external_settled, true);
-  assert.equal(j.submitted, false);
-  assert.equal(welcomeAcct().balance_minor, before - 7000);
+    idempotency_key: 'five-no-unit-001' });
+  assert.equal(status, 409);
+  assert.equal(body.error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(welcomeAcct().balance_minor, before);
+  assert.equal(srv._records().length, recordsBefore);
   assert.equal(unitHits.length, 0);
-  assert.ok(!JSON.stringify(j).includes('mock-token'));
-  clearRailEnv();
+  assert.ok(!JSON.stringify(body).includes('must-not-be-used'));
+  for (const n of ['UNIT_ENVIRONMENT', 'UNIT_API_TOKEN',
+    'UNIT_CUSTOMER_ID', 'UNIT_DEPOSIT_ACCOUNT_ID', 'UNIT_WEBHOOK_SECRET'])
+    delete process.env[n];
 });
 
-test('ach_nacha_https placeholder company ID never submits; real ID + loopback file ack accepted', async () => {
-  clearRailEnv();
-  process.env.GMM_WELCOME_RAIL_ADAPTER = 'ach_nacha_https';
-  process.env.GMM_WELCOME_ACH_FILE_URL =
-    'https://odfi.example/nacha';
-  // Explicit placeholder company ID: never submitted, even
-  // though an architecture-issued ID exists inside the app.
-  process.env.GMM_WELCOME_NACHA_COMPANY_ID = 'WELCOME';
+test('ACH origination and V27 external capability paths also fail before reserve', async () => {
   const before = welcomeAcct().balance_minor;
-  const recordsBefore = srv._records().length;
-  let [st, j] = await post('/v1/superwoman/welcome-send-out', {
-    superwoman_authorized: true, amount_minor: 3000,
-    recipient_name: 'Dest Person', routing_number: '021000021',
-    account_number: '444555666777',
-    idempotency_key: 'five-ach-placeholder-001' });
-  assert.equal(st, 200);
-  assert.equal(j.submitted, false);
-  assert.notEqual(j.external_settled, true);
-  assert.equal(welcomeAcct().balance_minor, before - 3000);
-  assert.equal(srv._records().length, recordsBefore + 1);
-  let fileBody = '';
-  const mock = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      fileBody = Buffer.concat(chunks).toString();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ acknowledged: true,
-        status: 'accepted', ack_reference: 'mock-ach-ack-1',
-        reference: req.headers['x-gmm-dispatch-reference'],
-        amount_minor: Number(
-          req.headers['x-gmm-dispatch-amount-minor']),
-        currency: 'USD',
-        nacha_sha256: req.headers['x-gmm-dispatch-nacha-sha256'] }));
-    });
-  });
-  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
-  process.env.GMM_WELCOME_ACH_FILE_URL =
-    'http://127.0.0.1:' + mock.address().port + '/nacha';
-  process.env.GMM_WELCOME_NACHA_COMPANY_ID = '123456789';
-  process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
-  try {
-    [st, j] = await post('/v1/superwoman/welcome-send-out', {
-      superwoman_authorized: true, amount_minor: 3000,
-      recipient_name: 'Dest Person', routing_number: '021000021',
-      account_number: '444555666777',
-      idempotency_key: 'five-ach-file-001' });
-    assert.equal(st, 200);
-    assert.equal(j.welcome_dispatch.rail_accepted, true);
-    assert.equal(j.external_settled, false);
-    assert.ok(fileBody.split('\n').every(
-      (l) => !l || l.length === 94));
-    assert.ok(fileBody.includes('123456789'));
-  } finally { mock.close(); clearRailEnv(); }
-});
-
-test('outcome unknown holds exact, replay never blind-reposts', async () => {
-  clearRailEnv();
-  let hits = 0;
-  const mock = http.createServer((req) => {
-    hits++;
-    req.socket.destroy();
-  });
-  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
-  process.env.GMM_OUTSIDE_DISPATCH_URL =
-    'http://127.0.0.1:' + mock.address().port + '/rail';
-  process.env.GMM_WELCOME_RAIL_ALLOW_LOOPBACK_TEST = '1';
-  try {
-    const body = { superwoman_authorized: true, amount_minor: 4000,
-      recipient_name: 'Dest Person', routing_number: '021000021',
-      account_number: '444555666777',
-      idempotency_key: 'five-unknown-001' };
-    const [st, j] = await post(
-      '/v1/superwoman/welcome-dispatch', body);
-    assert.equal(st, 409);
-    assert.equal(j.error, 'DISPATCH_NETWORK_OUTCOME_UNKNOWN');
-    assert.equal(j.submitted, false);
-    assert.equal(j.external_settled, false);
-    assert.equal(j.destination_credited_minor, 0);
-    const [st2, j2] = await post(
-      '/v1/superwoman/welcome-dispatch', body);
-    assert.equal(st2, 409);
-    assert.equal(j2.error,
-      'WELCOME_DISPATCH_OUTCOME_UNKNOWN_HOLD_EXACT');
-    assert.equal(hits, 1);
-  } finally { mock.close(); clearRailEnv(); }
+  const [achStatus, ach] = await post(
+    '/v1/superwoman/welcome-routing-account/ach-originate', {
+      superwoman_authorized: true, amount_minor: 7000,
+      recipient_name: 'Destination', routing_number: '021000021',
+      account_number: '444555666777', idempotency_key: 'five-ach-no-executor' });
+  assert.equal(achStatus, 409);
+  assert.equal(ach.error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  const [v27Status, v27] = await post(
+    '/v1/superwoman/capabilities-v27/initiate', {
+      superwoman_authorized: true, capability: 'rtp',
+      amount_minor: 7000, recipient_name: 'Destination',
+      routing_number: '021000021', account_number: '444555666777',
+      idempotency_key: 'five-v27-no-executor' });
+  assert.equal(v27Status, 409);
+  assert.equal(v27.error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(welcomeAcct().balance_minor, before);
 });
