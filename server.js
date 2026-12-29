@@ -467,71 +467,11 @@ function welcomeInsideConfigView(env = process.env) {
       !!overlay._gmm_company_id_architecture_issued,
     values_returned: false };
 }
-function signWelcomeEvidenceObject(fields, opts = {}) {
-  // Welcome signs only after destination credit / the bound fact
-  // is evidenced; fingerprint alone settles nothing. Internal
-  // only: no endpoint exposes signing.
-  if (opts.destination_credit_evidenced !== true &&
-      opts.bound_fact_evidenced !== true)
-    throw new Error('WELCOME_EVIDENCE_REQUIRES_EVIDENCED_FACT');
-  const view = ensureWelcomeEvidenceApprover();
-  const st = welcomeEvidenceApproverState();
-  if (!view.configured || !st)
-    throw new Error('WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED');
-  const pem = v34DecryptSecret(
-    'welcome-evidence-approver-private-key',
-    st.private_key_encryption);
-  if (!pem) throw new Error('WELCOME_EVIDENCE_APPROVER_KEY_UNREADABLE');
-  const f = fields || {};
-  if (!String(f.gate || '').trim() ||
-      !String(f.subject_id || '').trim() ||
-      !String(f.evidence_reference || '').trim())
-    throw new Error('EVIDENCE_GATE_SUBJECT_REFERENCE_REQUIRED');
-  const ttlMs = Number(f.ttl_ms || 3600000);
-  if (!Number.isFinite(ttlMs) || ttlMs <= 0 ||
-      ttlMs > EVIDENCE_OBJECT_MAX_TTL_MS)
-    throw new Error('EVIDENCE_TTL_OUT_OF_RANGE');
-  const now = Date.now();
-  const obj = { object_type: EVIDENCE_OBJECT_TYPE,
-    version: EVIDENCE_OBJECT_VERSION,
-    gate: String(f.gate).trim(),
-    subject_id: String(f.subject_id).trim(),
-    amount_minor: f.amount_minor ?? null,
-    currency: f.amount_minor != null ? 'USD' : (f.currency ?? null),
-    account_last4: f.account_last4 ?? null,
-    routing_last4: f.routing_last4 ?? null,
-    evidence_reference: String(f.evidence_reference).trim(),
-    settlement_kind: f.settlement_kind ?? null,
-    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
-    issued_at: new Date(now).toISOString(),
-    expires_at: new Date(now + ttlMs).toISOString(),
-    event_id: f.event_id ?? null };
-  const claims = { iss: 'gmm-evidence-approver',
-    aud: EVIDENCE_OBJECT_AUDIENCE,
-    sub: WELCOME_EVIDENCE_APPROVER_ID,
-    iat: Math.floor(now / 1000),
-    exp: Math.floor((now + ttlMs) / 1000),
-    jti: crypto.randomUUID(), architecture: 3,
-    gate: obj.gate, subject_id: obj.subject_id,
-    payload_sha256: crypto.createHash('sha256')
-      .update(evidenceObjectCanonical(obj)).digest('hex') };
-  const encoded = Buffer.from(JSON.stringify(claims))
-    .toString('base64url');
-  obj.assertion = encoded + '.' + crypto.sign(null,
-    Buffer.from(encoded), crypto.createPrivateKey(pem))
-    .toString('base64url');
-  obj.public_key = st.public_key;
-  obj.signer_fingerprint = st.signer_fingerprint;
-  return obj;
+function signWelcomeEvidenceObject() {
+  throw new Error('INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
 }
-// Compatibility export: the one trusted fingerprint is Welcome's,
-// read from her approver state/URL identity. No env allowlist.
-function trustedEvidenceFingerprints() {
-  const st = welcomeEvidenceApproverState();
-  return st ? [st.signer_fingerprint] : [];
-}
+function trustedEvidenceFingerprints() { return []; }
 function evidenceObjectCanonical(o) {
-  // Fixed field order; assertion/public_key excluded (they sign this).
   return JSON.stringify({
     object_type: o.object_type, version: o.version, gate: o.gate,
     subject_id: o.subject_id, amount_minor: o.amount_minor ?? null,
@@ -543,78 +483,7 @@ function evidenceObjectCanonical(o) {
     expires_at: o.expires_at, event_id: o.event_id ?? null,
   });
 }
-function verifyEvidenceObject(obj, expected = {}, env = process.env) {
-  try {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    if (obj.object_type !== EVIDENCE_OBJECT_TYPE ||
-        obj.version !== EVIDENCE_OBJECT_VERSION) return null;
-    const approverView = welcomeEvidenceApproverView(env);
-    if (!approverView.configured) return null; // URL/key not ready: fail closed
-    const str = (v, max=200) => typeof v === 'string' && v.trim().length > 0 &&
-      v.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(v);
-    if (!str(obj.gate, 120) || !str(obj.subject_id) ||
-        !str(obj.evidence_reference) || !str(obj.approver_id, 120)) return null;
-    // Welcome is the external approver. GMM/Superwoman/Lilith/
-    // builder cannot approve their own evidence, and no other
-    // approver identity is accepted in Welcome's place.
-    const approver = obj.approver_id.trim().toLowerCase();
-    if (EVIDENCE_SELF_APPROVERS.has(approver) ||
-        !WELCOME_EVIDENCE_APPROVER_IDS.has(approver) ||
-        approver === obj.subject_id.trim().toLowerCase()) return null;
-    if (obj.amount_minor != null &&
-        (!Number.isSafeInteger(obj.amount_minor) || obj.amount_minor < 0)) return null;
-    for (const k of ['account_last4','routing_last4']) {
-      if (obj[k] != null && !/^\d{4}$/.test(String(obj[k]))) return null;
-    }
-    const issued = Date.parse(obj.issued_at || '');
-    const expires = Date.parse(obj.expires_at || '');
-    const now = Date.now();
-    if (!Number.isFinite(issued) || !Number.isFinite(expires) ||
-        issued > now + 5 * 60 * 1000 || expires <= now ||
-        expires - issued > (expected.max_ttl_ms ||
-          EVIDENCE_OBJECT_MAX_TTL_MS) || expires <= issued) return null;
-    // Gate / subject / amount / last4 binding to the exact expected record.
-    if (expected.gate && obj.gate !== expected.gate) return null;
-    if (expected.subject_id && obj.subject_id !== expected.subject_id) return null;
-    if (expected.amount_minor != null && obj.amount_minor !== expected.amount_minor) return null;
-    if (expected.account_last4 && obj.account_last4 !== expected.account_last4) return null;
-    if (expected.routing_last4 && obj.routing_last4 !== expected.routing_last4) return null;
-    if (expected.settlement_kind && obj.settlement_kind !== expected.settlement_kind) return null;
-    if (expected.evidence_reference &&
-        obj.evidence_reference !== expected.evidence_reference) return null;
-    if (obj.amount_minor != null && obj.currency !== 'USD') return null;
-    // Ed25519 dynamic assertion; signer fingerprint must match
-    // Welcome's approver URL identity; payload hash bound.
-    if (typeof obj.assertion !== 'string' || typeof obj.public_key !== 'string') return null;
-    const pubDer = Buffer.from(obj.public_key, 'base64url');
-    const fingerprint = crypto.createHash('sha256').update(pubDer).digest('hex');
-    if (fingerprint !== approverView.signer_fingerprint) return null;
-    const parts = obj.assertion.split('.');
-    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-    const key = { key: pubDer, format: 'der', type: 'spki' };
-    if (!crypto.verify(null, Buffer.from(parts[0]), key,
-        Buffer.from(parts[1], 'base64url'))) return null;
-    const claims = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-    const nowSec = Math.floor(now / 1000);
-    if (claims.aud !== EVIDENCE_OBJECT_AUDIENCE || claims.architecture !== 3 ||
-        claims.gate !== obj.gate || claims.subject_id !== obj.subject_id ||
-        claims.sub !== obj.approver_id) return null;
-    if (!Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
-        claims.iat > nowSec + 300 || claims.exp <= nowSec ||
-        claims.exp * 1000 > expires + 1000) return null;
-    const hash = crypto.createHash('sha256')
-      .update(evidenceObjectCanonical(obj)).digest('hex');
-    if (claims.payload_sha256 !== hash) return null;
-    return { gate: obj.gate, subject_id: obj.subject_id,
-      amount_minor: obj.amount_minor ?? null, currency: obj.currency ?? null,
-      account_last4: obj.account_last4 ?? null,
-      routing_last4: obj.routing_last4 ?? null,
-      evidence_reference: obj.evidence_reference,
-      settlement_kind: obj.settlement_kind ?? null,
-      approver_id: obj.approver_id, signer_fingerprint: fingerprint,
-      expires_at: obj.expires_at, signed_evidence_verified: true };
-  } catch { return null; }
-}
+function verifyEvidenceObject() { return null; }
 function evidenceObjectGateView() {
   return { object_type: EVIDENCE_OBJECT_TYPE, version: EVIDENCE_OBJECT_VERSION,
     audience: EVIDENCE_OBJECT_AUDIENCE, signature: 'external_signature_required',
