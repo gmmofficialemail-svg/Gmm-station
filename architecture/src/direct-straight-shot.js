@@ -71,10 +71,13 @@ export function directDestinations(readyKinds = []) {
   const ready = new Set(readyKinds.map(normalizeDestinationKind));
   const out = {};
   for (const kind of DESTINATION_KINDS) {
-    const directReady = true; // architecture slots are the capability; doors open
+    // Internal GMM transfers are journal-posted inside GMM. Every external
+    // door must be explicitly present in readyKinds; architecture registration
+    // alone is never evidence that a real destination endpoint is connected.
+    const directReady = kind === 'gmm_account' || ready.has(kind);
     out[kind] = Object.freeze({
       destination_kind: kind,
-      endpoint_status: `direct_gmm_to_${kind}`,
+      endpoint_status: directReady ? `direct_gmm_to_${kind}` : missingCapability(kind),
       direct_ready: directReady,
       missing: directReady ? [] : [missingCapability(kind)]
     });
@@ -96,7 +99,7 @@ export function directStraightShotReadiness(readyKinds = []) {
     destinations,
     missing: DESTINATION_KINDS
       .flatMap(k => destinations[k].missing),
-    external_provider_in_code: true,
+    external_provider_in_code: false,
     architectures_total: 31,
   });
 }
