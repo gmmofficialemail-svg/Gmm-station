@@ -1363,8 +1363,8 @@ function v27View() {
     welcome_capabilities: v38CapabilityCatalog(),
     welcome_dispatch: welcomeDispatchView(),
     welcome_routing_account: w,
-    direct_ready: false,
-    direct_missing: ['external_dispatch_not_configured'],
+    direct_ready: directDoorReady(),
+    direct_missing: directDoorReady() ? [] : ['external_dispatch_not_configured'],
     recognized_institution: false, can_do_this_because: null,
     endpoints: { external_bank: 'GET /v1/superwoman/welcome-external-bank',
       read: 'GET /v1/superwoman/capabilities-v27',
@@ -1816,8 +1816,10 @@ function welcomeDispatchView(env = process.env) {
     money_route: GMM_DIRECT_MONEY_ROUTE,
     third_party: false,
     outside_recognition: false, holds_gmm_money: false,
-    sends_to_real_world: false, direct_ready: false, direct_missing: externalMissing,
-    model: 'gmm_internal_account_to_destination_external_dispatch_not_configured',
+    sends_to_real_world: false, direct_ready: c.configured,
+    direct_missing: c.configured ? [] : externalMissing,
+    model: c.configured ? 'gmm_account_to_destination_rail_transport_configured'
+      : 'gmm_internal_account_to_destination_external_dispatch_not_configured',
     other_third_parties: 'none', paypal_authority: false,
     endpoint: 'POST /v1/superwoman/welcome-dispatch',
     aliases: ['POST /v1/superwoman/complete-out-v34/dispatch',
@@ -1859,10 +1861,10 @@ function welcomeDispatchView(env = process.env) {
     retry_rule: 'same_idempotency_key_same_record_no_second_reserve_no_repost_after_ack',
     status_when_rail_not_configured:
       'welcome_dispatched_packet_ready_rail_submission_not_configured',
-    blocker: 'external_dispatch_not_configured',
+    blocker: c.configured ? null : 'external_dispatch_not_configured',
     remaining_gates: [
-      { gate: 'external_dispatch_not_configured', status: 'pending',
-        exact_next_step: 'A real external destination endpoint and its authorized execution/verification binding are not configured. No send is attempted.' },
+      ...(!c.configured ? [{ gate: 'external_dispatch_not_configured', status: 'pending',
+        exact_next_step: 'No authorized GMM-owned destination rail is configured. No send is attempted.' }] : []),
 
       { gate: 'welcome_numbers_entry', status: 'per_account',
         exact_next_step: 'Bind real Welcome routing + full account ' +
@@ -4931,9 +4933,9 @@ function v36Preflight(status, pendingGates, activity) {
       status: 'pending', pending_records: pendingCredit,
       exact_next_step: 'Destination credit/settled is claimed per send only on bound destination evidence; pending records stay truthful pending.',
       endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
-  if (!all.some((g) => g.gate === 'external_dispatch_not_configured'))
+  if (!directDoorReady() && !all.some((g) => g.gate === 'external_dispatch_not_configured'))
     all.push({ gate: 'external_dispatch_not_configured', status: 'pending',
-      exact_next_step: 'No authorized external destination executor is configured. The request is blocked before reservation; internal GMM account transfers remain separate.' });
+      exact_next_step: 'No authorized GMM-owned destination rail is configured. The request is blocked before reservation; internal GMM account transfers remain separate.' });
   const sendGateIds = ['external_dispatch_not_configured',
     'gmm_numbers_not_entered', 'welcome_numbers_not_entered', 'rail_transport_not_configured',
     'external_origination_not_configured',
@@ -4941,7 +4943,7 @@ function v36Preflight(status, pendingGates, activity) {
     'carrier_destination_access_not_verified',
     'carrier_outgoing_rail_access_not_established',
     'persistence_disk_not_mounted',
-    'welcome_evidence_approver_url_not_configured',
+    'independent_external_evidence_verifier_not_configured',
     'destination_credit_pending_bound_evidence'];
   const sendBlockers = all.filter(g => sendGateIds.includes(g.gate));
   const cardBlockers = all.filter(g => /^card_slot_\d+_/.test(g.gate));
@@ -4962,7 +4964,7 @@ function v36Preflight(status, pendingGates, activity) {
       return 'Transfer setup needed';
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
-    if (gate === 'welcome_evidence_approver_url_not_configured')
+    if (gate === 'independent_external_evidence_verifier_not_configured')
       return 'Verification needed';
     if (gate === 'destination_credit_pending_bound_evidence')
       return 'Processing — waiting for the receiving bank';
@@ -4986,7 +4988,7 @@ function v36Preflight(status, pendingGates, activity) {
       gmm_numbers_entered: !!st.gmm_numbers.numbers_entered,
       welcome_numbers_entered: !!st.welcome_numbers.numbers_entered,
       welcome_dispatch_configured_in_code: false,
-      outside_dispatch_configured: false,
+      outside_dispatch_configured: directDoorReady(),
       rail_transport_configured:
         !!st.dispatch.rail_transport_configured,
       rail_transport_missing_env_names:
@@ -14556,8 +14558,8 @@ function outgoingPreflight(body, preset = {}) {
   if (problems.length) blockers.push('recipient_incomplete:' + problems.join(','));
   const destKind = normalizeKind(recipientWhole.kind || recipientWhole.type || '');
   const internalGmmDestination = destKind === 'gmm_account';
-  const apiConfigured = false; // No production external executor is registered.
-  const externalDispatchReady = internalGmmDestination || directDoorReady();
+  const apiConfigured = false; // No hosted Superwoman API is configured here.
+  const externalDispatchReady = internalGmmDestination || destinationDoorReady(destKind);
   let mode = internalGmmDestination ? 'gmm_internal_account' : 'none';
   if (!externalDispatchReady)
     blockers.push('external_dispatch_not_configured');
@@ -14600,11 +14602,11 @@ function outgoingPreflight(body, preset = {}) {
     outgoing_mode: outgoingMode(), external_provider_in_code: false,
     endpoint_status: internalGmmDestination
       ? 'gmm_internal_account_transfer' : 'external_destination_not_configured',
-    direct_ready: internalGmmDestination,
+    direct_ready: internalGmmDestination || destinationDoorReady(destKind),
     destinations: directDestinations(),
     architectures_total: 31,
-    outgoing_configured: false,
-    dispatch_attemptable: internalGmmDestination, dispatch_first: internalGmmDestination,
+    outgoing_configured: internalGmmDestination || destinationDoorReady(destKind),
+    dispatch_attemptable: internalGmmDestination || destinationDoorReady(destKind), dispatch_first: internalGmmDestination || destinationDoorReady(destKind),
     settlement_in_front_of_dispatch: false, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
@@ -14694,7 +14696,7 @@ async function handleCreate(req, res, preset = {}) {
   if (preset.rail && !body.rail) body.rail = preset.rail;
   const recipientWhole = mergeRecipient(body);
   const internalGmmDestination = normalizeKind(recipientWhole.kind || recipientWhole.type || '') === 'gmm_account';
-  if (!internalGmmDestination && !directDoorReady()) return sendJson(res, 409, {
+  if (!internalGmmDestination && !destinationDoorReady(recipientWhole.kind || recipientWhole.type)) return sendJson(res, 409, {
     error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
     message: 'No authorized external destination executor is configured. No record was reserved and no money moved.' });
   if (preset.kind && !recipientWhole.kind && !recipientWhole.type) recipientWhole.kind = preset.kind;
