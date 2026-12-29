@@ -40,14 +40,9 @@ test.before(async () => {
 });
 test.after(() => server.close());
 
-test('Welcome approver evidence passes station verifier; self-approval refused', () => {
+test('in-app evidence signatures are never trusted as external destination proof', () => {
   const pair = ops.createEvidenceKeypair();
   assert.match(pair.fingerprint, /^[0-9a-f]{64}$/);
-  assert.equal(pair.approver_id,
-    'welcome-to-any-and-everything-banking');
-  assert.equal(pair.approver_url_path,
-    '/v1/welcome/evidence-approver');
-  // Welcome may sign; GMM/Superwoman/Lilith/builder may not.
   const offline = ops.signEvidenceObject({
     gate: 'v34_destination_credit', subject_id: 'gmm_test1',
     amount_minor: 5000, account_last4: '6789',
@@ -56,32 +51,20 @@ test('Welcome approver evidence passes station verifier; self-approval refused',
     pair.private_key_pem);
   assert.equal(offline.approver_id,
     'welcome-to-any-and-everything-banking');
-  for (const bad of ['gmm', 'superwoman', 'lilith', 'builder']) {
-    assert.throws(() => ops.signEvidenceObject({
-      gate: 'g', subject_id: 's', evidence_reference: 'r',
-      approver_id: bad }, pair.private_key_pem),
-      /EXTERNAL_NOT_SELF/, bad);
-  }
-  // Station verifier trusts Welcome's approver-URL fingerprint:
-  // Welcome-signed bound evidence verifies, tampered does not.
-  const obj = srv.signWelcomeEvidenceObject({
-    gate: 'v34_destination_credit', subject_id: 'gmm_test1',
-    amount_minor: 5000, account_last4: '6789',
-    routing_last4: '0210', evidence_reference: 'dest-credit-1' },
-    { destination_credit_evidenced: true });
-  const verified = srv.verifyEvidenceObject(obj, {
+  const verified = srv.verifyEvidenceObject(offline, {
     gate: 'v34_destination_credit', subject_id: 'gmm_test1',
     amount_minor: 5000, account_last4: '6789' });
-  assert.equal(verified.signed_evidence_verified, true);
-  assert.equal(verified.approver_id,
-    'welcome-to-any-and-everything-banking');
-  assert.equal(srv.verifyEvidenceObject(
-    { ...obj, evidence_reference: 'tampered-1' }, {}), null);
-  assert.equal(srv.evidenceObjectGateView().allowlist_used, false);
+  assert.equal(verified, null);
   assert.equal(srv.evidenceObjectGateView()
-    .welcome_evidence_approver_url_configured, true);
+    .welcome_evidence_approver_url_configured, false);
+  assert.equal(srv.evidenceObjectGateView().status,
+    'independent_external_evidence_verifier_not_configured');
+  assert.throws(() => srv.signWelcomeEvidenceObject({
+    gate: 'v34_destination_credit', subject_id: 'gmm_test1',
+    amount_minor: 5000, account_last4: '6789',
+    routing_last4: '0210', evidence_reference: 'dest-credit-1' }),
+    /INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED/);
 });
-
 test('rail status contract: bound only, poll never settles', () => {
   const env = { GMM_WELCOME_RAIL_STATUS_URL:
       'https://bank.example/status/{reference}',
