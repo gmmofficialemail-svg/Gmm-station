@@ -54,7 +54,7 @@ test('each capability placement is bound to the architecture IDs for its exact s
         placement.architecture_ids,
       );
       assert.ok(placement.architecture_bindings.every(binding =>
-        binding.name && binding.module && /^\\d{2}$/.test(binding.id)));
+        binding.name && binding.module && /^\d{2}$/.test(binding.id)));
       slotSets.add(`${placement.place}:${placement.architecture_ids.join(',')}`);
     }
   }
