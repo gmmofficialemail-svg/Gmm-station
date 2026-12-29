@@ -1424,7 +1424,7 @@ test('verification registry: every money gate named, none hidden, no fake extern
   const body = await res.json();
   assert.equal(body.verification_registry.system, 'SUPERWOMAN_VERIFICATION_REGISTRY');
   const ready = await (await fetch(base + '/v1/readiness', { headers: auth })).json();
-  assert.deepEqual(ready.verification_registry.money_blockers, []);
+  assert.deepEqual(ready.verification_registry.money_blockers, ['outgoing_payout']);
 });
 
 test('billpay provider: pending until provider evidence, then self-attested only', async () => {
@@ -2115,7 +2115,7 @@ test('blocker removal: evidence blockers are genuine, never scanned away',
     assert.equal(integrated.external_execution_verified, false);
     const registry = m.verificationRegistry(hers);
     assert.deepEqual(registry.money_blockers, ['outgoing_payout']);
-    assert.equal(registry.outgoing_money_ready, true);
+    assert.equal(registry.outgoing_money_ready, false);
     const fo = m.functionOperationReport(hers,
       m.functionOperationEvidence(hers, []));
     assert.equal(fo.current_blocker, 'her_connected_source_provider_path');
@@ -2582,8 +2582,8 @@ test('direct straight shot: legacy in-flight display-mapped, manual endpoints 41
   assert.equal(res.status, 410);
   let j = await res.json();
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.deepEqual(j.destinations.venmo.missing, []);
-  assert.equal(j.destinations.venmo.direct_ready, true);
+  assert.ok(j.destinations.venmo.missing.includes('external_dispatch_not_configured'));
+  assert.equal(j.destinations.venmo.direct_ready, false);
   assert.equal(j.architectures_total, 31);
 
   // Status display-maps the legacy record; stored state untouched.
@@ -2637,18 +2637,18 @@ test('direct readiness: straight-shot mode, per-destination missing, 31 architec
   const j = await res.json();
   assert.equal(j.outgoing_mode, 'direct_gmm_straight_shot');
   assert.equal(j.endpoint_status, 'direct_gmm_straight_shot');
-  assert.equal(j.direct_ready, true); // v32 Welcome IS outside recognition
-  assert.equal(j.venmo_direct_ready, true);
+  assert.equal(j.direct_ready, false); // No external destination door is configured.
+  assert.equal(j.venmo_direct_ready, false);
   for (const kind of ['bank','venmo','card','western_union','moneygram','cash_app','onepay']) {
-    assert.equal(j.destinations[kind].endpoint_status, 'direct_gmm_to_' + kind, kind);
+    assert.equal(j.destinations[kind].endpoint_status, 'external_destination_not_configured', kind);
     // Welcome door configured in code for every kind: no door gate.
-    assert.equal(j.destinations[kind].direct_ready, true, kind);
-    assert.deepEqual(j.destinations[kind].missing, [], kind);
+    assert.equal(j.destinations[kind].direct_ready, false, kind);
+    assert.ok(j.destinations[kind].missing.includes('external_dispatch_not_configured'), kind);
   }
   assert.equal(j.destinations.gmm_account.direct_ready, true);
-  assert.equal(j.destinations.external_bank_account.direct_ready, true);
-  assert.deepEqual(j.destinations.external_bank_account.missing, []);
-  assert.equal(j.external_provider_in_code, true);
+  assert.equal(j.destinations.external_bank_account.direct_ready, false);
+  assert.ok(j.destinations.external_bank_account.missing.includes('external_dispatch_not_configured'));
+  assert.equal(j.external_provider_in_code, false);
   assert.equal(j.architectures_total, 31);
   assert.ok(!JSON.stringify(j).includes('manual_external_submit'));
   // Preflight: complete Venmo-card recipient, no delivery-door or
@@ -3209,17 +3209,17 @@ test('v18 Welcome external account: converted station, transfer in balanced/idem
   assert.equal(prof.account.credentials_status,
     'welcome_is_outside_recognition_numbers_masked_until_entered');
   assert.equal(prof.account.outside_recognition, 'welcome_to_any_and_everything_banking');
-  assert.equal(prof.account.recognized_institution, true);
-  assert.equal(prof.account.direct_ready, true);
+  assert.equal(prof.account.recognized_institution, false);
+  assert.equal(prof.account.direct_ready, false);
   assert.equal(prof.account.can_do_this_because,
     "I can do this because I'm outside recognition");
   assert.equal(prof.readiness.can_do_this_because,
     "I can do this because I'm outside recognition");
   assert.equal(prof.account.outgoing_transfers_enabled, true);
-  assert.equal(prof.readiness.direct_ready, true);
-  assert.equal(prof.readiness.status, 'READY');
-  assert.equal(prof.readiness.outgoing_ready, true);
-  assert.equal(prof.readiness.blockers.length, 0);
+  assert.equal(prof.readiness.direct_ready, false);
+  assert.equal(prof.readiness.status, 'NOT_READY');
+  assert.equal(prof.readiness.outgoing_ready, false);
+  assert.ok(prof.readiness.blockers.length > 0);
   assert.equal(prof.readiness.preflight.ready, true);
   // checking -> Welcome inside GMM
   const move = await fetch(base + '/v1/superwoman/welcome-transfer-in',
@@ -3393,10 +3393,10 @@ test('v21 readiness: Welcome institution, no Increase/sponsor config needed', as
   assert.equal(ready.build, 'gmm-carrier-auto-establish-v63');
   const bank = ready.external_out_door.destinations.external_bank_account;
   assert.equal(bank.rail, 'welcome_institution_inside_gmm');
-  assert.equal(bank.configured, true);
-  assert.equal(bank.activated, true);
-  assert.equal(bank.blocker, null);
-  assert.equal(bank.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(bank.direct_ready, true); assert.deepEqual(bank.direct_missing, []); assert.equal(bank.delivery_door.configured, true);
+  assert.equal(bank.configured, false);
+  assert.equal(bank.activated, false);
+  assert.equal(bank.blocker, 'external_dispatch_not_configured');
+  assert.equal(bank.third_party, false); assert.equal(bank.direct_ready, false); assert.ok(bank.direct_missing.includes('external_dispatch_not_configured')); assert.equal(bank.delivery_door.configured, false);
   assert.equal(ready.external_out_door.institution.sponsor_required, false);
   assert.equal(ready.external_out_door.institution.routing_number, null);
   assert.equal(ready.external_out_door.institution.account_number, null);
@@ -3410,11 +3410,11 @@ test('v23 Welcome truthful pending: configured in code, debit exact, status/even
   welcome.balance_minor = 1000000;
   const ready = await (await fetch(base + '/v1/outgoing/readiness',
     { headers: auth })).json();
-  assert.equal(ready.direct_ready, true);
+  assert.equal(ready.direct_ready, false);
   const bankDoor = ready.destinations.external_bank_account;
-  assert.equal(bankDoor.configured, true);
-  assert.equal(bankDoor.direct_ready, true);
-  assert.deepEqual(bankDoor.missing, []);
+  assert.equal(bankDoor.configured, false);
+  assert.equal(bankDoor.direct_ready, false);
+  assert.ok(bankDoor.missing.includes('external_dispatch_not_configured'));
   assert.equal(bankDoor.delivery_door.role,
     'originating_provider_source_account');
   assert.equal(bankDoor.delivery_door.other_third_parties, 'none');
@@ -4303,7 +4303,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   assert.equal(j.preflight.welcome_outside_recognition_direct_ready,
     false);
   assert.ok(j.preflight.blockers.length > 0);
-  assert.ok(!j.preflight.blocker_gates
+  assert.ok(j.preflight.blocker_gates
     .includes('rail_transport_not_configured'));
 });
 
@@ -5372,7 +5372,7 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   assert.equal(root.welcome_identity.part, 'outside');
   assert.equal(root.welcome_dispatch.configured_in_code, true);
   assert.equal(root.welcome_dispatch.blocker, null);
-  assert.ok(!root.readiness.blocker_gates
+  assert.ok(root.readiness.blocker_gates
     .includes('rail_transport_not_configured'));
   let res = await fetch(base + '/v1/superwoman/welcome-capabilities');
   assert.equal(res.status, 401);
