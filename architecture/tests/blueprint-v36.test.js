@@ -98,7 +98,7 @@ test('v36 preflight truth: NOT READY exact blockers, no false ready', () => {
   assert.ok(server.includes('ready_to_send_outside'));
   assert.ok(server.includes('ready_to_spend_cards'));
   assert.ok(server.includes(
-    'welcome_outside_recognition_direct_ready: true'));
+    'welcome_outside_recognition_direct_ready: false'));
   assert.ok(!server.includes('gmm-live-20261223-1500-001'));
   assert.ok(!server.includes('value="1500"'));
   assert.ok(!server.includes('>Ready.</pre>'));
