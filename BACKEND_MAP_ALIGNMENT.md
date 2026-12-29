@@ -86,13 +86,13 @@ Selection: `GMM_WELCOME_RAIL_ADAPTER` (unset =
 | Route value | Env names | External evidence still required |
 |---|---|---|
 | `manual_nacha_download` | none | Manual submission through an authorized channel; server submits nothing |
-| `ach_nacha_https` | `GMM_WELCOME_ACH_FILE_URL`, `GMM_WELCOME_ACH_SIGNING_KEY` or `GMM_WELCOME_ACH_BEARER_TOKEN`, `GMM_WELCOME_NACHA_COMPANY_ID` (+ optional `GMM_WELCOME_NACHA_COMPANY_NAME`, `GMM_WELCOME_NACHA_SEC_CODE`, `GMM_WELCOME_NACHA_ENTRY_DESCRIPTION`, `GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS`) | ODFI-issued company ID, origination approval, funded settlement account, bound ack, destination credit |
+| `ach_nacha_https` | `GMM_WELCOME_ACH_FILE_URL`, `GMM_WELCOME_NACHA_COMPANY_ID` (dynamic Ed25519 workload assertion; no static credentials) (+ optional `GMM_WELCOME_NACHA_COMPANY_NAME`, `GMM_WELCOME_NACHA_SEC_CODE`, `GMM_WELCOME_NACHA_ENTRY_DESCRIPTION`, `GMM_WELCOME_NACHA_EFFECTIVE_OFFSET_DAYS`) | ODFI-issued company ID, origination approval, funded settlement account, bound ack, destination credit |
 | `ach_nacha_sftp` | `GMM_WELCOME_ACH_SFTP_HOST`, `GMM_WELCOME_ACH_SFTP_PORT`, `GMM_WELCOME_ACH_SFTP_USERNAME`, `GMM_WELCOME_ACH_SFTP_REMOTE_DIR`, `GMM_WELCOME_ACH_SFTP_HOST_KEY_SHA256`, `GMM_WELCOME_ACH_SFTP_KNOWN_HOSTS_PATH`, `GMM_WELCOME_ACH_SFTP_PRIVATE_KEY_PATH`, `GMM_WELCOME_NACHA_COMPANY_ID` | Same ODFI evidence as above |
-| `generic_bank_api` | `GMM_WELCOME_BANK_API_URL`, `GMM_WELCOME_BANK_API_SIGNING_KEY` or `GMM_WELCOME_BANK_API_BEARER_TOKEN` (legacy: `GMM_OUTSIDE_DISPATCH_URL`, `GMM_OUTSIDE_DISPATCH_SIGNING_KEY`, `GMM_OUTSIDE_DISPATCH_TIMEOUT_MS`) | Institution-issued endpoint/auth, bound ack, destination credit |
+| `generic_bank_api` | `GMM_WELCOME_BANK_API_URL` (dynamic Ed25519 workload assertion; legacy endpoint alias `GMM_OUTSIDE_DISPATCH_URL`; no static credentials) | Institution-issued endpoint/auth, bound ack, destination credit |
 | `venmo_ach_direct_deposit` | rides ACH/generic transport above | Recipient Venmo direct-deposit routing+account (destination only); credit evidence in Venmo |
-| `rtp_https` | `GMM_WELCOME_RTP_URL`, `GMM_WELCOME_RTP_SIGNING_KEY` or `GMM_WELCOME_RTP_BEARER_TOKEN` | Participant institution endpoint/auth, bound ack, destination credit |
-| `fednow_https` | `GMM_WELCOME_FEDNOW_URL`, `GMM_WELCOME_FEDNOW_SIGNING_KEY` or `GMM_WELCOME_FEDNOW_BEARER_TOKEN` | Same as RTP |
-| `wire_https` | `GMM_WELCOME_WIRE_URL`, `GMM_WELCOME_WIRE_SIGNING_KEY` or `GMM_WELCOME_WIRE_BEARER_TOKEN` | Institution endpoint/auth, IMAD/OMAD ack, destination credit |
+| `rtp_https` | `GMM_WELCOME_RTP_URL` (dynamic Ed25519 workload assertion; no static credentials) | Participant institution endpoint/auth, bound ack, destination credit |
+| `fednow_https` | `GMM_WELCOME_FEDNOW_URL` (dynamic Ed25519 workload assertion; no static credentials) | Same as RTP |
+| `wire_https` | `GMM_WELCOME_WIRE_URL` (dynamic Ed25519 workload assertion; no static credentials) | Institution endpoint/auth, IMAD/OMAD ack, destination credit |
 
 Shared: `GMM_WELCOME_RAIL_TIMEOUT_MS`,
 `GMM_WELCOME_RAIL_STATUS_URL` (status polling/reconciliation).
@@ -106,12 +106,14 @@ Shared: `GMM_WELCOME_RAIL_TIMEOUT_MS`,
 `GMM_CARRIER_DESTINATION_WEBHOOK_SIGNING_KEY`,
 `GMM_CARRIER_DESTINATION_WEBHOOK_BEARER_TOKEN`,
 `GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL`,
-`GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN`,
-`GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY`,
 `GMM_CARRIER_OUTGOING_RAIL_INSTITUTION`
-These name an institution-issued connector/endpoint. None is
-authorized or configured by this alignment; handshake, outgoing
-permission and settlement remain evidence gates.
+The Carrier connector uses the existing short-lived Ed25519 dynamic
+workload assertion; static bearer tokens and signing keys are not
+accepted or required. Configure the receiving institution's public
+HTTPS endpoint and institution name. The institution must trust the
+GMM workload public-key fingerprint and confirm authentication,
+outgoing permission, rail activation, and notice. These confirmations
+are not fabricated by GMM.
 
 ### Destination-service URLs — not authorized, removal candidates
 `GMM_DESTINATION_BANK_URL`, `GMM_DESTINATION_CARD_URL`,
