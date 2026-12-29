@@ -6436,6 +6436,10 @@ async function handleV37AchReceive(req, res) {
     v37RecordView(record, { idempotent_replay: replay }));
 }
 async function handleV37AchEvidence(req, res, id) {
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+      applied: false, external_settled: false, destination_credited_minor: 0,
+      message: 'No independent external verifier is configured. No in-app signature or typed reference can settle or credit funds.' });
   const body = await v37Body(req, res); if (!body) return;
   const record = v37Coll('ach').find((r) => r.id === id);
   if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
@@ -14782,6 +14786,10 @@ function monotonicTerminal(record, next) {
   return true;
 }
 async function handleEvidence(req, res, id) {
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+      applied: false, external_settled: false, destination_credited_minor: 0,
+      message: 'No independent external verifier is configured. No in-app signature or typed reference can settle or credit funds.' });
   const raw = await readBody(req);
   if (!process.env.GMM_EVIDENCE_SECRET ||
       process.env.GMM_EVIDENCE_SECRET === process.env.GMM_WORKLOAD_IDENTITY) {
