@@ -475,23 +475,9 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
         deliveryDoorMissingEnv: deliveryDoors.missingEnv,
         destinations: direct.destinations,
         directMissing: direct.missing,
-        // Generic adapter code and Unit webhook scaffolding are not a configured
-        // external delivery provider. Report false until a real provider door
-        // is independently recognized and enabled.
-        externalProviderInCode: true,
-        unitIntegration: Object.freeze({
-          adapterInCode: true,
-          apiTokenConfigured: Boolean(env.UNIT_API_TOKEN),
-          webhookSecretConfigured: Boolean(env.UNIT_WEBHOOK_SECRET),
-          environment: env.UNIT_ENVIRONMENT === 'production' ? 'production' : 'sandbox',
-          credentialsLookupEnabled: Boolean(env.UNIT_API_TOKEN),
-          webhookIngressEnabled: Boolean(env.UNIT_WEBHOOK_SECRET),
-          accountProvisioningEnabled: false,
-          // No third parties: Unit is not sponsor, provider or rail
-          // in Lilith's model (Welcome is her external bank).
-          sponsorProgramAuthorized: false,
-          deliveryDoorsRemainClosed: true
-        }),
+        // GMM contains no external provider SDK or provider credentials.
+        // Destination doors are reported independently from architecture slots.
+        externalProviderInCode: false,
         architecturesTotal: 31,
         bankingRailAuthorized: bankingRailReport.authorized === true,
         bankingRailGate: bankingRailReport,
