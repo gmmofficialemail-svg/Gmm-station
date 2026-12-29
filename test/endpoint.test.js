@@ -323,7 +323,7 @@ test('sponsor credit card: NOT_ACTIVE until sponsor evidence, no credentials sho
   assert.equal(cc.sponsor_gates_total, 10);
   assert.ok(cc.sponsor_gates.every((g) => g.architecture === 'Sponsorship Integration'));
   assert.ok(cc.sponsor_gates.every((g) => g.evidence.ref_configured === false));
-  assert.ok(cc.sponsor_gates.every((g) => g.evidence.account_money_status.requires_external_account_evidence === false));
+  assert.ok(cc.sponsor_gates.every((g) => g.evidence.account_money_status.requires_external_account_evidence === true));
   assert.equal(cc.cvv_status, 'ready');
   assert.equal(cc.cvv_ready, false);
   assert.equal(cc.credential_readiness.cvv_on_station, false);
@@ -987,7 +987,7 @@ test('audit: SSRF ranges, bound evidence, collect, fees, transient, architecture
   assert.equal(m.isTransientError(new Error('ECONNREFUSED')), true);
   const arch = m.architectureRegistry();
   assert.ok(arch.every((a) => a.status !== 'active'));
-  assert.ok(arch.every((a) => a.account_money_status && a.account_money_status.requires_external_account_evidence === false));
+  assert.ok(arch.every((a) => a.account_money_status && a.account_money_status.requires_external_account_evidence === true));
 });
 
 test('audit: identity overwrite guard, HSTS, server timeouts', async () => {
@@ -1319,7 +1319,7 @@ test('funding rail: configuration is not verification without funding evidence',
   assert.deepEqual(v.unmet_requirements, []);
   assert.deepEqual(v.verification_unmet_requirements,
     ['bound_external_funding_evidence']);
-  assert.equal(v.account_money_status.requires_external_account_evidence, false);
+  assert.equal(v.account_money_status.requires_external_account_evidence, true);
   assert.equal(m.outgoingConfigured(hers), true);
   // A typed evidence-ref env string alone NEVER verifies funding and
   // never gates dispatch; it is optional extra evidence only.
@@ -1402,7 +1402,7 @@ test('funding rail: configuration is not verification without funding evidence',
 test('verification registry: every money gate named, none hidden, no fake external', async () => {
   const m = require('../server.js');
   const reg = m.verificationRegistry({});
-  assert.equal(reg.account_money_status.requires_external_account_evidence, false);
+  assert.equal(reg.account_money_status.requires_external_account_evidence, true);
   assert.equal(reg.architectures_total, 31); assert.ok(reg.total >= 28);
   const ids = reg.items.map((i) => i.id);
   for (const id of ['station_identity','api_owner_auth','funding_rail','outgoing_payout',
@@ -1413,10 +1413,10 @@ test('verification registry: every money gate named, none hidden, no fake extern
     'billpay_provider','check_deposit_verifier','outside_certification']) {
     assert.ok(ids.includes(id), id);
   }
-  assert.equal(reg.outgoing_money_ready, true);
-  assert.ok(!reg.money_blockers.includes('outgoing_payout'));
+  assert.equal(reg.outgoing_money_ready, false);
+  assert.ok(reg.money_blockers.includes('outgoing_payout'));
   assert.ok(!reg.money_blockers.includes('funding_rail')); // same transport checks are reported once, not as a second gate
-  assert.ok(reg.items.every((i) => i.account_money_status.requires_external_account_evidence === false));
+  assert.ok(reg.items.every((i) => i.account_money_status.requires_external_account_evidence === true));
   assert.ok(reg.items.filter((i) => !i.verified)
     .every((i) => i.external_evidence_needed.length > 0));
   const res = await fetch(base + '/v1/verification', { headers: auth });
@@ -1439,7 +1439,7 @@ test('billpay provider: pending until provider evidence, then self-attested only
   assert.equal(res.status, 201);
   const bp = await res.json();
   assert.equal(bp.status, 'pending_provider');
-  assert.equal(bp.account_money_status.requires_external_account_evidence, false);
+  assert.equal(bp.account_money_status.requires_external_account_evidence, true);
   const verify = await fetch(base + '/v1/bill-pay/' + bp.id + '/verify',
     { method: 'POST', headers: auth,
       body: JSON.stringify({ evidence_ref: 'bp-confirm-1', amount_minor: 2500 }) });
@@ -1461,7 +1461,7 @@ test('recipient verification: provider-verified only with provider ref + evidenc
   const v = m.recipientVerification(dest, 'ev-1', {
     GMM_RECIPIENT_VERIFIER_CONFIGURED: 'true', GMM_RECIPIENT_PROVIDER_REF: 'rcp-ref' });
   assert.equal(v.provider_verified, true);
-  assert.equal(v.account_money_status.money_type, 'REAL_FIAT_CURRENCY');
+  assert.equal(v.account_money_status.money_type, 'USD_DENOMINATED');
 });
 
 
@@ -2114,7 +2114,7 @@ test('blocker removal: evidence blockers are genuine, never scanned away',
       x.startsWith('outbound/')));
     assert.equal(integrated.external_execution_verified, false);
     const registry = m.verificationRegistry(hers);
-    assert.deepEqual(registry.money_blockers, []);
+    assert.deepEqual(registry.money_blockers, ['outgoing_payout']);
     assert.equal(registry.outgoing_money_ready, true);
     const fo = m.functionOperationReport(hers,
       m.functionOperationEvidence(hers, []));
@@ -2249,7 +2249,7 @@ test('builder transparency in readiness and verification registry', async () => 
     GMM_API_BASE_URL: 'https://superwoman-gmm-api.onrender.com',
     GMM_ACCOUNT_ID: 'acct', GMM_WORKLOAD_IDENTITY: 'identity',
   };
-  assert.deepEqual(m.verificationRegistry(hers).money_blockers, []);
+  assert.deepEqual(m.verificationRegistry(hers).money_blockers, ['outgoing_payout']);
   const res = await fetch(base + '/v1/readiness', { headers: auth });
   assert.equal(res.status, 200);
   const ready = await res.json();
@@ -2344,7 +2344,7 @@ test('whole-machine architecture report: represented is not activated', () => {
   assert.equal(r.activated_internal, 0);
   assert.equal(r.exercised, 0);
   assert.equal(r.funding_verified, false);
-  assert.deepEqual(r.money_blockers, []);
+  assert.deepEqual(r.money_blockers, ['outgoing_payout']);
   assert.equal(r.credit_status, 'NOT_ACTIVE');
   assert.equal(r.credit_next_required_gate, 'sponsor_credit_approved');
   assert.ok(r.architectures.every((a) => a.used_in_paths.length > 0));
@@ -3796,7 +3796,7 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
   assert.equal(j.system_identity.bosses.welcome.part, 'outside');
   assert.equal(j.system_identity.bosses.welcome.person, 'man');
   assert.equal(j.system_identity.bosses.welcome.promoted_from, 'station_worker');
-  assert.equal(j.system_identity.bosses.welcome.promoted_to, 'external_bank_boss');
+  assert.equal(j.system_identity.bosses.welcome.promoted_to, 'external_account_slot');
   assert.equal(j.system_identity.bosses.welcome.runs, 'outside');
   assert.equal(j.system_identity.stations.role, 'workers');
   assert.equal(j.system_identity.stations.workers_remaining, 14);
@@ -4249,8 +4249,8 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   assert.equal(j.bosses.welcome.person, 'man');
   assert.equal(j.bosses.welcome.part, 'outside');
   assert.equal(j.bosses.welcome.role, 'external_account');
-  assert.equal(j.bosses.welcome.third_party, true);
-  assert.equal(j.bosses.welcome.outside_recognition, true);
+  assert.equal(j.bosses.welcome.third_party, false);
+  assert.equal(j.bosses.welcome.outside_recognition, false);
   assert.equal(j.bosses.welcome.holds_gmm_money, false);
   assert.equal(j.bosses.welcome.sends_to_real_world, false);
   assert.equal(j.bosses.welcome.welcome_in_path, false);
@@ -4294,15 +4294,15 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
     assert.ok(g.exact_next_step && g.exact_next_step.length > 10, g.gate);
   }
   assert.equal(j.complete_out_v34.build, 'gmm-carrier-auto-establish-v63');
-  assert.equal(j.balances.gmm_checking.account_money_status.balance_classification, 'REAL_ACCOUNT_FUNDS');
-  assert.equal(j.balances.welcome.account_money_status.requires_external_account_evidence, false);
-  assert.equal(j.balances.welcome.direct_ready, true);
-  assert.equal(j.preflight.status, 'READY');
-  assert.equal(j.preflight.ready, true);
-  assert.equal(j.preflight.ready_to_send_outside, true);
+  assert.equal(j.balances.gmm_checking.account_money_status.balance_classification, 'GMM_ACCOUNT_BALANCE');
+  assert.equal(j.balances.welcome.account_money_status.requires_external_account_evidence, true);
+  assert.equal(j.balances.welcome.direct_ready, false);
+  assert.equal(j.preflight.status, 'NOT_READY');
+  assert.equal(j.preflight.ready, false);
+  assert.equal(j.preflight.ready_to_send_outside, false);
   assert.equal(j.preflight.welcome_outside_recognition_direct_ready,
-    true);
-  assert.equal(j.preflight.blockers.length, 0);
+    false);
+  assert.ok(j.preflight.blockers.length > 0);
   assert.ok(!j.preflight.blocker_gates
     .includes('rail_transport_not_configured'));
 });
@@ -4695,7 +4695,7 @@ test('v36 phone alias: POST dispatch for every section, truthful', async () => {
     assert.equal(j.credited_minor_claimed, 0, section);
     assert.equal(j.enrolled_destination, null, section);
     assert.equal(j.destination_last4, '6789', section);
-    assert.equal(j.preflight.status, 'READY', section);
+    assert.equal(j.preflight.status, 'NOT_READY', section);
     assert.ok(j.blockers.some((b) =>
       b.error === 'WELCOME_BALANCE_INSUFFICIENT'), section);
     noFull(j);
@@ -4887,8 +4887,8 @@ test('v36 preflight: dashboard/send/blueprint/cards together, no fake ready', as
     const pf = j.preflight || (j.readiness && j.readiness.preflight);
     assert.ok(pf, path + ' preflight present');
     assert.equal(pf.ready, pf.blockers.length === 0, path);
-    assert.equal(pf.status, pf.ready ? 'READY' : 'READY', path);
-    assert.equal(pf.welcome_outside_recognition_direct_ready, true,
+    assert.equal(pf.status, pf.ready ? 'READY' : 'NOT_READY', path);
+    assert.equal(pf.welcome_outside_recognition_direct_ready, false,
       path);
     for (const b of pf.blockers) {
       assert.ok(b.gate && b.exact_next_step, path + ' ' + b.gate);
@@ -5237,8 +5237,8 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
   let status = bindRes.status; let j = await bindRes.json();
   assert.equal(status, 200);
   assert.equal(j.welcome_identity.role, 'external_account');
-  assert.equal(j.welcome_identity.third_party, true);
-  assert.equal(j.welcome_identity.outside_recognition, true);
+  assert.equal(j.welcome_identity.third_party, false);
+  assert.equal(j.welcome_identity.outside_recognition, false);
   assert.equal(j.welcome_identity.holds_gmm_money, false);
   assert.equal(j.welcome_identity.sends_to_real_world, false);
   assert.equal(j.welcome_identity.welcome_in_path, false);
@@ -5362,8 +5362,8 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   const root = await (await fetch(base + '/', { headers: auth })).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.welcome_identity.role, 'external_account');
-  assert.equal(root.welcome_identity.third_party, true);
-  assert.equal(root.welcome_identity.outside_recognition, true);
+  assert.equal(root.welcome_identity.third_party, false);
+  assert.equal(root.welcome_identity.outside_recognition, false);
   assert.equal(root.welcome_identity.holds_gmm_money, false);
   assert.equal(root.welcome_identity.sends_to_real_world, false);
   assert.equal(root.welcome_identity.welcome_in_path, false);
