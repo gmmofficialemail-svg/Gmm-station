@@ -24,6 +24,7 @@
  * Evidence is bound-checked here before anything is reported
  * settled; unbound adapter output is ambiguous, never delivered.
  */
+import { createHash } from 'node:crypto';
 import { EXTERNAL_DESTINATION_KINDS } from './delivery-doors.js';
 import { normalizeDestinationKind } from './direct-straight-shot.js';
 import { verifyDynamicAssertion } from './no-static-keys.js';
