@@ -17,6 +17,9 @@
  * destinations only; naming one wires nothing.
  */
 import { GMM_BANK_CAPABILITIES, assertBankCapabilityCoverage } from './bank-capabilities.js';
+import { ALL_GMM_ARCHITECTURES } from './architecture-manifest.js';
+
+const ARCHITECTURE_BY_ID = new Map(ALL_GMM_ARCHITECTURES.map(a => [a.id, a]));
 
 const P = (place, source, performedBy) => Object.freeze({ place, source, performedBy });
 const ENG = 'capability-engine.js GmmCapabilityEngine';
@@ -102,11 +105,21 @@ function architectureIdsFor(c) {
 }
 
 export const CAPABILITY_120_MAP = Object.freeze(GMM_BANK_CAPABILITIES.map(c => {
-  const placements = placementsFor(c);
+  const architecture_ids = architectureIdsFor(c);
+  const placements = Object.freeze(placementsFor(c).map(placement => Object.freeze({
+    ...placement,
+    // Each capability slot explicitly carries the architectures assigned to it.
+    architecture_ids,
+    architecture_bindings: Object.freeze(architecture_ids.map(id => {
+      const architecture = ARCHITECTURE_BY_ID.get(id);
+      if (!architecture) throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE:${c.id}:${id}`);
+      return Object.freeze({ id, name: architecture.name, module: architecture.module });
+    })),
+  })));
   return Object.freeze({
     id: c.id, section: c.section, section_name: c.section_name, name: c.name,
     destination_kind: c.destination_kind,
-    architecture_ids: architectureIdsFor(c),
+    architecture_ids,
     placements,
     sources: Object.freeze([...new Set(placements.map(p => p.source))]),
     evidence_state: 'represented_not_externally_verified',
@@ -121,6 +134,14 @@ export function assertCapability120Coverage() {
     if (c.id !== i + 1) throw new Error('CAPABILITY_120_ORDER');
     if (!c.placements.length) throw new Error(`CAPABILITY_120_UNPLACED:${c.id}`);
     if (!c.architecture_ids.length) throw new Error(`CAPABILITY_120_NO_ARCHITECTURE:${c.id}`);
+    for (const id of c.architecture_ids) {
+      if (!ARCHITECTURE_BY_ID.has(id)) throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE:${c.id}:${id}`);
+    }
+    for (const placement of c.placements) {
+      if (!placement.architecture_ids?.length || placement.architecture_ids.some(id => !ARCHITECTURE_BY_ID.has(id))) {
+        throw new Error(`CAPABILITY_120_SLOT_ARCHITECTURE_MISSING:${c.id}:${placement.place}`);
+      }
+    }
     if (c.sources.some(s => !['gmm', 'superwoman', 'welcome', 'destination'].includes(s))) {
       throw new Error(`CAPABILITY_120_THIRD_PARTY_SOURCE:${c.id}`);
     }
