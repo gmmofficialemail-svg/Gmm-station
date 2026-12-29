@@ -64,3 +64,25 @@ jobs:
       - name: Enforce every approved requirement and nested task
         if: steps.manifest.outputs.present == 'true'
         run: npm run completion:check
+  source-archive:
+    name: Complete GMM station source ZIP
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package complete station source
+        run: |
+          set -euxo pipefail
+          rm -f GMM-Station-Complete-Source.zip
+          zip -r GMM-Station-Complete-Source.zip . \
+            -x ".git/*" "GMM-Station-Complete-Source.zip" \
+               "**/node_modules/*" "**/coverage/*" "**/dist/*"
+          unzip -t GMM-Station-Complete-Source.zip
+          ls -lh GMM-Station-Complete-Source.zip
+          sha256sum GMM-Station-Complete-Source.zip
+      - name: Upload station source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: GMM-Station-Complete-Source-ZIP
+          path: GMM-Station-Complete-Source.zip
+          if-no-files-found: error
+          retention-days: 30
