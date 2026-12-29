@@ -5128,8 +5128,7 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   for (const id of required)
     assert.ok(j.external_capabilities.includes(id), id);
   for (const m of j.modules.filter((x) => x.external_facing)) {
-    assert.equal(m.route,
-      'gmm_account_to_destination_external_dispatch_not_configured', m.id); assert.equal(m.welcome_in_path,false,m.id);
+    assert.equal(m.route, 'gmm_account_to_destination', m.id); assert.equal(m.welcome_in_path,false,m.id);
     assert.equal(m.through, 'gmm_account',
       m.id);
     assert.equal(m.direct_ready, false, m.id);
