@@ -143,7 +143,7 @@ test('account capabilities use GMM-owned account architecture, not the outside a
   assert.equal(summary.uses_outside_account_itself, false);
   assert.equal(summary.uses_outside_account_money, false);
   assert.equal(summary.third_party_in_code, false);
-  assert.equal(summary.external_provider_in_code, true);
+  assert.equal(summary.external_provider_in_code, false);
   assert.equal(summary.controller, 'Superwoman');
   assert.ok(summary.capabilities.every(x => x.third_party_in_code === false));
   const serialized = JSON.stringify(summary).toLowerCase();
