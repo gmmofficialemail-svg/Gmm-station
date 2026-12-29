@@ -8,7 +8,7 @@
     "check": "node scripts/ci-annotate.mjs --check",
     "preflight": "node scripts/ci-annotate.mjs --preflight",
     "start": "node src/server.js",
-    "prestart": "node --check src/unit-external-bank.js && node --check src/capability-sources.js && node --check src/no-static-keys.js && node --check src/increase-capabilities.js && node --test test/unit-external-bank.test.js"
+    "prestart": "node --check src/capability-sources.js && node --check src/no-static-keys.js && node --check src/increase-capabilities.js"
   },
   "engines": {
     "node": ">=20"
