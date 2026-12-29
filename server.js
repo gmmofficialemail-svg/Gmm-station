@@ -1044,12 +1044,6 @@ async function handleWelcomeAchOriginate(req, res) {
     ? 'venmo_direct_deposit' : 'external_bank_account';
   if (!abaRoutingValid(routing) || !/^\d{4,17}$/.test(account))
     return sendJson(res, 422, { error: 'DESTINATION_ROUTING_ACCOUNT_INVALID', message: 'Nothing moved.' });
-  if (!externalPathwayTestDouble) return sendJson(res, 409, {
-    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
-    blockers: [v36SendBlocker('EXTERNAL_DISPATCH_NOT_CONFIGURED',
-      'No authorized external destination executor is configured. Nothing enrolled, reserved, or moved.')],
-    preflight_blocked: true, settled_claimed: false, credited_minor_claimed: 0,
-    message: 'External execution is not configured. Nothing moved.' });
   const railBlocker = welcomeRailPreflightBlocker();
   if (railBlocker) return sendJson(res, 409, {
     error: railBlocker.error, blockers: [railBlocker],
@@ -1416,7 +1410,7 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
  const id='gmm_'+crypto.createHash('sha256').update('v27:'+cap+':'+key).digest('hex').slice(0,32);
  const existing=records.find(r=>r.id===id);if(existing)return sendJson(res,200,v27RecordView(existing));
  if(mod.money_out&&!routing)return sendJson(res,422,{error:'DESTINATION_REQUIRED',message:'Nothing moved.'});
- if(mod.money_out&&!externalPathwayTestDouble)return sendJson(res,409,{error:'EXTERNAL_DISPATCH_NOT_CONFIGURED',blockers:[v36SendBlocker('EXTERNAL_DISPATCH_NOT_CONFIGURED','No authorized external destination executor is configured. Nothing enrolled, reserved, or moved.')],preflight_blocked:true,settled_claimed:false,credited_minor_claimed:0,message:'External execution is not configured. Nothing moved.'});
+ if(mod.money_out){const dispatchBlocker=welcomeRailPreflightBlocker();if(dispatchBlocker)return sendJson(res,409,{error:dispatchBlocker.error,blockers:[dispatchBlocker],preflight_blocked:true,settled_claimed:false,credited_minor_claimed:0,message:'External execution is not configured. Nothing moved.'});}
  if(mod.money_out){const railBlocker=welcomeRailPreflightBlocker();if(railBlocker)return sendJson(res,409,{error:railBlocker.error,blockers:[railBlocker],preflight_blocked:true,settled_claimed:false,credited_minor_claimed:0,message:'Preflight blocked before any enrollment or reserve. Nothing moved.'});}
  let enrolled=null;if(routing){enrolled=enrollDestinationInRequest({kind:'external_bank_account',recipientName:String(body.recipient_name||'').slice(0,120),routingNumber:routing,accountNumber:account,accountType:'checking'});if(!enrolled)return sendJson(res,503,{error:'DESTINATION_ENCRYPTION_NOT_CONFIGURED'});}
  const welcome=welcomeAccount();if(mod.money_out&&welcome.balance_minor<amount)return sendJson(res,409,{error:'WELCOME_BALANCE_INSUFFICIENT',welcome_balance_minor:welcome.balance_minor,amount_minor:amount,message:'Nothing moved.'});
@@ -2227,13 +2221,13 @@ function welcomeDispatchConflict(record, { amountMinor,
 // default manual path is not blocked: it reserves packet-ready
 // and truthfully reports not submitted.
 function welcomeRailPreflightBlocker(env = process.env) {
-  // The app has no authorized production external executor.
-  // A test double is permitted only inside isolated tests; it is
-  // never read from environment variables or enabled in production.
-  if (externalPathwayTestDouble) return null;
+  const rail = v34DispatchConfig(env);
+  if (rail.configured && rail.adapter !== 'manual_nacha_download' &&
+      rail.adapter !== 'paypal_capability_only' && rail.adapter !== 'unit_ach')
+    return null;
   return { error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
-    missing_env_names: [],
-    exact_next_step: 'Configure and verify an authorized GMM-owned external destination executor using the approved dynamic-identity architecture. No provider is selected, no reserve is created, and no money moves until then.' };
+    missing_env_names: rail.missing_env_names,
+    exact_next_step: 'Configure an approved GMM-owned destination executor using dynamic workload identity. Static keys and third-party provider adapters are not accepted. No reserve or dispatch occurs until the rail is configured.' };
 }
 
 // v59 Welcome carrier connection: Welcome is outside; this is
@@ -4279,10 +4273,7 @@ async function handleWelcomeDispatch(req, res) {
   const blockers = [];
   const railBlocker = welcomeRailPreflightBlocker();
   if (railBlocker) blockers.push(railBlocker);
-  if (!externalPathwayTestDouble)
-    blockers.push(v36SendBlocker('EXTERNAL_DISPATCH_NOT_CONFIGURED',
-      'No authorized external destination executor is configured. ' +
-      'The send is blocked before destination enrollment or account reservation.'));
+
   if (!originator && config.adapter !== 'unit_ach')
     blockers.push({ gate: 'welcome_numbers_not_entered',
       error: 'WELCOME_NUMBERS_NOT_ENTERED', status: 'pending',
@@ -7652,8 +7643,11 @@ function handleV36PayPage(req, res, token) {
 
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
 function directDoorReady(env = process.env) {
-  // A code-defined account slot is not an activated external delivery door.
-  return false;
+  const rail = v34DispatchConfig(env);
+  return rail.configured === true &&
+    rail.adapter !== 'manual_nacha_download' &&
+    rail.adapter !== 'paypal_capability_only' &&
+    rail.adapter !== 'unit_ach';
 }
 function directDestinations(env = process.env) {
   // Internal GMM account transfers are available inside the app only.
