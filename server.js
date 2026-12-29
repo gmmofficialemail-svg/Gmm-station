@@ -6516,6 +6516,10 @@ async function handleV37AchEvidence(req, res, id) {
   return sendJson(res, 200, v37RecordView(record, { applied: true }));
 }
 async function handleV37AchReturn(req, res, id) {
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+      applied: false, reserve_released: false,
+      message: 'An ACH return code must be verified by an independent external source. No reserve was released.' });
   const body = await v37Body(req, res); if (!body) return;
   const record = v37Coll('ach').find((r) => r.id === id);
   if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
@@ -6568,6 +6572,11 @@ function v37MicroAmountsHash(amounts) {
       .join(':')).digest('hex');
 }
 async function handleV37MicrodepositCreate(req, res) {
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured ||
+      !directDoorReady())
+    return sendJson(res, 409, { error: 'EXTERNAL_BANK_VERIFICATION_NOT_CONFIGURED',
+      applied: false, bank_verified_claimed: false, reserve_created: false,
+      message: 'No external bank microdeposit rail and independent verifier are configured. No deposits were initiated and no balance was reserved.' });
   const body = await v37Body(req, res); if (!body) return;
   const key = v37Key(req, body, res); if (!key) return;
   const routing = digits(body.routing_number || '');
@@ -6649,6 +6658,10 @@ async function handleV37MicrodepositCreate(req, res) {
   return sendJson(res, 201, v37RecordView(record));
 }
 async function handleV37MicrodepositVerify(req, res, id) {
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'EXTERNAL_BANK_VERIFICATION_NOT_CONFIGURED',
+      applied: false, bank_verified_claimed: false,
+      message: 'Locally generated amounts cannot verify an external bank account. No verification was applied.' });
   const body = await v37Body(req, res); if (!body) return;
   const record = v37Coll('microdeposits').find((r) => r.id === id);
   if (!record) return sendJson(res, 404, { error: 'RECORD_NOT_FOUND' });
