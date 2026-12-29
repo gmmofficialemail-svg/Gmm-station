@@ -7647,17 +7647,22 @@ function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.
 function configuredRail(env = process.env) {
   return v34DispatchConfig(env);
 }
+function genericGmmEndpointReady(env = process.env) {
+  return isPublicHttpsUrl(String(env.GMM_RAIL_WEBHOOK_URL || '').trim()) &&
+    !!String(env.GMM_RAIL_WEBHOOK_SECRET || '').trim();
+}
 function directDoorReady(env = process.env) {
   const rail = configuredRail(env);
-  return rail.configured === true &&
+  return genericGmmEndpointReady(env) || (rail.configured === true &&
     ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
       'rtp_https', 'fednow_https', 'wire_https',
-      'venmo_ach_direct_deposit'].includes(rail.adapter);
+      'venmo_ach_direct_deposit'].includes(rail.adapter));
 }
 function destinationDoorReady(kind, env = process.env) {
   const normalized = normalizeKind(kind || '');
   const rail = configuredRail(env);
   if (normalized === 'gmm_account') return true;
+  if (genericGmmEndpointReady(env)) return true;
   if (!rail.configured) return false;
   if (normalized === 'external_bank_account')
     return ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
@@ -14555,7 +14560,8 @@ function outgoingPreflight(body, preset = {}) {
   const internalGmmDestination = destKind === 'gmm_account';
   const apiConfigured = false; // No hosted Superwoman API is configured here.
   const externalDispatchReady = internalGmmDestination || destinationDoorReady(destKind);
-  let mode = internalGmmDestination ? 'gmm_internal_account' : 'none';
+  let mode = internalGmmDestination ? 'gmm_internal_account'
+    : destinationDoorReady(destKind) ? 'gmm_direct_destination_endpoint' : 'none';
   if (!externalDispatchReady)
     blockers.push('external_dispatch_not_configured');
   if (apiConfigured) {
@@ -14595,8 +14601,9 @@ function outgoingPreflight(body, preset = {}) {
     money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     outgoing_mode: outgoingMode(), external_provider_in_code: false,
-    endpoint_status: internalGmmDestination
-      ? 'gmm_internal_account_transfer' : 'external_destination_not_configured',
+    endpoint_status: internalGmmDestination ? 'gmm_internal_account_transfer'
+      : destinationDoorReady(destKind) ? 'gmm_owned_direct_endpoint_configured'
+        : 'external_destination_not_configured',
     direct_ready: internalGmmDestination || destinationDoorReady(destKind),
     destinations: directDestinations(),
     architectures_total: 31,
@@ -14614,7 +14621,9 @@ function outgoingPreflight(body, preset = {}) {
     execution_command_id_generated_at_dispatch: !suppliedCommandId,
     note: internalGmmDestination
       ? 'Internal GMM account transfer preflight only; no external destination is involved.'
-      : 'External preflight submits nothing. No authorized external destination executor is configured, so the request cannot reserve or dispatch.' };
+      : destinationDoorReady(destKind)
+        ? 'GMM-owned destination endpoint is configured. Preflight submits nothing; execution still requires owner authorization and bound rail acknowledgement.'
+        : 'External preflight submits nothing. No authorized GMM-owned destination executor is configured, so the request cannot reserve or dispatch.' };
 }
 function recentDuplicate(amountMinor, fingerprint, excludeKey, legacyFingerprint) {
   if (!Number.isSafeInteger(amountMinor)) return null;
