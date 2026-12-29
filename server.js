@@ -186,21 +186,10 @@ const DATA_FILE = process.env.GMM_STATION_DATA_FILE ||
     ? '/var/data/gmm-station-data.json'
     : path.join(__dirname, 'data.json'));
 
-// v48 (Lilith 2026-12-26): Welcome is the external approver.
-// Evidence goes off the URL, not an allowlist. Welcome to Any and
-// Everything Banking's own Ed25519 public key + SHA-256 signer
-// fingerprint are served at GET /v1/welcome/evidence-approver
-// (optional HTTPS override env GMM_WELCOME_EVIDENCE_APPROVER_URL).
-// The keypair generates inside the app on owner PIN unlock,
-// idempotently; the private key is encrypted at rest with station
-// state and never returned, shown, or put in chat/Render by hand.
-// GMM, Superwoman, Lilith and the builder still cannot approve
-// their own evidence. A typed evidence_reference string, an env
-// ref, or self-attested acceptance NEVER flips a destination-
-// credit/settled/spendable claim: only a GMM_EVIDENCE_OBJECT v1
-// signed by Welcome, fingerprint matching the approver URL, does.
-// Fingerprint alone settles nothing; Welcome signs bound evidence
-// only after destination credit is evidenced.
+// External destination evidence must come from an independent verifier.
+// This app cannot generate its own key and call that an outside bank
+// signature. Until an independent verifier is connected, settlement,
+// destination credit, and spendability remain unverified.
 const EVIDENCE_OBJECT_TYPE = 'GMM_EVIDENCE_OBJECT';
 const EVIDENCE_OBJECT_VERSION = 1;
 const EVIDENCE_OBJECT_AUDIENCE = 'gmm-evidence-object-v1';
@@ -914,7 +903,7 @@ function welcomeRoutingAccountView() {
     persistence: persistenceReadiness(),
     evidence_object: evidenceObjectGateView(),
     routing_account_v37: v37SummaryView(),
-    note: 'Welcome to Any and Everything Banking is the outside recognition/third party. direct_ready true; routing/account numbers are null until entered and masked last4, never invented; destination credit/settled only on bound destination evidence.' };
+    note: 'This is an unverified external-account slot inside GMM, not an external bank or delivery provider. Entered numbers do not activate external dispatch.' };
 }
 function nachaPad(value, len, fill=' ', align='left') {
   const v = String(value ?? '').slice(0, len);
@@ -1160,7 +1149,7 @@ async function handleWelcomeAchOriginate(req, res) {
     receipt: { reference, kind: 'reservation_receipt_not_settlement', stamped: 'last_after_reconciliation' },
     receipt_stamped_at: now, welcome_balance_after_minor: welcome.balance_minor,
     destination_clearing_balance_after_minor: clearing.balance_minor,
-    message: 'Copycatting ACH origination through Welcome outside recognition: Nacha file generated, Welcome reserved exact, NOT settled, destination not credited until bound evidence shows it.',
+    message: 'ACH origination capability is represented, but external dispatch is not configured. No reserve, submission, settlement, or destination credit is claimed.',
     clearing_account_id: clearing.id,
     created_at: now, updated_at: now };
   bindSuperwomanAuthorization(record, {
@@ -1185,11 +1174,10 @@ async function handleWelcomeAchOriginate(req, res) {
 }
 async function handleWelcomeSettlementEvidence(req, res) {
   if (!authorize(req, res)) return;
-  // v32: gate removed. Welcome IS outside recognition; no Fed-directory
-  // or ODFI/Fed-master/correspondent evidence is looked for.
-  return sendJson(res, 410, { error: 'WELCOME_OUTSIDE_RECOGNITION_GATE_REMOVED',
-    applied: false, build: BUILD, ...welcomeRoutingAccountView(),
-    message: 'Welcome to Any and Everything Banking is the outside recognition. No outside recognition is looked for for her.' });
+  return sendJson(res, 409, {
+    error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+    applied: false, external_settled: false, destination_credited_minor: 0,
+    message: 'No independent external evidence verifier is configured. No internal account or in-app key can certify destination credit.' });
 }
 
 // v27/v32 copycatting batch: all capabilities inside GMM/Welcome.
@@ -3632,8 +3620,8 @@ async function handleWelcomeRailEvents(req, res) {
     settled_claimed: false,
     exact_next_step: result.entry.status ===
         'destination_credited'
-      ? 'Welcome signs bound evidence after destination credit; ' +
-        'landed only on that signed evidence.'
+      ? 'An independent external verifier must confirm destination credit; ' +
+        'this app cannot self-certify settlement.'
       : null });
 }
 function welcomeRailReadiness() {
@@ -3686,10 +3674,7 @@ async function handleEvidenceFromBankRecord(req, res) {
   if (!draft.ok) return sendJson(res, 422, draft);
   return sendJson(res, 200, { build: BUILD, ...draft,
     settled_claimed: false, destination_credited_minor: 0,
-    exact_next_step: 'Welcome, the external bank in the pathway ' +
-      'out, signs this bound draft after destination credit is ' +
-      'evidenced; fingerprint at GET /v1/welcome/evidence-approver. ' +
-      'Draft alone settles nothing.' });
+    exact_next_step: 'An independent destination verifier must confirm credit. This draft alone does not settle or credit funds.' });
 }
 async function handleWelcomeSetupReadiness(req, res) {
   if (!authorize(req, res)) return;
@@ -4903,11 +4888,12 @@ function v35PendingGates(status) {
     import_endpoint: status.persistence_gate.import_endpoint });
   const evidence = evidenceObjectGateView();
   if (!evidence.welcome_evidence_approver_url_configured) gates.push({
-    gate: 'welcome_evidence_approver_url_not_configured',
+    gate: 'independent_external_evidence_verifier_not_configured',
     status: 'pending',
-    exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app and serves her fingerprint at GET /v1/welcome/evidence-approver (optional HTTPS override GMM_WELCOME_EVIDENCE_APPROVER_URL). No allowlist; string evidence references are never accepted.',
-    endpoint: 'GET /v1/welcome/evidence-approver',
-    env_names: ['GMM_WELCOME_EVIDENCE_APPROVER_URL'] });
+    gate: 'independent_external_evidence_verifier_not_configured',
+    status: 'pending',
+    exact_next_step: 'Connect an independently operated destination evidence verifier. An in-app key, account slot, or typed reference cannot certify external credit or settlement.',
+    endpoint: null, env_names: [] });
   for (const slot of status.cards.slots) {
     if (!slot.spendable_retail_online) gates.push({
       gate: 'card_slot_' + slot.slot + '_not_spendable_retail_online',
@@ -16427,7 +16413,7 @@ function cardNetworkReadiness() {
   if (selfApprover) blockers.push('CARD_PROGRAM_SELF_APPROVAL_REJECTED');
   if (!evidenceObjectGateView()
       .welcome_evidence_approver_url_configured)
-    blockers.push('WELCOME_EVIDENCE_APPROVER_URL_NOT_CONFIGURED');
+    blockers.push('INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
   const issuedActive = !!signedEvidenceFromEnv(
     'GMM_CARD_ISSUED_ACTIVE_EVIDENCE_OBJECT_JSON',
     { gate: 'card_issued_active', subject_id: 'welcome_card_program' });
@@ -17287,7 +17273,7 @@ async function welcomeInstitutionSendOut({ amountMinor, recipientName,
     recipient_balance_after_minor: clearing.balance_minor,
     destination_clearing_balance_after_minor: clearing.balance_minor,
     destination_balance_after_minor: null,
-    message: 'Dispatched through Welcome outside recognition, reserved exactly into destination clearing pending destination recognition. NOT settled, NOT delivered, nothing in Venmo until Venmo shows a bound credit.',
+    message: 'External delivery is not configured. No dispatch or destination credit is claimed.',
     created_at: now, updated_at: now,
   };
   // Step 2 bound authorization, then steps 3-4 through the one
