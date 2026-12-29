@@ -3393,34 +3393,25 @@ test('V34 dispatch blocks before reserve without configured GMM-owned rail; evid
   assert.equal(welcome.balance_minor, 500000);
 });
 
-test('v34 v27 settle overreach fixed: failed never settles, non-money cannot settle', async () => {
-  let res = await fetch(base + '/v1/superwoman/capabilities-v27/initiate',
-    { method: 'POST', headers: auth, body: JSON.stringify({
+test('V27 capability evidence cannot self-certify settlement or failure', async () => {
+  const res = await fetch(base + '/v1/superwoman/capabilities-v27/initiate', {
+    method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, capability: 'statements',
       amount_minor: 0, idempotency_key: 'v34-stmt-001' }) });
   assert.equal(res.status, 200);
   const rec = await res.json();
-  res = await fetch(base + '/v1/superwoman/capabilities-v27/evidence',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, event_id: 'v34-stmt-ev-1',
-      type: 'settled', record_id: rec.id, amount_minor: 0,
-      evidence_object: signEvidence({ gate: 'v27_capability_settled',
-        subject_id: rec.id, amount_minor: 0,
-        evidence_reference: 'stmt-settle-1' }) }) });
-  assert.equal(res.status, 422);
-  assert.equal((await res.json()).error, 'CAPABILITY_CANNOT_SETTLE');
-  res = await fetch(base + '/v1/superwoman/capabilities-v27/evidence',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, event_id: 'v34-stmt-ev-2',
-      type: 'failed', record_id: rec.id, amount_minor: 0,
-      evidence_object: signEvidence({ gate: 'v27_capability_failed',
-        subject_id: rec.id, amount_minor: 0,
-        evidence_reference: 'stmt-fail-1' }) }) });
-  assert.equal(res.status, 200);
-  const j = await res.json();
-  assert.equal(j.status, 'failed_reserve_released');
-  assert.equal(j.external_settled, false);
-  assert.equal(j.destination_credited_minor, 0);
+  for (const type of ['settled', 'failed']) {
+    const ev = await fetch(base + '/v1/superwoman/capabilities-v27/evidence', {
+      method: 'POST', headers: auth, body: JSON.stringify({
+        superwoman_authorized: true, event_id: 'v34-stmt-ev-' + type,
+        type, record_id: rec.id, amount_minor: 0,
+        evidence_object: signEvidence({ gate: 'v27_capability_' + type,
+          subject_id: rec.id, amount_minor: 0,
+          evidence_reference: 'stmt-' + type }) }) });
+    assert.equal(ev.status, 409);
+    assert.equal((await ev.json()).error,
+      'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
+  }
 });
 
 test('v34 cards: 4 slots masked bind, Google Pay token, no PAN/CVV, no fake spendable', async () => {
