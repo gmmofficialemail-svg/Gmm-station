@@ -941,9 +941,8 @@ function welcomeCapabilityState() {
 }
 function welcomeRoutingAccountView() {
   const st = welcomeCapabilityState();
-  // v32: Welcome IS outside recognition. No numbers/Fed/settlement/
-  // allowlist gate on direct_ready; numbers null until entered (never
-  // invented), destination credit pending bound evidence per send.
+  // External account slot is not an institution or delivery rail.
+  // Number entry alone cannot activate it or authorize a transfer.
   const numbersEntered = !!(st.aba_routing_issuance.routing_last4 &&
     st.account_issuance.account_last4);
   return { build: BUILD,
@@ -5440,8 +5439,8 @@ function v36Notify(kind, record, title) {
 function v36RecordView(cfg, r, extra = {}) {
   const { token_hash, contact_hash, ...rest } = r;
   return { build: BUILD, ...rest, ...extra,
-    route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    through: 'welcome_to_any_and_everything_banking',
+    route: 'gmm_account_to_destination_external_dispatch_not_configured',
+    through: 'gmm_account',
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
     direct_ready: false, paypal_authority: false,
     dispatch_endpoint: 'POST /v1/superwoman/settlements',
@@ -5833,8 +5832,8 @@ function v36StatementDetail(period) {
 function v36Functions() {
   const fn = (id, label, page, endpoints, status) =>
     ({ id, label, page, endpoints, operation_status: status,
-      route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-      through: 'welcome_to_any_and_everything_banking',
+      route: 'gmm_account_to_destination_external_dispatch_not_configured',
+      through: 'gmm_account',
       welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
       direct_ready: false, paypal_authority: false,
       dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch' });
