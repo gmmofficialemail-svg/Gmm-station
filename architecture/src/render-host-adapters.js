@@ -220,34 +220,20 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
   // delivery. Wiring a real Welcome/destination dispatch + bound
   // verifier is the activation step, in code, with evidence.
   const superwomanExecutor = createSuperwomanExecutor({ pool });
-  const deliveredProofKinds = new Set();
   const destinationEndpoints = createDestinationEndpoints({
     trustedFingerprints: [doorIdentity.fingerprint],
     executor: superwomanExecutor,
-    deliveredProofKinds: () => deliveredProofKinds,
     configuredKinds: Object.keys(destinationAdapterConfig(env)) });
   const gmmGateway = createGmmGateway({
     trustedFingerprints: [deliveryDoors.workloadFingerprint],
     adapters: () => doorRegistry.adapters });
+  // Recognition is independent of delivery. Never use a completed
+  // delivery as recognition evidence and never make readiness depend
+  // on a prior send having happened.
   const refreshDoorRecognition = async kind => {
     const kinds = kind ? [kind]
       : Object.keys(destinationAdapterConfig(env));
-    await Promise.all(kinds.map(async k => {
-      // A delivered Superwoman execution with an external reference is
-      // recognition evidence for that door; queuing alone is not.
-      try {
-        const proof = await superwomanExecutor.deliveredProof(k);
-        if (proof) {
-          deliveredProofKinds.add(k);
-          doorRegistry.recordRecognition(k, {
-            adapterId: `gmm-${k}-adapter`,
-            recognitionReference: proof.recognitionReference,
-          });
-          return;
-        }
-      } catch { /* proof lookup never blocks readiness */ }
-      await doorRegistry.refreshRecognition(k);
-    }));
+    await Promise.all(kinds.map(k => doorRegistry.refreshRecognition(k)));
     return doorRegistry.registeredKinds;
   };
   const venmoDoor = Object.freeze({
