@@ -2,9 +2,8 @@
 /*
  * Welcome backend operations (audit follow-up, backend only).
  *
- * GMM inside -> Superwoman controls -> Welcome to Any and Everything
- * Banking (external bank in the pathway out / third party, not a designated bank, not interface-only; holds GMM money, sends
- * out) -> destination. PayPal is capability-source only, never a
+ * GMM holds the account; Superwoman authorizes and orchestrates.
+ * Welcome is an internal external-account slot, not a bank or provider. PayPal is capability-source only, never a
  * rail, never holds/pays. Destination routing + full account are
  * typed in the same send request (password field, masked last4
  * only in storage/views); nothing here accepts or stores them.
@@ -13,9 +12,8 @@
  * credentials, no money, and no front-end change:
  *  1. Evidence producer: Ed25519 keypair + fingerprint + signing
  *     of the exact GMM_EVIDENCE_OBJECT v1 the station verifies.
- *     Welcome to Any and Everything Banking is the external
- *     approver; her fingerprint is served at
- *     GET /v1/welcome/evidence-approver (URL, not an allowlist).
+ *     An in-app signer is never treated as an independent external
+ *     destination verifier. The station refuses self-signed evidence.
  *     GMM/Superwoman/Lilith/builder self-approval stays rejected.
  *  2. Generic/ACH rail status polling contract: a signed GET status
  *     query so an outcome-unknown or acked generic dispatch is not
