@@ -42,7 +42,6 @@ export function createSuperwomanHttpServer({ gmm, pool, env = process.env, authe
       }
 
       const parsed = await readRequestBody(req);
-      if (/unit/i.test(url.pathname)) return sendJson(res, 410, { error: 'THIRD_PARTY_REMOVED', message: 'No third parties in GMM Banking. Welcome is the external bank.' });
       const result = await handle({
         method: req.method,
         path: url.pathname,
