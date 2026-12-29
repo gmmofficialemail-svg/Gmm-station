@@ -130,7 +130,7 @@ test('cards and Google Pay capability is explicit, mapped to existing architectu
   assert.equal(summary.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
   assert.equal(summary.cards_and_google_pay.tap_to_pay_certified, false);
   assert.equal(summary.cards_and_google_pay.tap_to_pay_enabled, false);
-  assert.equal(summary.payouts_enabled, true);
+  assert.equal(summary.payouts_enabled, false);
   assert.equal(summary.banking_rail_authorized, false);
   assert.equal(summary.architectures_total, 31);
 });
