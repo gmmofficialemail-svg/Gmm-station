@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDeliveryDoors, deliveryDoorConfig, EXTERNAL_DESTINATION_KINDS }
   from '../src/delivery-doors.js';
+import { directDestinations, directStraightShotReadiness } from '../src/direct-straight-shot.js';
 
 const ALL = 'card,bank,venmo,western_union,moneygram,cash_app,onepay';
 const envAll = {
@@ -133,4 +134,21 @@ test('unbound dispatch confirmation never settles', async () => {
   assert.equal(r.accepted, false);
   assert.equal(r.reason, 'DELIVERY_DOOR_UNBOUND_CONFIRMATION');
   assert.equal(r.providerReference, null);
+});
+
+
+test('direct readiness requires an explicitly ready external destination door', () => {
+  const closed = directDestinations([]);
+  assert.equal(closed.gmm_account.direct_ready, true);
+  for (const kind of EXTERNAL_DESTINATION_KINDS) {
+    assert.equal(closed[kind].direct_ready, false, kind);
+    assert.ok(closed[kind].missing.length > 0, kind);
+  }
+  const summary = directStraightShotReadiness([]);
+  assert.equal(summary.direct_ready, false);
+  assert.equal(summary.venmo_direct_ready, false);
+  const opened = directStraightShotReadiness(['venmo']);
+  assert.equal(opened.direct_ready, true);
+  assert.equal(opened.venmo_direct_ready, true);
+  assert.equal(opened.destinations.bank.direct_ready, false);
 });
