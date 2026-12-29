@@ -3574,7 +3574,7 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
   assert.equal(res.status, 200);
   let j = await res.json();
   assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
-  assert.equal(j.outside_recognition_role, 'third_party');
+  assert.equal(j.outside_recognition_role, 'unverified_external_account_slot');
   assert.equal(j.paypal_authority, false);
   assert.ok('numbers_entered' in j.gmm_numbers);
   assert.ok('numbers_entered' in j.welcome_numbers);
