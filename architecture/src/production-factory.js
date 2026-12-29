@@ -122,7 +122,6 @@ export function createPostgresSuperwomanRuntime({
       venmoDoorMissingEnv: checks?.venmoDoorMissingEnv ?? [],
       deliveryDoorMissingEnv: checks?.deliveryDoorMissingEnv ?? [],
       externalProviderInCode: checks?.externalProviderInCode === true,
-      unitIntegration: checks?.unitIntegration ?? null,
       architecturesTotal: 31,
       bankingRailAuthorized: checks?.bankingRailAuthorized === true,
       bankingRailGate: checks?.bankingRailGate ?? null,
