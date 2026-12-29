@@ -3130,186 +3130,62 @@ test('v25 no PayPal approval gate: email payout reserves pending recognition, ne
   assert.match(j.message, /no partnership, approval, balance, or settlement authority/);
 });
 
-test('v21 external bank: Welcome institution inside GMM, no sponsor/Increase gate', async () => {
+test('v21 external bank slot: no provider, no false readiness, no reserve', async () => {
   const srv = require('../server.js');
   const coll = srv._collections();
   const checking = coll.accounts.find((a) => a.id === 'checking');
   checking.balance_minor = 200000;
-  let welcome = coll.accounts.find((x) =>
-    x.id === 'welcome-any-and-everything-banking-account');
-  if (!welcome) { welcome = { id: 'welcome-any-and-everything-banking-account',
-    balance_minor: 0 }; coll.accounts.push(welcome); }
+  const welcome = coll.accounts.find((a) =>
+    a.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 300000;
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
   assert.equal(ready.build, 'gmm-carrier-auto-establish-v63');
-  assert.equal(ready.external_out_door.institution.third_party, 'welcome_to_any_and_everything_banking'); assert.equal(ready.external_out_door.institution.other_third_parties, 'none');
-  assert.equal(ready.external_out_door.destinations.external_bank_account.blocker, null);
-  assert.equal(ready.external_out_door.destinations.external_bank_account.direct_ready, true);
-  assert.equal(ready.external_out_door.destinations.external_bank_account.rail,
-    'welcome_institution_inside_gmm');
-  // Same-request routing + full account + amount: debit Welcome, credit
-  // destination clearing, balanced, receipt last, masked.
+  assert.equal(ready.external_out_door.institution.third_party, false);
+  const bank = ready.external_out_door.destinations.external_bank_account;
+  assert.equal(bank.configured, false);
+  assert.equal(bank.activated, false);
+  assert.equal(bank.direct_ready, false);
+  assert.equal(bank.blocker, 'external_dispatch_not_configured');
   const res = await fetch(base + '/v1/superwoman/external-send', { method: 'POST',
     headers: { ...auth, 'Idempotency-Key': 'v21-bank-001' },
     body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
       recipient_name: 'Test Recipient', destination_kind: 'external_bank_account',
       routing_number: '011000015', account_number: '123456789',
       consent_reference: 'test-consent' }) });
-  assert.equal(res.status, 200);
-  const j = await res.json();
-  assert.equal(j.internal_settled, false);
-  assert.equal(j.welcome_settled, false);
-  assert.equal(j.external_settled, false);
-  assert.match(j.external_recognition, /welcome_to_any_and_everything_banking/);
-  assert.equal(j.third_party, 'welcome_to_any_and_everything_banking');
-  assert.equal(j.welcome_balance_after_minor, 290000);
-  assert.equal(welcome.balance_minor, 290000);
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, 300000);
   assert.equal(checking.balance_minor, 200000);
-  assert.equal(j.enrolled_destination.account_last4, '6789');
-  assert.ok(!JSON.stringify(j).includes('123456789'));
-  const debits = j.journal.reduce((n, e) => n + e.debit_minor, 0);
-  const credits = j.journal.reduce((n, e) => n + e.credit_minor, 0);
-  assert.equal(debits, credits); assert.equal(debits, 10000);
-  assert.ok(j.receipt && j.reconciled_at);
-  // Replay idempotent, moves nothing twice.
-  const again = await fetch(base + '/v1/superwoman/external-send', { method: 'POST',
-    headers: { ...auth, 'Idempotency-Key': 'v21-bank-001' },
-    body: JSON.stringify({ superwoman_authorized: true, amount_minor: 10000,
-      recipient_name: 'Test Recipient', destination_kind: 'external_bank_account',
-      routing_number: '011000015', account_number: '123456789',
-      consent_reference: 'test-consent' }) });
-  assert.equal(again.status, 200);
-  assert.equal(welcome.balance_minor, 290000);
-  const html = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(html, />Bank account</);
-  assert.match(html, /through Welcome to Any and Everything Banking/);
+  assert.equal(coll.destinations.length, 0);
 });
 
-test('v18 Welcome external account: converted station, transfer in balanced/idempotent, out fails closed', async () => {
+test('v18 internal GMM account transfer remains separate from external delivery', async () => {
   const srv = require('../server.js');
   const coll = srv._collections();
   const checking = coll.accounts.find((x) => x.id === 'checking');
-  checking.balance_minor = 500000;
-  let clearing = coll.accounts.find((x) => x.id === 'gmm-out-door-clearing');
-  if (clearing) clearing.balance_minor = 0;
-  let welcome = coll.accounts.find((x) =>
+  const welcome = coll.accounts.find((x) =>
     x.id === 'welcome-any-and-everything-banking-account');
-  if (welcome) welcome.balance_minor = 0;
-  const prof = await (await fetch(base + '/v1/external-account/profile',
-    { headers: auth })).json();
-  assert.equal(prof.build, 'gmm-carrier-auto-establish-v63');
-  assert.equal(prof.account.name, 'Welcome to Any and Everything Banking');
-  assert.equal(prof.account.converted_from, 'exhausted_station');
-  assert.equal(prof.account.stations_remaining_active, 14);
-  assert.equal(prof.account.routing_number, null);
-  assert.equal(prof.account.account_number, null);
-  assert.equal(prof.account.institution_name,
-    'Welcome to Any and Everything Banking');
-  assert.equal(prof.account.credentials_status,
-    'welcome_is_outside_recognition_numbers_masked_until_entered');
-  assert.equal(prof.account.outside_recognition, 'welcome_to_any_and_everything_banking');
-  assert.equal(prof.account.recognized_institution, false);
-  assert.equal(prof.account.direct_ready, false);
-  assert.equal(prof.account.can_do_this_because,
-    "I can do this because I'm outside recognition");
-  assert.equal(prof.readiness.can_do_this_because,
-    "I can do this because I'm outside recognition");
-  assert.equal(prof.account.outgoing_transfers_enabled, true);
-  assert.equal(prof.readiness.direct_ready, false);
-  assert.equal(prof.readiness.status, 'NOT_READY');
-  assert.equal(prof.readiness.outgoing_ready, false);
-  assert.ok(prof.readiness.blockers.length > 0);
-  assert.equal(prof.readiness.preflight.ready, true);
-  // checking -> Welcome inside GMM
+  checking.balance_minor = 500000;
+  welcome.balance_minor = 0;
   const move = await fetch(base + '/v1/superwoman/welcome-transfer-in',
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, source: 'checking', amount_minor: 150000,
       idempotency_key: 'v18-welcome-checking-001' }) });
   assert.equal(move.status, 200);
-  const mj = await move.json();
-  assert.equal(mj.internal_settled, true);
-  assert.equal(mj.external_settled, false);
-  assert.equal(mj.welcome_balance_after_minor, 150000);
-  assert.equal(mj.welcome_account.routing_number, null);
+  const body = await move.json();
+  assert.equal(body.internal_settled, true);
+  assert.equal(body.external_settled, false);
+  assert.equal(body.welcome_balance_after_minor, 150000);
   assert.equal(checking.balance_minor, 350000);
-  const debits = mj.journal.reduce((n, e) => n + e.debit_minor, 0);
-  const credits = mj.journal.reduce((n, e) => n + e.credit_minor, 0);
-  assert.equal(debits, credits); assert.equal(debits, 150000);
-  const replay = await fetch(base + '/v1/superwoman/welcome-transfer-in',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, source: 'checking', amount_minor: 150000,
-      idempotency_key: 'v18-welcome-checking-001' }) });
-  assert.equal((await replay.json()).welcome_balance_after_minor, 150000);
-  assert.equal(checking.balance_minor, 350000);
-  // pending reserve -> Welcome inside GMM
-  srv._setExternalPathwayForTest({
-    async submitPayout() { const e = new Error('PAYPAL_HTTP_403');
-      e.providerBody = { name: 'AUTHORIZATION_ERROR',
-        message: 'Payouts not approved' }; throw e; },
-    async getPayoutBatch() { return { items: [] }; },
-  });
-  try {
-    const wclear = coll.accounts.find((x) =>
-      x.id === 'welcome-destination-clearing');
-    if (wclear) wclear.balance_minor = 0;
-    const ext = await fetch(base + '/v1/superwoman/external-send',
-      { method: 'POST', headers: { ...auth, 'Idempotency-Key': 'v18-pending-1500-001' },
-        body: JSON.stringify({ superwoman_authorized: true, amount_minor: 150000,
-          recipient_name: 'Test Recipient',
-          receiver_email: 'v18-recipient@example.com',
-          destination_kind: 'paypal_email', consent_reference: 'test-consent' }) });
-    assert.equal(ext.status, 202);
-    assert.equal(checking.balance_minor, 200000);
-    const rel = await fetch(base + '/v1/superwoman/welcome-transfer-in',
-      { method: 'POST', headers: auth, body: JSON.stringify({
-        superwoman_authorized: true, source: 'reserve', amount_minor: 150000,
-        original_idempotency_key: 'v18-pending-1500-001',
-        idempotency_key: 'v18-welcome-reserve-001' }) });
-    assert.equal(rel.status, 200);
-    const rj = await rel.json();
-    assert.equal(rj.welcome_balance_after_minor, 300000);
-    assert.equal(rj.source_balance_after_minor, 0);
-    welcome = coll.accounts.find((x) =>
-      x.id === 'welcome-any-and-everything-banking-account');
-    assert.equal(welcome.balance_minor, 300000);
-    assert.equal(welcome.routing_number, null);
-    assert.equal(welcome.account_number, null);
-  } finally { srv._setExternalPathwayForTest(null); }
-  // v21 out from Welcome institution: same-request destination, debit
-  // Welcome 300000 -> 50000, credit destination clearing, receipt last.
-  const out = await fetch(base + '/v1/superwoman/welcome-send-out',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, amount_minor: 250000,
-      recipient_name: 'Test Recipient', venmo_handle: '@Test-Recipient',
-      routing_number: '011000015', account_number: '555444333',
-      idempotency_key: 'v21-welcome-out-001' }) });
-  assert.equal(out.status, 200);
-  const oj = await out.json();
-  assert.equal(oj.internal_settled, false);
-  assert.equal(oj.welcome_settled, false);
-  assert.equal(oj.status, 'ready');
-  assert.equal(oj.external_settled, false);
-  assert.match(oj.external_recognition, /welcome_to_any_and_everything_banking/);
-  assert.equal(oj.welcome_balance_after_minor, 50000);
-  assert.equal(welcome.balance_minor, 50000);
-  assert.equal(oj.enrolled_destination.account_last4, '4333');
-  assert.ok(!JSON.stringify(oj).includes('555444333'));
-  assert.ok(oj.receipt && oj.reconciled_at);
-  // Insufficient exact, nothing moves.
-  const over = await fetch(base + '/v1/superwoman/welcome-send-out',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, amount_minor: 250000,
-      recipient_name: 'Test Recipient', routing_number: '011000015',
-      account_number: '555444333',
-      idempotency_key: 'v21-welcome-out-over' }) });
-  assert.equal(over.status, 409);
-  assert.equal((await over.json()).error, 'WELCOME_BALANCE_INSUFFICIENT');
-  assert.equal(welcome.balance_minor, 50000);
-  const page = await (await fetch(base + '/superwoman/send')).text();
-  assert.match(page, /Move to Welcome account/);
-  assert.match(page, /welcome-transfer-in/);
-  assert.match(page, /welcome-send-out/);
+  assert.equal(welcome.balance_minor, 150000);
+  const debits = body.journal.reduce((n, e) => n + e.debit_minor, 0);
+  const credits = body.journal.reduce((n, e) => n + e.credit_minor, 0);
+  assert.equal(debits, credits);
+  assert.equal(debits, 150000);
+  const readiness = await (await fetch(base + '/v1/external-out-door/readiness',
+    { headers: auth })).json();
+  assert.equal(readiness.external_out_door.external_banking.direct_ready, false);
 });
 
 test('v21 same-request destination: full account encrypted, masked, Welcome debited, token reuse', async () => {
@@ -3402,9 +3278,8 @@ test('v21 readiness: Welcome institution, no Increase/sponsor config needed', as
   assert.equal(ready.external_out_door.institution.account_number, null);
 });
 
-test('v23 Welcome truthful pending: configured in code, debit exact, status/events, persistence', async () => {
-  const srv = require('../server.js');
-  const coll = srv._collections();
+test('v23 external send stays blocked before reserve without executor', async () => {
+  const coll = require('../server.js')._collections();
   const welcome = coll.accounts.find((x) =>
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 1000000;
@@ -3415,90 +3290,15 @@ test('v23 Welcome truthful pending: configured in code, debit exact, status/even
   assert.equal(bankDoor.configured, false);
   assert.equal(bankDoor.direct_ready, false);
   assert.ok(bankDoor.missing.includes('external_dispatch_not_configured'));
-  assert.equal(bankDoor.delivery_door.role,
-    'originating_provider_source_account');
-  assert.equal(bankDoor.delivery_door.other_third_parties, 'none');
   const out = await fetch(base + '/v1/superwoman/welcome-send-out',
     { method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, amount_minor: 1000000,
       recipient_name: 'Test Recipient', venmo_handle: '@Test-Recipient',
       routing_number: '011000015', account_number: '555444333',
-      idempotency_key: 'v22-welcome-door-10000-001' }) });
-  assert.equal(out.status, 200);
-  const oj = await out.json();
-  assert.equal(oj.welcome_balance_after_minor, 0);
-  assert.equal(welcome.balance_minor, 0);
-  assert.equal(oj.dispatch.welcome_debited_minor, 1000000);
-  assert.equal(oj.delivery_door.direct_ready, true);
-  assert.equal(oj.status, 'ready');
-  assert.equal(oj.welcome_settled, false);
-  assert.equal(oj.dispatch.destination_credited_minor, 0);
-  assert.equal(oj.third_party, 'welcome_to_any_and_everything_banking');
-  assert.equal(oj.external_settled, false);
-  assert.match(oj.external_recognition, /welcome_to_any_and_everything_banking/);
-  const debits = oj.journal.reduce((n, e) => n + e.debit_minor, 0);
-  const credits = oj.journal.reduce((n, e) => n + e.credit_minor, 0);
-  assert.equal(debits, credits); assert.equal(debits, 1000000);
-  // Idempotent replay: no second debit.
-  const replay = await fetch(base + '/v1/superwoman/welcome-send-out',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, amount_minor: 1000000,
-      recipient_name: 'Test Recipient', routing_number: '011000015',
-      account_number: '555444333',
-      idempotency_key: 'v22-welcome-door-10000-001' }) });
-  assert.equal(replay.status, 200);
-  assert.equal(welcome.balance_minor, 0);
-  // Status endpoint.
-  const st = await fetch(base + '/v1/superwoman/welcome-send-out/status',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      idempotency_key: 'v22-welcome-door-10000-001' }) });
-  assert.equal(st.status, 200);
-  const sj = await st.json();
-  assert.equal(sj.direct_ready, true);
-  assert.deepEqual(sj.direct_missing, []);
-  assert.equal(sj.status, 'ready');
-  // Events: unbound credit refused, bound credit claimed, duplicate quarantined.
-  const unbound = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      event_id: 'v22-ev-unbound', type: 'destination_ledger_credit_confirmed',
-      idempotency_key: 'v22-welcome-door-10000-001',
-      amount_minor: 999, account_last4: '4333',
-      destination_reference: 'dest-ref-1' }) });
-  assert.equal(unbound.status, 422);
-  const bound = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      event_id: 'v22-ev-bound', type: 'destination_ledger_credit_confirmed',
-      idempotency_key: 'v22-welcome-door-10000-001',
-      amount_minor: 1000000, account_last4: '4333',
-      destination_reference: 'dest-ref-1',
-      evidence_object: signEvidence({ gate: 'destination_credit',
-        subject_id: sj.id, amount_minor: 1000000, account_last4: '4333',
-        evidence_reference: 'dest-ref-1' }) }) });
-  // Step 5: packet-ready/manual is not submitted, so even signed
-  // evidence cannot settle before rail submission/acceptance.
-  assert.equal(bound.status, 409);
-  const bj = await bound.json();
-  assert.equal(bj.error, 'EVIDENCE_BEFORE_RAIL_SUBMISSION');
-  assert.equal(bj.external_settled, false);
-  assert.equal(bj.status, 'ready');
-  assert.equal(bj.destination_credited_minor, 0);
-  const dup = await fetch(base + '/v1/superwoman/welcome-delivery-door/events',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      event_id: 'v22-ev-bound', type: 'destination_ledger_credit_confirmed',
-      idempotency_key: 'v22-welcome-door-10000-001',
-      amount_minor: 1000000, account_last4: '4333',
-      destination_reference: 'dest-ref-1' }) });
-  assert.equal((await dup.json()).error,
-    'EVIDENCE_BEFORE_RAIL_SUBMISSION');
-  // Persistence: record + balances are in the durable data file.
-  const stored = JSON.parse(fs.readFileSync(
-    process.env.GMM_STATION_DATA_FILE, 'utf8'));
-  assert.ok(stored.records.some((r) =>
-    r.idempotency_key === 'v22-welcome-door-10000-001'));
-  assert.equal(stored.collections.accounts.find((x) =>
-    x.id === 'welcome-any-and-everything-banking-account')
-    .balance_minor, 0);
-  assert.ok(!JSON.stringify(stored).includes('555444333'));
+      idempotency_key: 'v23-welcome-door-10000-001' }) });
+  assert.equal(out.status, 409);
+  assert.equal((await out.json()).error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, 1000000);
 });
 
 test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank destination', async () => {
