@@ -257,7 +257,12 @@ export function createDestinationEndpoints({
       }
     }
 
-    if (!run) record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_NOT_CONFIGURED';
+    if (!run) {
+      // No executor means no dispatch was attempted. Close the record as
+      // failed/not_sent immediately; never leave a permanent processing state.
+      record.status = 'failed';
+      record.reason = 'DESTINATION_ENDPOINT_EXECUTOR_NOT_CONFIGURED';
+    }
     if (store.size >= 1000) store.delete(store.keys().next().value);
     store.set(record.idempotencyKey, record); // status-readable; retry deletes+re-executes above
     return response(200, { ...boundBody(record, record.status),
