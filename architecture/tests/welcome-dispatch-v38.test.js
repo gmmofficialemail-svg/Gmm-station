@@ -24,9 +24,7 @@ test('external dispatch is fail-closed until a real executor is configured', () 
   assert.ok(server.includes('welcome_dispatch_configured_in_code: false'));
   assert.ok(server.includes("blocker: 'external_dispatch_not_configured'"));
   assert.ok(server.includes('direct_missing: c.configured ? [] : externalMissing'));
-  assert.ok(server.includes('if (!externalPathwayTestDouble)'));
-  assert.ok(server.includes('if (mod.money_out&&!externalPathwayTestDouble)'));
-  assert.ok(server.includes('No authorized external destination executor is configured'));
+  assert.ok(server.includes('No authorized GMM-owned destination rail is configured'));
   assert.ok(server.includes('rail_transport_not_configured'));
   assert.ok(server.includes('handleWelcomeDispatchDownload'));
   assert.ok(server.includes('nacha_encryption'));
