@@ -4,56 +4,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// v38 Welcome outside delivery connection: Welcome to Any and
-// Everything Banking is literally the external account / third party
-// / outside recognition holding GMM money and sending to the real
-// world. Welcome dispatch is configured in code; the old missing-env
-// 503 gate is gone. Rail transport env is submission transport only.
-// Every external capability routes GMM account -> destination directly;
-// Welcome is external-account record/station only, not in send path.
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)),
-  '..', '..');
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
-test('v38 build + literal external account identity in code', () => {
-  assert.ok(server.includes(
-    "const BUILD = 'gmm-carrier-auto-establish-v63'"));
+test('external account slot is not misrepresented as a bank or third party', () => {
+  assert.ok(server.includes("const BUILD = 'gmm-carrier-auto-establish-v63'"));
   assert.ok(server.includes('WELCOME_EXTERNAL_ACCOUNT_IDENTITY'));
-  for (const literal of ["role: 'external_account'",
-      "account_role: 'external_account'",
-      "display_label: 'External account'", 'third_party: true',
-      'outside_recognition: true', 'holds_gmm_money: true',
-      'sends_to_real_world: true',
-      "promoted_from: 'station_worker'", 'boss: true',
-      "part: 'outside'", 'boss_outside: true',
-      'dispatch_authority: true'])
-    assert.ok(server.includes(literal), literal);
-  assert.ok(server.includes('External account'));
+  assert.ok(server.includes("role: 'external_account'"));
+  assert.ok(server.includes('third_party: false'));
+  assert.ok(server.includes('outside_recognition: false'));
+  assert.ok(server.includes("identity: 'welcome_external_account_slot_not_verified'"));
+  assert.ok(server.includes('recognized_institution: false'));
+  assert.ok(server.includes('direct_ready: false'));
 });
 
-test('v38 dispatch: Welcome authority, no missing-env 503 gate', () => {
-  assert.ok(!server.includes('OUTSIDE_DISPATCH_NOT_CONFIGURED'));
-  assert.ok(!server.includes('outside_dispatch_not_configured'));
-  assert.ok(server.includes(
-    "'POST /v1/superwoman/welcome-dispatch'") ||
-    server.includes('"/v1/superwoman/welcome-dispatch"') ||
-    server.includes("pathname === '/v1/superwoman/welcome-dispatch'"));
-  assert.ok(server.includes('welcome_dispatch_configured_in_code: true'));
-  assert.ok(server.includes(
-    'welcome_dispatched_packet_ready_rail_submission_not_configured'));
+test('external dispatch is fail-closed until a real executor is configured', () => {
+  assert.ok(server.includes('external_dispatch_not_configured'));
+  assert.ok(server.includes('EXTERNAL_DISPATCH_NOT_CONFIGURED'));
+  assert.ok(server.includes('welcome_dispatch_configured_in_code: false'));
+  assert.ok(server.includes("blocker: 'external_dispatch_not_configured'"));
+  assert.ok(server.includes('direct_missing: externalMissing'));
+  assert.ok(server.includes('if (!externalPathwayTestDouble)'));
+  assert.ok(server.includes('if (mod.money_out&&!externalPathwayTestDouble)'));
+  assert.ok(server.includes('No authorized external destination executor is configured'));
   assert.ok(server.includes('rail_transport_not_configured'));
   assert.ok(server.includes('handleWelcomeDispatchDownload'));
   assert.ok(server.includes('nacha_encryption'));
   assert.ok(server.includes('encrypted_at_rest_only'));
-  assert.ok(server.includes(
-    'submitted_only_on_rail_acknowledgement_with_reference'));
-  assert.ok(server.includes('paypal_authority: false'));
-  for (const name of ['GMM_OUTSIDE_DISPATCH_URL',
-      'GMM_OUTSIDE_DISPATCH_SIGNING_KEY'])
-    assert.ok(server.includes(name), name);
 });
 
-test('v38 catalog: every external capability module present', () => {
+test('all external capability modules are catalogued but not marked ready', () => {
   for (const id of ['ach', 'ach_receive', 'wires', 'rtp', 'fednow',
       'p2p_payments', 'checkout', 'payment_links', 'invoices',
       'bill_pay', 'cards', 'card_network', 'google_pay',
@@ -69,12 +49,10 @@ test('v38 catalog: every external capability module present', () => {
       'gift_cards', 'donations', 'split_payments',
       'external_transfers', 'debit_cards', 'credit_cards',
       'virtual_cards'])
-    assert.ok(server.includes(id + ':{') ||
-      server.includes("'" + id + "'"), id);
+    assert.ok(server.includes(id + ':{') || server.includes("'" + id + "'"), id);
   assert.ok(server.includes('v38CapabilityCatalog'));
   assert.ok(server.includes('v38CapabilityRoute'));
-  assert.ok(server.includes(
-    'every_external_capability_routes_direct_from_gmm_account_welcome_not_in_path'));
-  assert.ok(server.includes(
-    "pathname === '/v1/superwoman/welcome-capabilities'"));
+  assert.ok(server.includes("direct_missing: ['external_dispatch_not_configured']"));
+  assert.ok(server.includes('capabilities_are_internal_architecture_only_external_dispatch_requires_real_authorized_executor_and_verification'));
+  assert.ok(server.includes("pathname === '/v1/superwoman/welcome-capabilities'"));
 });
