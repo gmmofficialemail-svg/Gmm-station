@@ -8083,13 +8083,13 @@ function validateGmmDeviceAssertion(req) {
   const signatureText = String(req.headers['x-gmm-device-signature'] || '');
 
   const configured = String(process.env.GMM_DEVICE_TRUSTED_FINGERPRINTS || '')
-    .split(/[;,\\s]+/).map(v => v.trim().toLowerCase().replace(/^sha256:/, ''))
+    .split(/[;,\s]+/).map(v => v.trim().toLowerCase().replace(/^sha256:/, ''))
     .filter(v => /^[a-f0-9]{64}$/.test(v));
   if (!configured.length)
     return { ok: false, status: 503, error: 'DEVICE_IDENTITY_NOT_CONFIGURED' };
   if (!publicKeyText || publicKeyText.length > 1024 ||
       !/^[a-f0-9]{64}$/.test(fingerprint) ||
-      !/^\\d{10,}$/.test(timestampText) ||
+      !/^\d{10,}$/.test(timestampText) ||
       !/^[A-Za-z0-9_-]{16,128}$/.test(nonce) ||
       !/^[a-f0-9]{64}$/.test(bodyHash) ||
       !signatureText || signatureText.length > 512) {
@@ -8129,7 +8129,7 @@ function validateGmmDeviceAssertion(req) {
   if (!host || !req.url || !['http', 'https'].includes(scheme))
     return { ok: false, status: 401, error: 'DEVICE_AUDIENCE_INVALID' };
   const audience = scheme + '://' + host + req.url;
-  const canonical = [method, audience, bodyHash, timestampText, nonce].join('\\n');
+  const canonical = [method, audience, bodyHash, timestampText, nonce].join('\n');
   let valid = false;
   try {
     valid = crypto.verify('sha256', Buffer.from(canonical, 'utf8'), publicKey, signature);
