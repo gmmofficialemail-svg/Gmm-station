@@ -13,7 +13,7 @@ test('external account slot is not misrepresented as a bank or third party', () 
   assert.ok(server.includes("role: 'external_account'"));
   assert.ok(server.includes('third_party: false'));
   assert.ok(server.includes('outside_recognition: false'));
-  assert.ok(server.includes("identity: 'welcome_external_account_slot_not_verified'"));
+  assert.ok(server.includes("outside_recognition_name: 'external_account_slot_not_verified'"));
   assert.ok(server.includes('recognized_institution: false'));
   assert.ok(server.includes('direct_ready: false'));
 });
