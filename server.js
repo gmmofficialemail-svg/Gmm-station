@@ -4310,6 +4310,10 @@ async function handleWelcomeDispatch(req, res) {
   const blockers = [];
   const railBlocker = welcomeRailPreflightBlocker();
   if (railBlocker) blockers.push(railBlocker);
+  if (!externalPathwayTestDouble)
+    blockers.push(v36SendBlocker('EXTERNAL_DISPATCH_NOT_CONFIGURED',
+      'No authorized external destination executor is configured. ' +
+      'The send is blocked before destination enrollment or account reservation.'));
   if (!originator && config.adapter !== 'unit_ach')
     blockers.push({ gate: 'welcome_numbers_not_entered',
       error: 'WELCOME_NUMBERS_NOT_ENTERED', status: 'pending',
@@ -4962,8 +4966,11 @@ function v36Preflight(status, pendingGates, activity) {
       status: 'pending', pending_records: pendingCredit,
       exact_next_step: 'Destination credit/settled is claimed per send only on bound destination evidence; pending records stay truthful pending.',
       endpoint: 'POST /v1/superwoman/complete-out-v34/evidence' });
-  const sendGateIds = ['gmm_numbers_not_entered',
-    'welcome_numbers_not_entered', 'rail_transport_not_configured',
+  if (!all.some((g) => g.gate === 'external_dispatch_not_configured'))
+    all.push({ gate: 'external_dispatch_not_configured', status: 'pending',
+      exact_next_step: 'No authorized external destination executor is configured. The request is blocked before reservation; internal GMM account transfers remain separate.' });
+  const sendGateIds = ['external_dispatch_not_configured',
+    'gmm_numbers_not_entered', 'welcome_numbers_not_entered', 'rail_transport_not_configured',
     'external_origination_not_configured',
     'welcome_carrier_not_connected',
     'carrier_destination_access_not_verified',
