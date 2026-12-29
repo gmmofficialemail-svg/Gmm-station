@@ -84,8 +84,8 @@ test('readiness route reports only backend-confirmed authorization and settlemen
   assert.equal(result.body.banking_rail_authorized, false);
   assert.equal(result.body.settlement_feed_available, false);
   assert.equal(result.body.architectures_total, 31);
-  assert.equal(result.body.inbound_ready, true);
-  assert.deepEqual(result.body.inbound_missing, []);
+  assert.equal(result.body.inbound_ready, false);
+  assert.deepEqual(result.body.inbound_missing, ['bound_inbound_evidence_verifier', 'funded_inbound_clearing_account']);
 });
 
 test('owner account, balance and ledger routes are scoped to authenticated owner', async () => {
