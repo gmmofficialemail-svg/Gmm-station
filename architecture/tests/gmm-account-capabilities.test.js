@@ -58,8 +58,8 @@ test('existing capabilities remain enabled while connection and external verific
     ['public_name', 'website', 'volume']);
 
   assert.equal(summary.capabilities_enabled, true);
-  assert.equal(summary.payouts_enabled, true);
-  assert.equal(summary.payouts_status, 'enabled_connection_pending');
+  assert.equal(summary.payouts_enabled, false);
+  assert.equal(summary.payouts_status, 'external_dispatch_not_configured');
   assert.equal(byKey.send_money_and_payouts.capability_enabled, true);
   assert.equal(byKey.send_money_and_payouts.structure.payouts.enabled, true);
   assert.equal(byKey.send_money_and_payouts.structure.payouts.status, 'enabled_connection_pending');
@@ -121,7 +121,7 @@ test('cards and Google Pay capability is explicit, mapped to existing architectu
   assert.equal(cards.structure.credentials.cvv_stored, false);
   assert.equal(cards.structure.card_numbers_recorded, false);
   assert.equal(cards.external_recognition,
-    'ready');
+    'pending_issuer_network_evidence');
   assert.match(cards.evidence_required, /issuer program approval/);
   assert.match(cards.evidence_required, /Google Pay tokenization/);
   assert.match(cards.evidence_required, /tap-to-pay certification/);
@@ -159,7 +159,7 @@ test('honest boundary: external recognition pending, banking rail false, bound p
   assert.equal(summary.architectures_total, 31);
   assert.equal(summary.banking_rail_authorized, false);
   assert.equal(summary.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(summary.endpoint_status, 'direct_gmm_straight_shot');
+  assert.equal(summary.endpoint_status, 'external_destination_not_configured');
   assert.equal(summary.direct_ready, false);
   assert.equal(summary.bound_delivery_evidence_required, true);
   assert.equal(summary.self_certified_settlement, false);
@@ -191,7 +191,7 @@ test('readiness and architectures endpoints surface account_capabilities honestl
   assert.deepEqual(readiness.body.destinations.venmo.missing, ['venmo_delivery_door_not_configured']);
   assert.equal(readiness.body.account_capabilities.bound_delivery_evidence_required, true);
   assert.equal(readiness.body.account_capabilities.capabilities_enabled, true);
-  assert.equal(readiness.body.account_capabilities.payouts_enabled, true);
+  assert.equal(readiness.body.account_capabilities.payouts_enabled, false);
   assert.equal(readiness.body.account_capabilities.capabilities.every(x => x.capability_enabled), true);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.provisioned, false);
   assert.equal(readiness.body.account_capabilities.cards_and_google_pay.sponsor_credit_status, 'NOT_ACTIVE');
