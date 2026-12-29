@@ -10,6 +10,7 @@ import { buildDestinationAdapters } from '../src/destination-adapters.js';
 const signer = createDynamicWorkloadIdentity();
 const env = {
   GMM_DESTINATION_VENMO_URL: 'https://destination.example/deliver',
+  GMM_DESTINATION_VENMO_RECOGNITION_URL: 'https://destination.example/recognition',
   GMM_EVIDENCE_TRUSTED_FINGERPRINTS: signer.fingerprint,
   GMM_DOOR_RECOGNITION_EVIDENCE_JSON: '{}',
 };
@@ -26,8 +27,9 @@ const envelope = p => {
 
 test('endpoint recognition config: venmo first, missing names only', () => {
   assert.equal(endpointRecognitionConfig(env).venmo.endpoint_configured, true);
-  assert.equal(endpointRecognitionConfig(env).venmo.recognition_configured, false);
-  assert.equal(endpointRecognitionConfig(env).venmo.recognition_url, null);
+  assert.equal(endpointRecognitionConfig(env).venmo.recognition_configured, true);
+  assert.equal(endpointRecognitionConfig(env).venmo.recognition_url,
+    'https://destination.example/recognition');
   assert.equal(endpointRecognitionConfig({}).venmo.endpoint_configured, false);
   assert.deepEqual(endpointRecognitionConfig({}).venmo.missing_env,
     ['GMM_DESTINATION_VENMO_URL', 'GMM_DESTINATION_VENMO_RECOGNITION_URL']);
