@@ -1878,9 +1878,9 @@ function welcomeDispatchView(env = process.env) {
     dispatch_authority: 'gmm_account_superwoman_execution',
     authority: 'gmm_account_superwoman_execution', welcome_in_path: false,
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-    role: 'external_account', bank_kind: 'external_bank',
-    is_external_bank: true, designated_bank: false,
-    interface_only: false, pathway: 'external_account_record',
+    role: 'unverified_external_account_slot', bank_kind: 'external_account_slot',
+    is_external_bank: false, designated_bank: false,
+    interface_only: true, pathway: 'external_account_record',
     pathway_out: false, in_pathway_out: false,
     pathway_role: 'external_account_record_not_in_send_path',
     money_route: GMM_DIRECT_MONEY_ROUTE,
@@ -10338,7 +10338,7 @@ function fundingRailVerification(env = process.env, stateOverride) {
           externally_verified: true }
       : evidenceBasis(false)),
     note: verified
-      ? 'Source is configured and bound external funding evidence is recorded in station state; provider confirmation still comes from the API/rail response at execution, and delivery is proven only by bound provider settlement plus ledger reconciliation, with the receipt stamped last.'
+      ? 'Funding evidence is recorded, but no external destination executor is registered. No external dispatch is attempted.'
       : configured
         ? 'Source configuration is present, but no authorized external destination executor is registered. No dispatch is attempted and no reserve is created; external funding remains unverified.'
         : 'Source configuration is incomplete; unmet_requirements names exactly what is absent, and dispatch is refused before reserve. Configuration alone is not funding verification, and nothing settles in-ledger.',
