@@ -17,7 +17,7 @@ const railAdapters = fs.readFileSync(
 test('v34 build and model are in code', () => {
   assert.ok(server.includes("const BUILD = 'gmm-carrier-auto-establish-v63'"));
   assert.ok(server.includes(
-    'gmm_inside_to_welcome_outside_recognition_third_party_to_destination'));
+    'gmm_internal_account_to_destination_external_dispatch_not_configured'));
   assert.ok(server.includes('paypal_authority: false'));
 });
 
