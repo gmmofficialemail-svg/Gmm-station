@@ -47,6 +47,19 @@ test('authorization: every real gate passes on record, no GMM-AUTHORIZED stamp',
  await assert.rejects(()=>noConsent.authorize(args),/TRANSFER_CONSENT_REQUIRED/);
  const noLimit=new TransferAuthorizationPolicy({...gates,limits:{check:async()=>({approved:false,reference:null})}});
  await assert.rejects(()=>noLimit.authorize(args),/TRANSFER_LIMIT_EXCEEDED/);
+ // The external $150,000 ceiling must not be applied to GMM-internal transfers.
+ const internal=await policy.authorizeInternalTransfer({
+  ownerId:'o',sourceAccountId:'a',destinationAccountId:'b',
+  amountMinor:15_000_001,currency:'USD'
+ });
+ assert.equal(internal.approved,true);
+ assert.equal(internal.limitReference,'limit-on-record');
+ assert.equal(internal.consentReference,'consent-on-record');
+ await assert.rejects(()=>policy.authorize({...args,amountMinor:15_000_001}),/TRANSFER_LIMIT_EXCEEDED/);
+ await assert.rejects(()=>policy.authorizeInternalTransfer({
+  ownerId:'o',sourceAccountId:'a',destinationAccountId:'b',
+  amountMinor:0,currency:'USD'
+ }),/INVALID_AMOUNT/);
 });
 test('reconciliation reports differences without mutating the ledger',async()=>{
  const recorded=[]; const service=new ReconciliationService({providerStatement:{fetch:async()=>({entries:[{reference:'r1',amountMinor:100,currency:'USD'},{reference:'r2',amountMinor:200,currency:'USD'}]})},ledgerJournal:{list:async()=>[{externalReference:'r1',amountMinor:100,currency:'USD'},{externalReference:'r3',amountMinor:300,currency:'USD'}]},exceptionStore:{recordBatch:async x=>recorded.push(...x)},verifyStatement:async()=>true});
