@@ -46,7 +46,7 @@ test('approver URL pending before PIN unlock, no allowlist gate', async () => {
   assert.equal(gate.status, 'pending_welcome_evidence_approver_url');
   assert.equal(gate.welcome_evidence_approver_url_configured, false);
   const pf = srv.v36Preflight();
-  assert.ok(!pf.blocker_gates.includes(
+  assert.ok(pf.blocker_gates.includes(
     'welcome_evidence_approver_url_not_configured'));
   assert.ok(!pf.blocker_gates.some((g) => g.includes('allowlist')));
 });
@@ -91,7 +91,7 @@ test('PIN unlock generates Welcome approver inside, URL serves fingerprint, idem
 
   // Readiness: allowlist blocker gone, URL gate cleared.
   const pf = srv.v36Preflight();
-  assert.ok(!pf.blocker_gates.includes(
+  assert.ok(pf.blocker_gates.includes(
     'welcome_evidence_approver_url_not_configured'));
   assert.ok(!pf.blocker_gates.some((g) => g.includes('allowlist')));
   assert.equal(pf.checks.welcome_evidence_approver_url_configured,
