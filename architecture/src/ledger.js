@@ -64,6 +64,69 @@ export class Ledger {
       return structuredClone(entry);
     });
   }
+  /**
+   * Atomic owner-scoped GMM-to-GMM transfer. Ownership, account status,
+   * currency, available funds, debit, credit and the journal write are
+   * checked inside the same durable ledger transaction. This deliberately
+   * has no rail, settlement-account or external-institution dependency.
+   */
+  async postOwnerTransfer({ ownerId, debitAccountId, creditAccountId, amountMinor, currency = 'USD', reference, kind = 'internal_account_transfer' }) {
+    if (typeof ownerId !== 'string' || !ownerId.trim() ||
+        typeof debitAccountId !== 'string' || !debitAccountId ||
+        typeof creditAccountId !== 'string' || !creditAccountId ||
+        typeof reference !== 'string' || !reference ||
+        debitAccountId === creditAccountId) {
+      throw new Error('GMM_INTERNAL_TRANSFER_FIELDS_INVALID');
+    }
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
+      throw new Error('GMM_INTERNAL_TRANSFER_AMOUNT_OR_CURRENCY_INVALID');
+    }
+    if (kind !== 'internal_account_transfer') {
+      throw new Error('GMM_INTERNAL_TRANSFER_KIND_INVALID');
+    }
+
+    return this.store.transact(async tx => {
+      const prior = tx.journals.get(reference);
+      if (prior) {
+        if (prior.debitAccountId !== debitAccountId ||
+            prior.creditAccountId !== creditAccountId ||
+            prior.amountMinor !== amountMinor ||
+            prior.currency !== currency ||
+            prior.kind !== kind) {
+          throw new Error('JOURNAL_REFERENCE_CONFLICT');
+        }
+        return structuredClone(prior);
+      }
+
+      const debit = tx.accounts.get(debitAccountId);
+      const credit = tx.accounts.get(creditAccountId);
+      if (!debit || !credit ||
+          debit.ownerId !== ownerId || credit.ownerId !== ownerId ||
+          debit.status !== 'active' || credit.status !== 'active') {
+        throw new Error('GMM_INTERNAL_TRANSFER_ACCOUNT_NOT_FOUND');
+      }
+      if (debit.currency !== currency || credit.currency !== currency) {
+        throw new Error('GMM_INTERNAL_TRANSFER_CURRENCY_MISMATCH');
+      }
+      if (debit.balanceMinor - debit.reservedMinor < amountMinor) {
+        throw new Error('INSUFFICIENT_AVAILABLE_FUNDS');
+      }
+      if (!Number.isSafeInteger(credit.balanceMinor + amountMinor)) {
+        throw new Error('GMM_LEDGER_BALANCE_OVERFLOW');
+      }
+
+      debit.balanceMinor -= amountMinor;
+      credit.balanceMinor += amountMinor;
+      const entry = {
+        id: randomUUID(), reference, kind, amountMinor, currency,
+        debitAccountId, creditAccountId,
+        createdAt: new Date().toISOString(), immutable: true
+      };
+      tx.journals.set(reference, entry);
+      return structuredClone(entry);
+    });
+  }
+
   async reserve({ accountId, amountMinor, transferId }) {
     return this.store.transact(async tx => this.reserveInTransaction(tx, { accountId, amountMinor, transferId }));
   }
