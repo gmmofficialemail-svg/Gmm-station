@@ -79,7 +79,7 @@ test('readiness route reports only backend-confirmed authorization and settlemen
     getReadiness: async () => ({ ready: false, bankingRailAuthorized: false, settlementFeedAvailable: false, detail: 'Sponsor and institution approvals are pending.' })
   });
   const result = await ready({ method:'GET', path:SUPERWOMAN_ROUTE_PATHS.readiness });
-  assert.equal(result.status, 503);
+  assert.equal(result.status, 200); // Reachability is not external-rail readiness.
   assert.equal(result.body.api_reachable, true);
   assert.equal(result.body.banking_rail_authorized, false);
   assert.equal(result.body.settlement_feed_available, false);
