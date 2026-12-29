@@ -99,7 +99,7 @@ function placementsFor(c) {
 
 const PLACEMENT_SLOT_KEYS = Object.freeze({
   gmm_account_core: ['externally_verified_balance_separation', 'internal_rail_settlement_account', 'internal_routing'],
-  ledger_record: ['externally_verified_balance_separation', 'settlement_feed_ingestion', 'transaction_continuity', 'reconciliation'],
+  ledger_record: ['externally_verified_balance_separation', 'settlement_feed_ingestion', 'transaction_continuity', 'link_statement_feed'],
   workers_money_in: ['workers_money_in', 'fifteen_station_connection_state'],
   outbound_execution: ['outbound_execution', 'host_adapter_rail_slot'],
   welcome_pathway_out: ['funding_source_verification', 'host_adapter_rail_slot', 'outbound_execution'],
@@ -123,6 +123,12 @@ const PLACEMENT_SLOT_KEYS = Object.freeze({
   endpoint_recognition: ['destination_adapter_registry', 'autonomous_testing_verification'],
   readiness_propagation: ['status_registry', 'render_env_presence'],
 });
+
+const UNKNOWN_PLACEMENT_SLOT_KEYS = Object.values(PLACEMENT_SLOT_KEYS)
+  .flat().filter(key => !Object.hasOwn(ARCHITECTURE_SLOT_MAP, key));
+if (UNKNOWN_PLACEMENT_SLOT_KEYS.length) {
+  throw new Error(`CAPABILITY_120_UNKNOWN_ARCHITECTURE_SLOT_KEYS:${[...new Set(UNKNOWN_PLACEMENT_SLOT_KEYS)].join(',')}`);
+}
 
 function architectureIdsForPlacement(placement, capability) {
   const keys = PLACEMENT_SLOT_KEYS[placement.place];
