@@ -3107,6 +3107,16 @@ test('payout capability keeps PayPal destination-only and blocks bank send witho
   const before = srv._records().length;
   res = await fetch(base + '/v1/superwoman/payout-capability/send-out', {
     method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, amount_minor: 10000,
+      receiver_email: 'test@example.com',
+      idempotency_key: 'v25-payout-paypal-email-001' }) });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'DESTINATION_ADAPTER_NOT_REGISTERED');
+  assert.equal(checking.balance_minor, 500000);
+  assert.equal(welcome.balance_minor, 0);
+  assert.equal(srv._records().length, before);
+  res = await fetch(base + '/v1/superwoman/payout-capability/send-out', {
+    method: 'POST', headers: auth, body: JSON.stringify({
       superwoman_authorized: true, amount_minor: 100000,
       recipient_name: 'Test Recipient', routing_number: '011000015',
       account_number: '555444333', idempotency_key: 'v25-payout-bank-001' }) });
