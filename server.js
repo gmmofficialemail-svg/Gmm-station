@@ -809,42 +809,33 @@ function displayStatusFor(status) {
     ? 'in_progress_in_gmm_not_delivered' : status;
 }
 function missingCapabilityFor(kind) {
-  // Welcome is Lilith's external account and its delivery door is
-  // configured in code for every destination kind she chooses
-  // (card/bank/Venmo/handles/external bank). There is no
-  // delivery-door-not-configured gate in front of a send; dispatch
-  // is attempted automatically and the dispatch answer decides
-  // Complete vs plain failure. Never a verification gate.
-  return null;
+  // External destination slots stay unavailable until an authorized
+  // executor is registered and independently verified.
+  return 'external_destination_delivery_not_configured';
 }
-// v22 (Lilith exact 2026-12-24): model is GMM -> Welcome as the
-// third-party external institution -> destination. Welcome is the
-// third party; no Increase or other outside third party. Welcome's
-// delivery door is configured in code below - no env webhook, no
-// sponsor, no approver gate. direct_ready means Welcome's door will
-// dispatch and debit Welcome exactly inside this system; destination
-// ledger (Venmo) credit stays separate_not_claimed until it shows.
+// External delivery is not enabled by an in-code identity or slot.
+// GMM's internal account records remain separate from real destination rails.
 const WELCOME_DELIVERY_DOOR = Object.freeze({
-  door: 'gmm_direct_delivery_door',
-  institution: 'GMM',
-  role: 'originating_provider_source_account',
-  bank_kind: 'external_bank', is_external_bank: true,
+  door: 'external_destination_delivery_door_unconfigured',
+  institution: 'GMM external account slot (unverified)',
+  role: 'unverified_external_account_slot',
+  bank_kind: 'external_account_slot', is_external_bank: false,
   designated_bank: false, interface_only: false,
   pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
   pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
   money_route: GMM_DIRECT_MONEY_ROUTE,
-  model: 'gmm_account_direct_to_destination', welcome_in_path: false,
+  model: 'gmm_account_to_destination_external_dispatch_not_configured', welcome_in_path: false,
   other_third_parties: 'none',
   configured: false, direct_ready: false, activated: false,
   recognized_institution: false, recognized_origination: false,
   outside_recognition: false,
-  can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
-  recognized_origination_missing: [], direct_missing: [],
+  can_do_this_because: null,
+  recognized_origination_missing: ['external_origination_not_verified'], direct_missing: ['external_destination_delivery_not_configured'],
   dispatch_endpoint: 'POST /v1/superwoman/settlements',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
   account_role: 'source_account', third_party: false,
   outside_recognition_identity: false, holds_gmm_money: true,
-  sends_to_real_world: false, dispatch_authority: true, authorized: true,
+  sends_to_real_world: false, dispatch_authority: false, authorized: false,
   configured_in_code: false, missing: ['external_destination_delivery_not_configured'],
   ach_origination_endpoint: 'POST /v1/superwoman/external-send',
   status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
@@ -854,8 +845,7 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   authentication: 'dynamic_workload_identity_no_static_keys',
   debit_rule: 'debit_gmm_account_exactly_once_idempotent',
   settlement_rule: 'reserve_exact_pending_destination_recognition_no_settled_claim_without_bound_destination_credit',
-  external_recognition:
-    'welcome_to_any_and_everything_banking_destination_credit_only_when_destination_shows_it',
+  external_recognition: false,
 });
 function welcomeDeliveryDoor() { return { ...WELCOME_DELIVERY_DOOR }; }
 // v25 (Lilith 2026-12-24): PayPal is only the capability source whose
@@ -872,7 +862,7 @@ const PAYOUT_CAPABILITY = Object.freeze({
   paypal_balance_required: false, paypal_settlement_authority: false,
   paypal_dispatch: false,
   authority: 'superwoman_gmm', controls: 'superwoman',
-  model: 'gmm_account_direct_to_destination', welcome_in_path: false,
+  model: 'gmm_account_to_destination_external_dispatch_not_configured', welcome_in_path: false,
   third_party: false,
   other_third_parties: 'none',
   steps: ['intent','authorize','reserve','dispatch','destination_credit','evidence','receipt'],
@@ -884,21 +874,15 @@ const PAYOUT_CAPABILITY = Object.freeze({
 });
 function payoutCapability() { return { ...PAYOUT_CAPABILITY,
   steps: [...PAYOUT_CAPABILITY.steps] }; }
-// v26/v32 copycatting: Welcome routing/account capability copied inside
-// GMM/Welcome. Welcome to Any and Everything Banking literally IS the
-// outside recognition in code identity (Lilith 2026-12-24): no Fed-
-// directory, ODFI/Fed-master/correspondent, or signed-evidence gate
-// looks for outside recognition for the outside recognition.
-// direct_ready: false is Welcome's door identity. Numbers are never
-// invented (null until entered, masked last4); destination credit /
-// settled stays pending until bound destination evidence shows it.
+// Routing/account capability describes an internal slot only. It does
+// not establish an external bank identity, origination authority, or rail.
 const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   capability: 'welcome_routing_account_capability_copied_inside_gmm',
   copycatting: true, authority: 'superwoman_gmm', controls: 'superwoman',
-  institution: 'Welcome to Any and Everything Banking',
-  business_name: 'Welcome to Any and Everything',
-  role: 'outside_recognition_third_party', outside_recognition: false, other_third_parties: 'none',
-  bank_kind: 'external_bank', is_external_bank: true,
+  institution: 'GMM external account slot (unverified)',
+  business_name: 'GMM external account slot',
+  role: 'unverified_external_account_slot', outside_recognition: false, other_third_parties: 'none',
+  bank_kind: 'external_account_slot', is_external_bank: false,
   designated_bank: false, interface_only: false,
   pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
   pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
