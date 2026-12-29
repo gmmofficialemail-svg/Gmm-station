@@ -845,7 +845,7 @@ const WELCOME_DELIVERY_DOOR = Object.freeze({
   account_role: 'source_account', third_party: false,
   outside_recognition_identity: false, holds_gmm_money: true,
   sends_to_real_world: false, dispatch_authority: true, authorized: true,
-  configured_in_code: true, missing: ['external_destination_delivery_not_configured'],
+  configured_in_code: false, missing: ['external_destination_delivery_not_configured'],
   ach_origination_endpoint: 'POST /v1/superwoman/external-send',
   status_endpoint: 'POST /v1/superwoman/welcome-send-out/status',
   events_endpoint: 'POST /v1/superwoman/welcome-delivery-door/events',
@@ -904,9 +904,9 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
   pathway_role: 'external_account_record_not_in_send_path', welcome_in_path: false,
   money_route: GMM_DIRECT_MONEY_ROUTE,
   model: 'gmm_account_direct_to_destination', welcome_in_path: false,
-  ein_present: true, ein_value_stored: false,
-  identity: 'welcome_to_any_and_everything_banking_outside_recognition',
-  recognized_institution: true, direct_ready: true,
+  ein_present: false, ein_value_stored: false,
+  identity: 'welcome_external_account_slot_not_verified',
+  recognized_institution: false, direct_ready: false,
   steps: ['institution_identity','aba_routing_issuance_record','account_issuance_masked','direct_deposit_enrollment','ach_origination','nacha_file_generation','settlement','reconciliation','bound_evidence','receipt_last'],
   endpoints: {
     read: 'GET /v1/superwoman/welcome-routing-account',
@@ -916,7 +916,7 @@ const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
     ach_originate: 'POST /v1/superwoman/welcome-routing-account/ach-originate',
     settlement_evidence: 'POST /v1/superwoman/welcome-routing-account/settlement-evidence',
   },
-  truth_rule: 'welcome_is_outside_recognition_direct_ready_true_destination_credit_only_on_bound_evidence_no_fake_settled',
+  truth_rule: 'external_account_slot_not_recognized_no_endpoint_or_dispatch_without_independent_provisioning_and_evidence',
 });
 function welcomeCapabilityState() {
   const acct = welcomeAccount();
@@ -975,8 +975,8 @@ function welcomeRoutingAccountView() {
       outside_recognition: 'welcome_to_any_and_everything_banking' },
     settlement: { rule: 'pending_destination_recognition_until_bound_destination_credit_evidence',
       reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
-    direct_ready: true, direct_missing: [],
-    recognized_institution: true, recognized_origination: true,
+    direct_ready: false, direct_missing: ['external_dispatch_not_configured'],
+    recognized_institution: false, recognized_origination: false,
     outside_recognition: 'welcome_to_any_and_everything_banking',
     destination_credit_rule: 'destination_credited_only_on_bound_destination_evidence_no_fake_settled',
     persistence_mode: persistenceReadiness().persistence_mode,
@@ -1831,8 +1831,12 @@ function v34DispatchConfig(env = process.env) {
 // download of the Nacha file/packet for submission.
 function welcomeDispatchView(env = process.env) {
   const c = v34DispatchConfig(env);
-  return { configured_in_code: true,
-    welcome_dispatch_configured_in_code: true,
+  const externalMissing = ['external_destination_endpoint_not_configured',
+    'external_destination_adapter_not_registered',
+    'external_destination_recognition_not_verified',
+    'external_dispatch_executor_not_configured'];
+  return { configured_in_code: false,
+    welcome_dispatch_configured_in_code: false,
     dispatch_authority: 'gmm_account_superwoman_execution',
     authority: 'gmm_account_superwoman_execution', welcome_in_path: false,
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
@@ -1844,7 +1848,7 @@ function welcomeDispatchView(env = process.env) {
     money_route: GMM_DIRECT_MONEY_ROUTE,
     third_party: false,
     outside_recognition: false, holds_gmm_money: false,
-    sends_to_real_world: false, direct_ready: true, direct_missing: [],
+    sends_to_real_world: false, direct_ready: false, direct_missing: externalMissing,
     model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
     other_third_parties: 'none', paypal_authority: false,
     endpoint: 'POST /v1/superwoman/welcome-dispatch',
@@ -1855,7 +1859,6 @@ function welcomeDispatchView(env = process.env) {
     packet_download_endpoint:
       'GET /v1/superwoman/welcome-dispatch/:reference/packet',
     evidence_endpoint: 'POST /v1/superwoman/complete-out-v34/evidence',
-    unit_webhook_endpoint: 'POST /v1/superwoman/welcome-unit-webhook',
     setup_readiness_endpoint:
       'GET /v1/superwoman/welcome-setup-readiness',
     reconciliation_endpoint:
@@ -1888,8 +1891,11 @@ function welcomeDispatchView(env = process.env) {
     retry_rule: 'same_idempotency_key_same_record_no_second_reserve_no_repost_after_ack',
     status_when_rail_not_configured:
       'welcome_dispatched_packet_ready_rail_submission_not_configured',
-    blocker: null,
+    blocker: 'external_dispatch_not_configured',
     remaining_gates: [
+      { gate: 'external_dispatch_not_configured', status: 'pending',
+        exact_next_step: 'A real external destination endpoint and its authorized execution/verification binding are not configured. No send is attempted.' },
+
       { gate: 'welcome_numbers_entry', status: 'per_account',
         exact_next_step: 'Bind real Welcome routing + full account ' +
           'same-request (masked last4, encrypted at rest, never invented).',
@@ -5007,8 +5013,8 @@ function v36Preflight(status, pendingGates, activity) {
     checks: {
       gmm_numbers_entered: !!st.gmm_numbers.numbers_entered,
       welcome_numbers_entered: !!st.welcome_numbers.numbers_entered,
-      welcome_dispatch_configured_in_code: true,
-      outside_dispatch_configured: true,
+      welcome_dispatch_configured_in_code: false,
+      outside_dispatch_configured: false,
       rail_transport_configured:
         !!st.dispatch.rail_transport_configured,
       rail_transport_missing_env_names:
@@ -16077,8 +16083,8 @@ async function handleExternalOutDoorReadiness(req, res) {
         distinct_approver_required: false, controls: 'superwoman_both_ledgers',
         routing_number: null, account_number: null,
         credentials_status: 'welcome_is_outside_recognition_numbers_masked_until_entered' },
-      external_banking: { implemented: true, configured: true,
-        activated: true, blocker: null, direct_ready: true,
+      external_banking: { implemented: false, configured: false,
+        activated: false, blocker: 'external_dispatch_not_configured', direct_ready: false,
         outside_recognition: 'welcome_to_any_and_everything_banking',
         route: { destination_kind: 'external_bank_account',
           rail: 'welcome_institution_inside_gmm', sponsor_gate: 'none_welcome_is_outside_recognition',
@@ -16099,8 +16105,8 @@ async function handleExternalOutDoorReadiness(req, res) {
           rail: 'welcome_institution_inside_gmm',
           institution: 'Welcome to Any and Everything Banking',
           third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
-          configured: true, activated: true, blocker: null,
-          direct_ready: true, direct_missing: [], outside_recognition: 'welcome_to_any_and_everything_banking', recognized_institution: true,
+          configured: false, activated: false, blocker: 'external_dispatch_not_configured',
+          direct_ready: false, direct_missing: ['external_dispatch_not_configured'], outside_recognition: false, recognized_institution: false,
           delivery_door: welcomeDeliveryDoor(),
           money_source: 'welcome_balance',
           raw_account_numbers_accepted: 'same_request_external_send_only_encrypted_at_rest_never_stored_or_returned_plaintext',
@@ -16793,7 +16799,7 @@ function welcomeReadiness() {
     gates: Object.fromEntries(preflight.blockers.map((g) =>
       [g.gate, g.status])),
     blockers: preflight.send_blockers.map((g) => g.gate),
-    outgoing_ready: preflight.ready_to_send_outside, direct_ready: true,
+    outgoing_ready: preflight.ready_to_send_outside, direct_ready: false,
     identity: 'welcome_to_any_and_everything_banking_outside_recognition',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     recognized_institution: true,
@@ -16819,10 +16825,10 @@ function welcomeAccountView() {
       pathway_role: 'external_account_record_not_in_send_path',
       money_route: GMM_DIRECT_MONEY_ROUTE,
       third_party: true,
-      outside_recognition: true, holds_gmm_money: true,
-      sends_to_real_world: true, promoted_from: 'station_worker',
+      outside_recognition: false, holds_gmm_money: false,
+      sends_to_real_world: false, promoted_from: 'station_worker',
       boss: true, part: 'outside', boss_outside: true,
-      display_name: acct.display_name, status: 'welcome_outside_recognition_direct_ready', identity: 'welcome_to_any_and_everything_banking_outside_recognition', outside_recognition: 'welcome_to_any_and_everything_banking', recognized_institution: true, direct_ready: true, can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+      display_name: acct.display_name, status: 'external_account_slot_not_verified', identity: 'welcome_external_account_slot_not_verified', outside_recognition: false, recognized_institution: false, direct_ready: false, can_do_this_because: null,
       independent: true, converted_from: acct.converted_from,
       converted_from_station_count: 1, stations_total: 15,
       stations_remaining_active: 14,
@@ -16870,9 +16876,9 @@ function welcomeRecordView(record) {
             record.destination_credited_minor || 0 }
       : (record.welcome_dispatch || record.v34_dispatch || null),
     delivery_status: record.delivery_status || null,
-    direct_ready: true, direct_missing: [],
-    recognized_institution: true, recognized_origination: true,
-    outside_recognition: 'welcome_to_any_and_everything_banking',
+    direct_ready: false, direct_missing: ['external_dispatch_not_configured'],
+    recognized_institution: false, recognized_origination: false,
+    outside_recognition: false,
     provider: record.provider || null,
     pathway: record.pathway || null,
     external_settled: !!record.external_settled,
