@@ -14967,8 +14967,8 @@ function handlePayoutCapabilityReadiness(req,res){
     paypal:{role:'capability_source_reference_only',partnership:false,
       approval_required:false,balance_required:false,
       settlement_authority:false,dispatch:false},
-    delivery_door:welcomeDeliveryDoor(),direct_ready:true,direct_missing:[],
-    outside_recognition:'welcome_to_any_and_everything_banking',recognized_institution:true,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+    delivery_door:welcomeDeliveryDoor(),direct_ready:false,direct_missing:['external_dispatch_not_configured'],
+    outside_recognition:false,recognized_institution:false,can_do_this_because:null,
     external_settled:false,values_exposed:false});
 }
 function payoutRecordView(record){
@@ -16087,7 +16087,7 @@ async function handleExternalOutDoorReadiness(req, res) {
       architecture_03: 'no_static_keys_dynamic_workload_identity_short_lived_secret_retrieval',
       static_keys: false, money_source: 'gmm_balance',
       institution: { name: 'Welcome to Any and Everything Banking',
-        inside_gmm: true, third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
+        inside_gmm: true, third_party: false, outside_recognition: false, other_third_parties: 'none', sponsor_required: false,
         distinct_approver_required: false, controls: 'superwoman_both_ledgers',
         routing_number: null, account_number: null,
         credentials_status: 'welcome_is_outside_recognition_numbers_masked_until_entered' },
@@ -16112,7 +16112,7 @@ async function handleExternalOutDoorReadiness(req, res) {
         external_bank_account: { implemented: true, validation: true,
           rail: 'welcome_institution_inside_gmm',
           institution: 'Welcome to Any and Everything Banking',
-          third_party: 'welcome_to_any_and_everything_banking', other_third_parties: 'none', sponsor_required: false,
+          third_party: false, other_third_parties: 'none', sponsor_required: false,
           configured: false, activated: false, blocker: 'external_dispatch_not_configured',
           direct_ready: false, direct_missing: ['external_dispatch_not_configured'], outside_recognition: false, recognized_institution: false,
           delivery_door: welcomeDeliveryDoor(),
