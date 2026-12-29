@@ -954,12 +954,12 @@ function welcomeRoutingAccountView() {
     institution_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
       institution: WELCOME_ROUTING_ACCOUNT_CAPABILITY.institution,
       business_name: WELCOME_ROUTING_ACCOUNT_CAPABILITY.business_name,
-      identity: 'welcome_to_any_and_everything_banking_outside_recognition',
-      role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
-      ein_present: true, ein_value_stored: false,
+      identity: 'external_account_slot_not_verified',
+      role: 'external_account_slot_not_verified', outside_recognition: false, other_third_parties: 'none',
+      ein_present: false, ein_value_stored: false,
       recognized_institution: false, direct_ready: false,
-      can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because },
-    can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
+      can_do_this_because: null },
+    can_do_this_because: null,
     aba_routing_issuance: { ...st.aba_routing_issuance, routing_number: null,
       outside_recognition: 'welcome_to_any_and_everything_banking' },
     account_issuance: { ...st.account_issuance, account_number: 'masked_last4_only',
@@ -977,7 +977,7 @@ function welcomeRoutingAccountView() {
       reconciliation: 'balanced_journal_debits_equal_credits_receipt_last' },
     direct_ready: false, direct_missing: ['external_dispatch_not_configured'],
     recognized_institution: false, recognized_origination: false,
-    outside_recognition: 'welcome_to_any_and_everything_banking',
+    outside_recognition: false,
     destination_credit_rule: 'destination_credited_only_on_bound_destination_evidence_no_fake_settled',
     persistence_mode: persistenceReadiness().persistence_mode,
     persistence: persistenceReadiness(),
@@ -1463,7 +1463,29 @@ function v27View() {
 }
 function v27MessageHash(cap,amount,ref){const body=cap==='rtp'||cap==='fednow'?`<pacs.008><Amt>${amount}</Amt><Ref>${ref}</Ref></pacs.008>`:cap==='wires'?`{1500}FEDWIRE ${amount} ${ref}`:cap==='checks'?`CHECK-IMAGE ${amount} ${ref}`:`${cap} ${amount} ${ref}`;return crypto.createHash('sha256').update(body).digest('hex');}
 async function handleV27Read(req,res){if(!authorize(req,res))return;return sendJson(res,200,v27View());}
-async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',bank_kind:'external_bank',is_external_bank:true,designated_bank:false,interface_only:false,pathway:'external_account_record',pathway_out:false,in_pathway_out:false,pathway_role:'external_account_record_not_in_send_path',money_route:GMM_DIRECT_MONEY_ROUTE,welcome_in_path:false,part:'outside',person:'man',boss:true,outside_recognition:true,holds_gmm_money:false,sends_to_real_world:false,dispatch_authority:false,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
+async function handleWelcomeExternalBank(req, res) {
+  if (!authorize(req, res)) return;
+  const v = v27View();
+  const by_category = {};
+  for (const [k, m] of Object.entries(v.modules))
+    (by_category[m.category || 'banking'] ??= []).push(k);
+  return sendJson(res, 200, { ...v,
+    external_bank: { name: 'GMM external account slot (unverified)',
+      bank_kind: 'external_account_slot', is_external_bank: false,
+      designated_bank: false, interface_only: true,
+      pathway: 'external_account_record', pathway_out: false,
+      in_pathway_out: false,
+      pathway_role: 'external_account_record_not_in_send_path',
+      money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+      part: 'outside', person: null, boss: false,
+      outside_recognition: false, holds_gmm_money: false,
+      sends_to_real_world: false, dispatch_authority: false,
+      can_do_this_because: null,
+      all_outside_external_bank_functions: Object.keys(V27_MODULES),
+      by_category,
+      initiate: 'POST /v1/superwoman/capabilities-v27/initiate',
+      truth_rule: 'capability_catalog_only_external_account_slot_unverified_no_dispatch' } });
+}
 async function handleV27Phone(req,res){if(!authorize(req,res))return;return sendJson(res,200,{build:BUILD,phone_client:{manifest_version:27,min_build_past:1042,installed_claimed:false,screens:Object.keys(V27_MODULES),masked_fields:['routing_last4','account_last4','card_last4'],same_request_destination:true,full_numbers_in_chat:false,status_poll:'POST /v1/superwoman/capabilities-v27/status'}});}
 async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
