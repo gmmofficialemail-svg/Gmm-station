@@ -149,9 +149,9 @@ test('host adapters: every gate fails closed without a sponsorship record', asyn
   assert.equal(readiness.settlementFeedAvailable, false);
   assert.equal(readiness.sponsorApprovalActive, false);
   assert.doesNotMatch(readiness.detail, /backend config missing: GMM_SPONSORSHIP_JSON|GMM_SETTLEMENT_ACCOUNT_ID|GMM_WEBHOOK_SECRET/);
-  assert.equal(readiness.ready, true); // no recognized external delivery door is registered
+  assert.equal(readiness.ready, false); // no recognized external delivery door is registered
   assert.equal(readiness.outgoingMode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.directReady, true);
+  assert.equal(readiness.directReady, false);
 });
 
 test('recipient verification fails closed without an independent institution verifier', async () => {
@@ -197,7 +197,8 @@ test('production factory accepts the fail-closed shapes and still reports not re
     ownerPasswordHash: OWNER_HASH
   });
   const readiness = await runtime.readiness();
-  assert.equal(readiness.ready, true);
+  assert.equal(readiness.ready, false);
+  assert.equal(readiness.directReady, false);
   assert.equal(readiness.bankingRailAuthorized, false);
   assert.equal(readiness.settlementFeedAvailable, false);
 
