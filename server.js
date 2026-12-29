@@ -16138,10 +16138,6 @@ async function handleExternalOutDoorReadiness(req, res) {
 }
 async function handleExternalSend(req, res) {
   if (!authorize(req, res)) return;
-  const requestedKind = normalizeKind((req.body && (req.body.destination_kind || req.body.kind)) || '');
-  if (requestedKind === 'paypal_email' || requestedKind === 'paypal')
-    return sendJson(res, 409, { error: 'DESTINATION_ADAPTER_NOT_REGISTERED',
-      message: 'PayPal is a destination reference only. No PayPal API, processor, or funding connection is authorized; no money moved.' });
   let body;
   try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
@@ -16149,6 +16145,9 @@ async function handleExternalSend(req, res) {
   const amountMinor = body.amount_minor;
   const recipientName = String(body.recipient_name || '').trim().slice(0, 120);
   const kindRaw = String(body.destination_kind || body.route || '').trim().toLowerCase();
+  if (['paypal_email','paypal','external_paypal'].includes(kindRaw))
+    return sendJson(res, 409, { error: 'DESTINATION_ADAPTER_NOT_REGISTERED',
+      message: 'PayPal is a destination reference only. No PayPal API, processor, or funding connection is authorized; no money moved.' });
   const kind = ['paypal_email','paypal','external_paypal'].includes(kindRaw)
     ? 'paypal_email'
     : ['venmo_handle','venmo','external_venmo'].includes(kindRaw)
