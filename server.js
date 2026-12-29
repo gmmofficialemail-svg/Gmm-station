@@ -1295,7 +1295,11 @@ async function handleV27Initiate(req,res){if(!authorize(req,res))return;let body
  records.push(record);if(mod.money_out){await submitWelcomeDispatchRail(record,{destRouting:routing,destAccount:account,recipientName:String(body.recipient_name||'Recipient'),accountType:'checking',destKind:'external_bank_account',via:'v27_'+cap});if(record.welcome_dispatch&&record.welcome_dispatch.submitted)record.status='submitted_pending_destination_credit';}const st=v27State();st.notifications.push({record_id:id,channel:'pending_channel_confirmation',status:'queued_not_delivered',at:now});saveRecords();return sendJson(res,200,v27RecordView(record));}
 function v27RecordView(r){return{build:BUILD,id:r.id,capability:r.capability,status:r.status,amount_minor:r.amount_minor,reference:r.reference,external_settled:r.external_settled,settled_at:r.settled_at,destination_credited_minor:r.destination_credited_minor,destination:r.destination,card:r.card||null,message:r.message,evidence_required:r.evidence_required,journal:r.journal,receipt:r.receipt,welcome_balance_after_minor:r.welcome_balance_after_minor,note:r.message_text,...(r.capability?v38CapabilityRoute(r.capability):{}),welcome_dispatch:r.welcome_dispatch||null,dispatch:r.welcome_dispatch||null,submitted:!!(r.welcome_dispatch&&r.welcome_dispatch.submitted)};}
 async function handleV27Status(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}const r=records.find(x=>(body.record_id&&x.id===body.record_id)||(body.reference&&x.reference===body.reference));if(!r)return sendJson(res,404,{error:'RECORD_NOT_FOUND'});return sendJson(res,200,v27RecordView(r));}
-async function handleV27Evidence(req,res){if(!authorize(req,res))return;let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
+async function handleV27Evidence(req,res){if(!authorize(req,res))return;
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+      applied: false, external_settled: false, destination_credited_minor: 0,
+      message: 'No independent external verifier is configured. No in-app signature or typed reference can settle or credit funds.' });let body;try{body=JSON.parse(await readBody(req)||'{}');}catch{return sendJson(res,400,{error:'INVALID_JSON'});}
  if(body.superwoman_authorized!==true)return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
  const eventId=String(body.event_id||'').trim(),type=String(body.type||'').trim();
  if(!eventId||!['settled','failed','verified'].includes(type))return sendJson(res,422,{error:'EVENT_TYPE_REQUIRED'});
@@ -15076,6 +15080,10 @@ async function handlePayoutCapabilityStatus(req,res){
 // destinations also require account last4 (welcome door events rule).
 async function handlePayoutCapabilityEvidence(req,res){
   if(!authorize(req,res))return;
+  if (!evidenceObjectGateView().welcome_evidence_approver_url_configured)
+    return sendJson(res, 409, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+      applied: false, external_settled: false, destination_credited_minor: 0,
+      message: 'No independent external verifier is configured. No in-app signature or typed reference can settle or credit funds.' });
   const body=await readJsonBody(req,res);if(!body)return;
   if(body.superwoman_authorized!==true)
     return sendJson(res,422,{error:'SUPERWOMAN_AUTHORIZATION_REQUIRED'});
