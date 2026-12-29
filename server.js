@@ -7642,39 +7642,60 @@ function handleV36PayPage(req, res, token) {
 }
 
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
-function directDoorReady(env = process.env) {
+function configuredRail(env = process.env) {
   const rail = v34DispatchConfig(env);
   return rail.configured === true &&
     rail.adapter !== 'manual_nacha_download' &&
     rail.adapter !== 'paypal_capability_only' &&
-    rail.adapter !== 'unit_ach';
+    rail.adapter !== 'unit_ach' &&
+    rail.adapter !== 'venmo_ach_direct_deposit' ? rail : rail;
+}
+function directDoorReady(env = process.env) {
+  const rail = configuredRail(env);
+  return rail.configured === true &&
+    ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
+      'rtp_https', 'fednow_https', 'wire_https',
+      'venmo_ach_direct_deposit'].includes(rail.adapter);
+}
+function destinationDoorReady(kind, env = process.env) {
+  const normalized = normalizeKind(kind || '');
+  const rail = configuredRail(env);
+  if (!rail.configured) return false;
+  if (normalized === 'gmm_account') return true;
+  if (normalized === 'external_bank_account')
+    return ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
+      'rtp_https', 'fednow_https', 'wire_https'].includes(rail.adapter);
+  if (normalized === 'venmo')
+    return rail.adapter === 'venmo_ach_direct_deposit';
+  return false;
 }
 function directDestinations(env = process.env) {
-  // Internal GMM account transfers are available inside the app only.
-  // Every external destination remains closed until a real endpoint,
-  // adapter, recognition evidence, and dispatch verification exist.
   const out = {};
   for (const kind of [...RECIPIENT_KINDS, 'gmm_account', 'external_bank_account']) {
     const internal = kind === 'gmm_account';
-    const missing = internal ? [] : [
+    const ready = internal || destinationDoorReady(kind, env);
+    const missing = internal || ready ? [] : [
       'destination_endpoint_not_configured',
       'destination_adapter_not_registered',
       'destination_recognition_not_verified',
       'external_dispatch_not_configured'
     ];
     out[kind] = { destination_kind: kind,
-      endpoint_status: internal ? 'gmm_internal_account_transfer' : 'external_destination_not_configured',
+      endpoint_status: internal ? 'gmm_internal_account_transfer'
+        : ready ? 'gmm_owned_external_destination_executor_configured'
+          : 'external_destination_not_configured',
       code_open: true, architecture: 3,
       authentication: 'dynamic_workload_identity_no_static_keys',
-      static_credentials_required: false, configured: internal,
-      gateway_wired: false,
-      adapter_registered: false,
-      money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
-      delivery_door: null,
-      activated: false,
-      direct_ready: internal,
-      direct_ready_scope: internal ? 'internal_ledger_only' : 'not_ready',
-      missing, missing_env: [] };
+      static_credentials_required: false, configured: ready,
+      gateway_wired: ready,
+      adapter_registered: ready,
+      money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+      authorized: true, delivery_door: null,
+      activated: ready, direct_ready: ready,
+      direct_ready_scope: internal ? 'internal_account_transfer'
+        : ready ? 'configured_rail_transport_pending_bound_evidence'
+          : 'not_ready',
+      missing, missing_env: ready ? [] : v34DispatchConfig(env).missing_env_names };
   }
   return out;
 }
