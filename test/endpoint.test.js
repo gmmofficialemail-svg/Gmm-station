@@ -3080,82 +3080,41 @@ test('PayPal destination email does not create a payout record', async () => {
   assert.equal(srv._records().length, before);
 });
 
-test('v25 payout capability inside: PayPal authority removed, GMM->Welcome->bank destination', async () => {
+test('payout capability keeps PayPal destination-only and blocks bank send without rail', async () => {
   const srv = require('../server.js');
   const coll = srv._collections();
   const checking = coll.accounts.find((x) => x.id === 'checking');
   checking.balance_minor = 500000;
-  const welcome = coll.accounts.find((x) =>
-    x.id === 'welcome-any-and-everything-banking-account');
+  const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
   assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
-  let res = await fetch(base + '/v1/superwoman/payout-capability',
-    { headers: auth });
-  let j = await res.json();
+  let res = await fetch(base + '/v1/superwoman/payout-capability', { headers: auth });
+  const j = await res.json();
   assert.equal(j.payout_capability.paypal_role, 'capability_source_reference_only');
   assert.equal(j.payout_capability.paypal_partnership, false);
   assert.equal(j.payout_capability.paypal_approval_required, false);
   assert.equal(j.payout_capability.paypal_balance_required, false);
   assert.equal(j.payout_capability.paypal_settlement_authority, false);
-  assert.equal(j.payout_capability.third_party,
-    'welcome_to_any_and_everything_banking');
-  // Legacy PayPal authority routes are gone (410), nothing dispatched.
-  for (const path of ['/v1/superwoman/paypal-settlement',
-      '/v1/superwoman/paypal-send', '/v1/superwoman/paypal-status']) {
-    res = await fetch(base + path, { method: 'POST', headers: auth,
+  assert.equal(j.payout_capability.third_party, false);
+  for (const route of ['/v1/superwoman/paypal-settlement',
+    '/v1/superwoman/paypal-send', '/v1/superwoman/paypal-status']) {
+    res = await fetch(base + route, { method: 'POST', headers: auth,
       body: JSON.stringify({ superwoman_authorized: true }) });
     assert.equal(res.status, 410);
     assert.equal((await res.json()).error, 'PAYPAL_AUTHORITY_REMOVED');
   }
-  // Bank destination: GMM -> Welcome -> destination clearing, pending.
-  const send = { superwoman_authorized: true, amount_minor: 100000,
-    recipient_name: 'Test Recipient', routing_number: '011000015',
-    account_number: '555444333', idempotency_key: 'v25-payout-bank-001' };
-  res = await fetch(base + '/v1/superwoman/payout-capability/send-out',
-    { method: 'POST', headers: auth, body: JSON.stringify(send) });
-  assert.equal(res.status, 200); j = await res.json();
-  assert.equal(j.status, 'ready');
-  assert.equal(j.external_settled, false); assert.equal(j.settled_at, null);
-  assert.equal(j.destination_credited_minor, 0);
-  assert.equal(j.payout_capability.authority, 'superwoman_gmm');
-  assert.equal(j.money_route, 'gmm_account_to_destination');
-  assert.equal(checking.balance_minor, 400000);
+  const before = srv._records().length;
+  res = await fetch(base + '/v1/superwoman/payout-capability/send-out', {
+    method: 'POST', headers: auth, body: JSON.stringify({
+      superwoman_authorized: true, amount_minor: 100000,
+      recipient_name: 'Test Recipient', routing_number: '011000015',
+      account_number: '555444333', idempotency_key: 'v25-payout-bank-001' }) });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(checking.balance_minor, 500000);
   assert.equal(welcome.balance_minor, 0);
-  assert.ok(!JSON.stringify(j).includes('555444333'));
-  // Replay: no second GMM debit.
-  res = await fetch(base + '/v1/superwoman/payout-capability/send-out',
-    { method: 'POST', headers: auth, body: JSON.stringify(send) });
-  assert.equal(res.status, 200);
-  assert.equal(checking.balance_minor, 400000);
-  // Status + bound evidence (amount + last4 + reference) settles.
-  res = await fetch(base + '/v1/superwoman/payout-capability/status',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      idempotency_key: 'v25-payout-bank-001' }) });
-  assert.equal((await res.json()).status, 'ready');
-  res = await fetch(base + '/v1/superwoman/payout-capability/evidence',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, idempotency_key: 'v25-payout-bank-001',
-      event_id: 'v25-bank-ev-0', amount_minor: 100000,
-      account_last4: '9999', destination_reference: 'bank-credit-1' }) });
-  assert.equal(res.status, 422);
-  res = await fetch(base + '/v1/superwoman/payout-capability/evidence',
-    { method: 'POST', headers: auth, body: JSON.stringify({
-      superwoman_authorized: true, idempotency_key: 'v25-payout-bank-001',
-      event_id: 'v25-bank-ev-1', amount_minor: 100000,
-      account_last4: '4333', destination_reference: 'bank-credit-1',
-      evidence_object: signEvidence({ gate: 'destination_credit',
-        subject_id: j.id, amount_minor: 100000, account_last4: '4333',
-        evidence_reference: 'bank-credit-1' }) }) });
-  // Step 5: not submitted to a rail yet, signed evidence alone
-  // cannot settle a packet-ready bank payout.
-  assert.equal(res.status, 409); j = await res.json();
-  assert.equal(j.error, 'EVIDENCE_BEFORE_RAIL_SUBMISSION');
-  assert.equal(j.status, 'ready');
-  assert.equal(j.external_settled, false);
-  assert.equal(j.destination_credited_minor, 0);
-  const stored = fs.readFileSync(process.env.GMM_STATION_DATA_FILE, 'utf8');
-  assert.ok(!stored.includes('555444333'));
+  assert.equal(srv._records().length, before);
 });
 
 test('v32 external account slot stays unverified until a real executor exists', async () => {
