@@ -41,7 +41,7 @@ const { createSuperwomanApiAdapter } = require('./superwoman-api-adapter.js');
 const { cleanProfile, cardDetailsView, revealCardDetails } = require('./card-details.js');
 const { resolveWelcomeRail, welcomeRailView, buildRailSubmission,
   isOwnStationRailUrl, isOwnServiceUrl,
-  externalOriginationView,
+  externalOriginationView, signWorkloadAssertion,
   validateRailAck, nachaCompanyIdGate, submitUnitAchPayment,
   getUnitPayment, mapUnitPaymentStatus, verifyUnitWebhookSignature,
   parseUnitWebhookEvents, submitSftpNacha } =
@@ -2597,24 +2597,23 @@ function carrierOutgoingRailReadiness() {
 function carrierOutgoingRailConnector() {
   const url = String(process.env
     .GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL || '').trim();
-  const bearer = String(process.env
-    .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim();
-  const signingKey = String(process.env
-    .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim();
-  if (!url || isOwnServiceUrl(url, process.env) ||
-      (!bearer && !signingKey)) return null;
+  if (!url || isOwnServiceUrl(url, process.env)) return null;
   const call = async (action, payload) => {
     await assertPublicHttpsUrl(url);
     const body = JSON.stringify({ action, ...payload });
-    const headers = { 'Content-Type': 'application/json' };
-    if (bearer) headers.Authorization = 'Bearer ' + bearer;
-    if (signingKey) {
-      const ts = new Date().toISOString();
-      headers['x-gmm-dispatch-timestamp'] = ts;
-      headers['x-gmm-dispatch-signature'] = 'sha256=' +
-        crypto.createHmac('sha256', signingKey)
-          .update(ts + '.' + body).digest('hex');
-    }
+    // Fresh, short-lived Ed25519 workload assertion for every
+    // request. No bearer token, HMAC key, API key, or static
+    // credential is read or required by this connector.
+    const identityHeaders = signWorkloadAssertion({
+      audience: url,
+      adapter: 'gmm_carrier_outgoing_rail',
+      reference: action,
+      payload: body,
+      path: url,
+      now: new Date(),
+    });
+    const headers = { 'Content-Type': 'application/json',
+      ...identityHeaders };
     const resp = await fetchKeepAlive(url, { method: 'POST',
       headers, body, timeoutMs: 15000 });
     let json = null;
@@ -2675,12 +2674,6 @@ function carrierOutgoingRailMissing() {
   const missing = [];
   if (!endpoint || isOwnServiceUrl(endpoint, process.env))
     missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
-  if (!String(process.env
-      .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim() &&
-      !String(process.env
-      .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim())
-    missing.push('GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN',
-      'GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY');
   if (!String(process.env
       .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim())
     missing.push('GMM_CARRIER_OUTGOING_RAIL_INSTITUTION');
@@ -2815,12 +2808,6 @@ async function handleCarrierOutgoingRail(req, res, rawPath) {
     const missing = [];
     if (!endpoint || isOwnServiceUrl(endpoint, process.env))
       missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
-    if (!String(process.env
-        .GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN || '').trim() &&
-        !String(process.env
-        .GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY || '').trim())
-      missing.push('GMM_CARRIER_OUTGOING_RAIL_BEARER_TOKEN',
-        'GMM_CARRIER_OUTGOING_RAIL_SIGNING_KEY');
     return sendJson(res, 409, { build: BUILD,
       error: 'NO_AUTHORIZED_INSTITUTION_CONNECTOR',
       missing_env_names: missing,
