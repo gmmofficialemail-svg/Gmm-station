@@ -14620,15 +14620,14 @@ function outgoingPreflight(body, preset = {}) {
   }
   const problems = recipientProblems(recipientWhole);
   if (problems.length) blockers.push('recipient_incomplete:' + problems.join(','));
-  const apiConfigured = true; // Direct GMM/Superwoman path configured in code; Welcome not in path
-  let mode = 'superwoman_api';
+  const apiConfigured = false; // No production external executor is registered.
+  const externalDispatchReady = directDoorReady();
+  let mode = 'none';
+  if (!externalDispatchReady)
+    blockers.push('external_dispatch_not_configured');
   if (apiConfigured) {
     mode = 'superwoman_api';
     if (!isPublicHttpsUrl(SUPERWOMAN_API_BASE_URL)) blockers.push('api_base_not_public_https');
-    const sourceRouting = String(body.source_gmm_routing_code ||
-      body.source?.gmm_routing_code || body.source?.routing_code ||
-      process.env.GMM_SOURCE_ROUTING_CODE || '').trim();
-    // GMM source account is configured in code; routing code is records.
   }
   const fundingRail = fundingRailVerification();
   // No funding-verification, sponsor-facility, supported-destination
@@ -14663,13 +14662,13 @@ function outgoingPreflight(body, preset = {}) {
   return { ready: blockers.length === 0, identity: 'proven', mode,
     money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false, authorized: true,
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
-    outgoing_mode: outgoingMode(), external_provider_in_code: true,
-    endpoint_status: 'direct_gmm_to_' + (destKind || 'destination'),
-    direct_ready: directDoorReady(),
+    outgoing_mode: outgoingMode(), external_provider_in_code: false,
+    endpoint_status: 'external_destination_not_configured',
+    direct_ready: false,
     destinations: directDestinations(),
     architectures_total: 31,
-    outgoing_configured: outgoingConfigured(),
-    dispatch_attemptable: true, dispatch_first: true,
+    outgoing_configured: false,
+    dispatch_attemptable: false, dispatch_first: false,
     settlement_in_front_of_dispatch: false, blockers, warnings,
     recipient_complete: problems.length === 0, missing: problems,
     fee_minor: Number.isSafeInteger(body.amount_minor) && body.amount_minor > 0
@@ -14731,6 +14730,9 @@ async function handlePreflight(req, res, preset = {}) {
 // ---------- routes ----------
 async function handleCreate(req, res, preset = {}) {
   if (!authorize(req, res)) return;
+  if (!directDoorReady()) return sendJson(res, 409, {
+    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+    message: 'No authorized external destination executor is configured. No record was reserved and no money moved.' });
   let body;
   try { body = JSON.parse(await readBody(req)); }
   catch (e) {
@@ -14855,6 +14857,9 @@ async function handleStatus(req, res, id, verify) {
 }
 async function handleResume(req, res, id) {
   if (!authorize(req, res)) return;
+  if (!directDoorReady()) return sendJson(res, 409, {
+    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+    message: 'No authorized external destination executor is configured. Existing transfer state is unchanged.' });
   const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
   ensureExecutionCommandId(record);
