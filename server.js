@@ -2276,15 +2276,13 @@ function welcomeDispatchConflict(record, { amountMinor,
 // default manual path is not blocked: it reserves packet-ready
 // and truthfully reports not submitted.
 function welcomeRailPreflightBlocker(env = process.env) {
-  // Neutralized per Lilith's locked rules: no rail-adapter,
-  // carrier, company-ID, Unit/PayPal/Stripe-slot or external-
-  // origination verification gate blocks a send before reserve.
-  // Welcome is her external account; dispatch is attempted
-  // automatically. Whether a rail actually submitted is still
-  // reported honestly from the dispatch answer (packet-ready is
-  // never claimed submitted/settled). Unit/PayPal/Stripe remain
-  // replaced by architectures, never providers.
-  return null;
+  // The app has no authorized production external executor.
+  // A test double is permitted only inside isolated tests; it is
+  // never read from environment variables or enabled in production.
+  if (externalPathwayTestDouble) return null;
+  return { error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+    missing_env_names: [],
+    exact_next_step: 'Configure and verify an authorized GMM-owned external destination executor using the approved dynamic-identity architecture. No provider is selected, no reserve is created, and no money moves until then.' };
 }
 
 // v59 Welcome carrier connection: Welcome is outside; this is
