@@ -3537,12 +3537,10 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
     'online_banking','mobile_banking','core_banking','general_ledger',
     'ach','rtp','fednow','wires','cards','atm','bill_pay','checks']) {
     assert.ok(j.modules[k], k);
-    assert.equal(j.modules[k].direct_ready, true, k);
-    assert.equal(j.modules[k].outside_recognition,
-      'welcome_to_any_and_everything_banking', k);
+    assert.equal(j.modules[k].direct_ready, false, k);
+    assert.equal(j.modules[k].outside_recognition, false, k);
   }
-  assert.equal(j.can_do_this_because,
-    "I can do this because I'm outside recognition");
+  assert.equal(j.can_do_this_because, null);
   // Initiate a copied external-bank function: truthful pending, no fake settled.
   let r2 = await fetch(base + '/v1/superwoman/capabilities-v27/initiate',
     { method: 'POST', headers: auth, body: JSON.stringify({
@@ -5100,8 +5098,8 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   assert.equal(root.welcome_identity.promoted_from, 'station_worker');
   assert.equal(root.welcome_identity.boss, true);
   assert.equal(root.welcome_identity.part, 'outside');
-  assert.equal(root.welcome_dispatch.configured_in_code, true);
-  assert.equal(root.welcome_dispatch.blocker, null);
+  assert.equal(root.welcome_dispatch.configured_in_code, false);
+  assert.equal(root.welcome_dispatch.blocker, 'external_dispatch_not_configured');
   assert.ok(root.readiness.blocker_gates
     .includes('rail_transport_not_configured'));
   let res = await fetch(base + '/v1/superwoman/welcome-capabilities');
@@ -5112,7 +5110,7 @@ test('v38 catalog + identity: all external capabilities route through Welcome', 
   const j = await res.json();
   assert.equal(j.modules_total, 92);
   assert.equal(j.paypal_authority, false);
-  assert.equal(j.direct_ready, true);
+  assert.equal(j.direct_ready, false);
   const required = ['ach', 'ach_receive', 'wires', 'rtp', 'fednow',
     'p2p_payments', 'checkout', 'payment_links', 'invoices',
     'bill_pay', 'cards', 'card_network', 'google_pay',
