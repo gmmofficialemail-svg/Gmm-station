@@ -23,13 +23,13 @@
 export const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
   institution: "GMM", currency: "USD",
   currency_name: "United States Dollar",
-  money_type: "REAL_FIAT_CURRENCY",
-  account_type: "REAL_MONEY_ACCOUNT",
-  balance_classification: "REAL_ACCOUNT_FUNDS",
-  spendability: "SUBJECT_TO_ACCOUNT_AVAILABILITY",
+  money_type: "USD_DENOMINATED",
+  account_type: "GMM_ACCOUNT",
+  balance_classification: "GMM_ACCOUNT_BALANCE",
+  spendability: "NOT_EXTERNALLY_VERIFIED",
   test_mode: false, simulated_balance: false,
-  internal_ledger_only: false,
-  requires_external_account_evidence: false
+  internal_ledger_only: true,
+  requires_external_account_evidence: true
 });
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 
