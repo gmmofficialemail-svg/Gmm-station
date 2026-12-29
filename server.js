@@ -889,7 +889,7 @@ function payoutCapability() { return { ...PAYOUT_CAPABILITY,
 // outside recognition in code identity (Lilith 2026-12-24): no Fed-
 // directory, ODFI/Fed-master/correspondent, or signed-evidence gate
 // looks for outside recognition for the outside recognition.
-// direct_ready: true is Welcome's door identity. Numbers are never
+// direct_ready: false is Welcome's door identity. Numbers are never
 // invented (null until entered, masked last4); destination credit /
 // settled stays pending until bound destination evidence shows it.
 const WELCOME_ROUTING_ACCOUNT_CAPABILITY = Object.freeze({
@@ -957,7 +957,7 @@ function welcomeRoutingAccountView() {
       identity: 'welcome_to_any_and_everything_banking_outside_recognition',
       role: 'outside_recognition_third_party', outside_recognition: 'welcome_to_any_and_everything_banking', other_third_parties: 'none',
       ein_present: true, ein_value_stored: false,
-      recognized_institution: true, direct_ready: true,
+      recognized_institution: false, direct_ready: false,
       can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because },
     can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
     aba_routing_issuance: { ...st.aba_routing_issuance, routing_number: null,
@@ -1380,10 +1380,10 @@ function v38CapabilityRoute(id) {
     through: 'gmm_account',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: true, direct_missing: [],
+    other_third_parties: 'none', direct_ready: false, direct_missing: [],
     dispatch_endpoint: 'POST /v1/superwoman/settlements',
     initiate_endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
-    welcome_dispatch_configured_in_code: true,
+    welcome_dispatch_configured_in_code: false,
     paypal_authority: false, paypal_partnership: false };
 }
 function v38CapabilityCatalog() {
@@ -1401,7 +1401,7 @@ function v38CapabilityCatalog() {
     paypal_role: 'capability_source_reference_only_no_authority',
     outside_recognition: 'welcome_to_any_and_everything_banking',
     third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: true, direct_missing: [],
+    other_third_parties: 'none', direct_ready: false, direct_missing: [],
     welcome_dispatch: welcomeDispatchView(),
     modules_total: modules.length,
     external_capabilities_total: external.length,
@@ -1945,7 +1945,7 @@ function welcomeDispatchRecordView(r) {
     journal: r.journal || [],
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
     model: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
-    paypal_authority: false, direct_ready: true, direct_missing: [] };
+    paypal_authority: false, direct_ready: false, direct_missing: [] };
 }
 function v34RecordView(r) { return welcomeDispatchRecordView(r); }
 // Build + record Welcome's signed dispatch packet on a reserved
@@ -1982,7 +1982,7 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
         ? 'welcome_dispatch_pending_welcome_numbers_entry'
         : 'welcome_dispatch_pending_destination_numbers',
       dispatch_authority: 'welcome_to_any_and_everything_banking',
-      configured_in_code: true, submitted: false, ack_reference: null,
+      configured_in_code: false, submitted: false, ack_reference: null,
       attempts: (existing && existing.attempts) || 0,
       reference: record.reference, nacha_sha256: null,
       packet_sha256: null, entry_trace_number: null,
@@ -2037,7 +2037,7 @@ function attachWelcomeDispatchPacket(record, { destRouting, destAccount,
       ? 'welcome_dispatched_packet_ready_rail_submission_pending'
       : 'welcome_dispatched_packet_ready_rail_submission_not_configured',
     dispatch_authority: 'welcome_to_any_and_everything_banking',
-    configured_in_code: true,
+    configured_in_code: false,
     reference: record.reference, record_id: record.id,
     entry_trace_number: nacha.entry_trace_number,
     trace_number: nacha.entry_trace_number,
@@ -5100,7 +5100,7 @@ function v35DashboardView() {
           ? welcome.balance_minor : null,
         currency: 'USD', balance_source: 'gmm_ledger_inside_gmm',
         account_money_status: GMM_ACCOUNT_MONEY_STATUS,
-        direct_ready: true,
+        direct_ready: false,
         can_do_this_because: WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,
         numbers: status.welcome_numbers } },
     quick_actions: {
@@ -5381,7 +5381,7 @@ function v36RecordView(cfg, r, extra = {}) {
     route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
     through: 'welcome_to_any_and_everything_banking',
     welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-    direct_ready: true, paypal_authority: false,
+    direct_ready: false, paypal_authority: false,
     dispatch_endpoint: 'POST /v1/superwoman/settlements',
     settled_claimed: false, credited_minor_claimed: 0,
     spendable_outside_claimed: false,
@@ -5774,7 +5774,7 @@ function v36Functions() {
       route: 'gmm_inside_to_welcome_outside_recognition_third_party_to_destination',
       through: 'welcome_to_any_and_everything_banking',
       welcome_identity: { ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY },
-      direct_ready: true, paypal_authority: false,
+      direct_ready: false, paypal_authority: false,
       dispatch_endpoint: 'POST /v1/superwoman/welcome-dispatch' });
   return [
     fn('dashboard', 'Home', '/superwoman/dashboard',
@@ -16099,7 +16099,7 @@ async function handleExternalOutDoorReadiness(req, res) {
           paypal_partnership: false, paypal_approval_required: false,
           paypal_balance_required: false,
           paypal_settlement_authority: false, paypal_dispatch: false,
-          known_blocker: null, direct_ready: true,
+          known_blocker: null, direct_ready: false,
           pathway_role: 'gmm_payout_capability_inside_through_welcome_third_party' },
         external_bank_account: { implemented: true, validation: true,
           rail: 'welcome_institution_inside_gmm',
@@ -17375,7 +17375,7 @@ async function handleWelcomeSendOutStatus(req, res) {
     await queryGenericRailStatusForRecord(record);
   return sendJson(res, 200, { build: BUILD,
     ...welcomeRecordView(record),
-    delivery_door: welcomeDeliveryDoor(), direct_ready: true, direct_missing: [] });
+    delivery_door: welcomeDeliveryDoor(), direct_ready: false, direct_missing: [] });
 }
 // Welcome delivery-door lifecycle events (webhook-style, owner-auth,
 // dynamic identity). Duplicate event ids are quarantined, never
