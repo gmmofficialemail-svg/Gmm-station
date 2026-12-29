@@ -134,7 +134,12 @@ if (UNKNOWN_PLACEMENT_SLOT_KEYS.length) {
 }
 
 function architectureIdsForPlacement(placement, capability) {
-  const keys = PLACEMENT_SLOT_KEYS[placement.place];
+  // Destination-specific slots share the existing destination adapter and
+  // recipient-verification architecture homes; the destination label itself
+  // never implies that a provider is connected or activated.
+  const keys = PLACEMENT_SLOT_KEYS[placement.place]
+    ?? (placement.place.endsWith('_destination')
+      ? ['destination_adapter_registry', 'recipient_enrollment'] : null);
   if (!keys?.length) throw new Error(`CAPABILITY_120_UNKNOWN_PLACEMENT_SLOT:${capability.id}:${placement.place}`);
   const ids = new Set(keys.flatMap(key => ARCHITECTURE_SLOT_MAP[key] ?? []));
   if (!ids.size) throw new Error(`CAPABILITY_120_EMPTY_PLACEMENT_SLOT:${capability.id}:${placement.place}`);
