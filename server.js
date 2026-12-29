@@ -1375,12 +1375,13 @@ const V38_INTERNAL_ONLY_CAPABILITIES = Object.freeze([
 function v38CapabilityRoute(id) {
   const external = !V38_INTERNAL_ONLY_CAPABILITIES.includes(id);
   return { capability: id, external_facing: external,
-    route: GMM_DIRECT_MONEY_ROUTE, money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
-    model: 'gmm_account_direct_to_destination',
+    route: GMM_DIRECT_MONEY_ROUTE, money_route: GMM_DIRECT_MONEY_ROUTE,
+    welcome_in_path: false,
+    model: 'gmm_account_to_destination_external_dispatch_not_configured',
     through: 'gmm_account',
-    outside_recognition: 'welcome_to_any_and_everything_banking',
-    third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: false, direct_missing: [],
+    outside_recognition: false, third_party: false,
+    other_third_parties: 'none', direct_ready: false,
+    direct_missing: ['external_dispatch_not_configured'],
     dispatch_endpoint: 'POST /v1/superwoman/settlements',
     initiate_endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
     welcome_dispatch_configured_in_code: false,
@@ -1424,11 +1425,35 @@ function v27ModuleStatus(k, m) {
   return 'component_present_inside_gmm_external_evidence_pending_where_listed';
 }
 function v27State(){const a=welcomeAccount();if(!a.v27_capabilities)a.v27_capabilities={evidence:[],kyc:{status:'ready'},fraud:{status:'scoring_copied_inside'},notifications:[]};return a.v27_capabilities;}
-function v27View(){const w=welcomeRoutingAccountView();return{build:BUILD,copycatting:true,preflight:v36Preflight(),system_identity:SYSTEM_IDENTITY,module_count:Object.keys(V27_MODULES).length,authority:'superwoman_gmm',model:'gmm_account_direct_to_destination',money_route:GMM_DIRECT_MONEY_ROUTE,welcome_in_path:false,other_third_parties:'none',paypal_authority:false,outside_recognition:'welcome_to_any_and_everything_banking',outside_recognition_role:'third_party',
- modules:Object.fromEntries(Object.entries(V27_MODULES).map(([k,m])=>[k,{...m,capability_copied_inside_gmm:true,external_recognition:'welcome_to_any_and_everything_banking',...v38CapabilityRoute(k),status:v27ModuleStatus(k,m)}])),welcome_capabilities:v38CapabilityCatalog(),welcome_dispatch:welcomeDispatchView(),
- welcome_routing_account:w,direct_ready:false,direct_missing:['external_dispatch_not_configured'],recognized_institution:false,can_do_this_because:null,
- endpoints:{external_bank:'GET /v1/superwoman/welcome-external-bank',read:'GET /v1/superwoman/capabilities-v27',initiate:'POST /v1/superwoman/capabilities-v27/initiate',evidence:'POST /v1/superwoman/capabilities-v27/evidence',status:'POST /v1/superwoman/capabilities-v27/status',phone_client:'GET /v1/superwoman/capabilities-v27/phone-client'},
- note:'Capability architecture is present inside GMM. External recognition and dispatch are not configured; no external send is available.'};}
+function v27View() {
+  const w = welcomeRoutingAccountView();
+  return { build: BUILD, copycatting: true, preflight: v36Preflight(),
+    system_identity: SYSTEM_IDENTITY,
+    module_count: Object.keys(V27_MODULES).length,
+    authority: 'superwoman_gmm',
+    model: 'gmm_account_to_destination_external_dispatch_not_configured',
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+    other_third_parties: 'none', paypal_authority: false,
+    outside_recognition: false,
+    outside_recognition_role: 'unverified_external_account_slot',
+    modules: Object.fromEntries(Object.entries(V27_MODULES).map(([k,m]) =>
+      [k, { ...m, capability_copied_inside_gmm: true,
+        external_recognition: false, ...v38CapabilityRoute(k),
+        status: v27ModuleStatus(k,m) }])),
+    welcome_capabilities: v38CapabilityCatalog(),
+    welcome_dispatch: welcomeDispatchView(),
+    welcome_routing_account: w,
+    direct_ready: false,
+    direct_missing: ['external_dispatch_not_configured'],
+    recognized_institution: false, can_do_this_because: null,
+    endpoints: { external_bank: 'GET /v1/superwoman/welcome-external-bank',
+      read: 'GET /v1/superwoman/capabilities-v27',
+      initiate: 'POST /v1/superwoman/capabilities-v27/initiate',
+      evidence: 'POST /v1/superwoman/capabilities-v27/evidence',
+      status: 'POST /v1/superwoman/capabilities-v27/status',
+      phone_client: 'GET /v1/superwoman/capabilities-v27/phone-client' },
+    note: 'Capability architecture is present inside GMM. External recognition and dispatch are not configured; no external send is available.' };
+}
 function v27MessageHash(cap,amount,ref){const body=cap==='rtp'||cap==='fednow'?`<pacs.008><Amt>${amount}</Amt><Ref>${ref}</Ref></pacs.008>`:cap==='wires'?`{1500}FEDWIRE ${amount} ${ref}`:cap==='checks'?`CHECK-IMAGE ${amount} ${ref}`:`${cap} ${amount} ${ref}`;return crypto.createHash('sha256').update(body).digest('hex');}
 async function handleV27Read(req,res){if(!authorize(req,res))return;return sendJson(res,200,v27View());}
 async function handleWelcomeExternalBank(req,res){if(!authorize(req,res))return;const v=v27View();const by_category={};for(const[k,m]of Object.entries(v.modules)){(by_category[m.category||'banking']??=[]).push(k);}return sendJson(res,200,{...v,external_bank:{name:'Welcome to Any and Everything Banking',bank_kind:'external_bank',is_external_bank:true,designated_bank:false,interface_only:false,pathway:'external_account_record',pathway_out:false,in_pathway_out:false,pathway_role:'external_account_record_not_in_send_path',money_route:GMM_DIRECT_MONEY_ROUTE,welcome_in_path:false,part:'outside',person:'man',boss:true,outside_recognition:true,holds_gmm_money:false,sends_to_real_world:false,dispatch_authority:false,can_do_this_because:WELCOME_OUTSIDE_RECOGNITION.can_do_this_because,all_outside_external_bank_functions:Object.keys(V27_MODULES),by_category,initiate:'POST /v1/superwoman/capabilities-v27/initiate',truth_rule:'capability copied and direct_ready by Welcome identity; destination/issuer credit only on bound evidence, no fake settled/spendable'}});}
