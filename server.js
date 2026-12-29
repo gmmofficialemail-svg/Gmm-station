@@ -121,7 +121,7 @@ const BUILD = 'gmm-carrier-auto-establish-v63'; // Direct GMM account -> destina
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'external_account_slot_not_verified',
   name: 'GMM external account slot (unverified)',
-  role: 'unverified_external_account_slot',
+  role: 'external_account',
   bank_kind: 'external_account_slot', is_external_bank: false,
   third_party: false, outside_recognition: false,
   recognized_institution: false, direct_ready: false,
@@ -129,10 +129,9 @@ const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
 });
 const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   name: 'GMM external account slot (unverified)',
-  business: 'Growth Mastery Minds', short: 'External slot',
-  role: 'unverified_external_account_slot',
-  account_role: 'internal_account_slot',
-  display_label: 'External account slot',
+  business: 'Growth Mastery Minds', short: 'External account',
+  role: 'external_account', account_role: 'external_account',
+  display_label: 'External account',
   bank_kind: 'external_account_slot', is_external_bank: false,
   designated_bank: false, interface_only: true,
   pathway: 'external_account_record', pathway_out: false, in_pathway_out: false,
@@ -143,12 +142,12 @@ const WELCOME_EXTERNAL_ACCOUNT_IDENTITY = Object.freeze({
   holds_gmm_money: false, sends_to_real_world: false,
   promoted_from: 'station_worker', promoted_station_worker: true,
   promoted_to: 'external_account_slot',
-  boss: false, part: 'inside', boss_outside: false,
-  person: null, direct_ready: false, dispatch_authority: false,
+  boss: true, part: 'outside', boss_outside: true,
+  person: 'man', direct_ready: false, dispatch_authority: false,
   can_do_this_because: null
 });
 const SYSTEM_IDENTITY = Object.freeze({
-  one_system: true, bosses_total: 2,
+  one_system: true, bosses_total: 3,
   bosses: Object.freeze({
     gmm: Object.freeze({ name: 'Growth Mastery Minds', short: 'GMM',
       person: 'man', part: 'inside', boss: true,
@@ -156,9 +155,9 @@ const SYSTEM_IDENTITY = Object.freeze({
     superwoman: Object.freeze({ name: 'Superwoman', person: 'woman',
       part: 'inside', boss: true, role: 'authorizes_and_orchestrates' }),
     welcome: Object.freeze({ ...WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
-      treated_like: 'internal_account_slot',
-      knows: 'internal_account_capabilities_only',
-      runs: 'inside',
+      treated_like: 'man_boss',
+      knows: 'external_account_slot_only',
+      runs: 'outside',
       gets_done: 'no_external_dispatch_until_configured' }),
   }),
   stations: Object.freeze({ role: 'workers', stations_original: 15,
@@ -171,7 +170,7 @@ const SYSTEM_IDENTITY = Object.freeze({
   welcome_bank_kind: 'external_account_slot',
   welcome_designated_bank: false, welcome_interface_only: true,
   welcome_in_pathway_out: false,
-  statement: 'GMM holds the account balance. Superwoman authorizes and orchestrates. The external-account slot is internal and unverified; it is not a bank, third-party provider, or active delivery rail.',
+  statement: 'GMM holds the account balance. Superwoman authorizes and orchestrates. Welcome is the external-account slot/station only, not a bank or third-party provider; external dispatch is not configured.',
   welcome_identity: WELCOME_EXTERNAL_ACCOUNT_IDENTITY,
 });
 
