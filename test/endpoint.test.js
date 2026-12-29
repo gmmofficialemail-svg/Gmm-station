@@ -43,7 +43,7 @@ function deviceHeaders(method, pathname, body = '', pair = _devicePair, nonce = 
   const bodyHash = _crypto.createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex');
   const origin = new URL(base).origin;
   const canonical = [method.toUpperCase(), origin + pathname, bodyHash,
-    String(timestamp), nonce].join('\\n');
+    String(timestamp), nonce].join('\n');
   const signature = _crypto.sign('sha256', Buffer.from(canonical, 'utf8'),
     pair.privateKey).toString('base64url');
   return {
