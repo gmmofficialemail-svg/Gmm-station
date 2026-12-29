@@ -42,3 +42,25 @@ test('120 report activates destination only on bound recognition door evidence',
   assert.equal(venmo.activated, true);
   assert.equal(venmo.state, 'activated_bound_evidence');
 });
+
+test('each capability placement is bound to the architecture IDs for its exact slot', () => {
+  const slotSets = new Set();
+  for (const capability of CAPABILITY_120_MAP) {
+    for (const placement of capability.placements) {
+      assert.ok(placement.architecture_ids.length > 0, `#${capability.id}:${placement.place}`);
+      assert.equal(placement.architecture_bindings.length, placement.architecture_ids.length);
+      assert.deepEqual(
+        placement.architecture_bindings.map(binding => binding.id),
+        placement.architecture_ids,
+      );
+      assert.ok(placement.architecture_bindings.every(binding =>
+        binding.name && binding.module && /^\\d{2}$/.test(binding.id)));
+      slotSets.add(`${placement.place}:${placement.architecture_ids.join(',')}`);
+    }
+  }
+  // The architecture set is placement-specific; it is not copied wholesale
+  // from the capability's section onto every location.
+  assert.ok(slotSets.size > 10);
+  assert.ok(CAPABILITY_120_MAP.some(c => c.placements.some(p =>
+    p.architecture_ids.length < c.architecture_ids.length)));
+});
