@@ -1124,6 +1124,12 @@ async function handleWelcomeAchOriginate(req, res) {
     ? 'venmo_direct_deposit' : 'external_bank_account';
   if (!abaRoutingValid(routing) || !/^\d{4,17}$/.test(account))
     return sendJson(res, 422, { error: 'DESTINATION_ROUTING_ACCOUNT_INVALID', message: 'Nothing moved.' });
+  if (!externalPathwayTestDouble) return sendJson(res, 409, {
+    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+    blockers: [v36SendBlocker('EXTERNAL_DISPATCH_NOT_CONFIGURED',
+      'No authorized external destination executor is configured. Nothing enrolled, reserved, or moved.')],
+    preflight_blocked: true, settled_claimed: false, credited_minor_claimed: 0,
+    message: 'External execution is not configured. Nothing moved.' });
   const railBlocker = welcomeRailPreflightBlocker();
   if (railBlocker) return sendJson(res, 409, {
     error: railBlocker.error, blockers: [railBlocker],
@@ -1396,13 +1402,14 @@ function v38CapabilityCatalog() {
     status: v27ModuleStatus(id, m), ...v38CapabilityRoute(id) }));
   const external = modules.filter((m) => m.external_facing);
   return { build: BUILD, copycatting: true,
-    model: 'gmm_account_direct_to_destination', money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+    model: 'gmm_account_to_destination_external_dispatch_not_configured',
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
     authority: 'superwoman_gmm', paypal_authority: false,
     paypal_partnership: false,
     paypal_role: 'capability_source_reference_only_no_authority',
-    outside_recognition: 'welcome_to_any_and_everything_banking',
-    third_party: 'welcome_to_any_and_everything_banking',
-    other_third_parties: 'none', direct_ready: false, direct_missing: [],
+    outside_recognition: false, third_party: false,
+    other_third_parties: 'none', direct_ready: false,
+    direct_missing: ['external_dispatch_not_configured'],
     welcome_dispatch: welcomeDispatchView(),
     modules_total: modules.length,
     external_capabilities_total: external.length,
@@ -1410,7 +1417,7 @@ function v38CapabilityCatalog() {
     internal_only_capabilities: modules
       .filter((m) => !m.external_facing).map((m) => m.id),
     modules,
-    truth_rule: 'every_external_capability_routes_direct_from_gmm_account_welcome_not_in_path_direct_ready_no_fake_settled_no_fake_spendable' };
+    truth_rule: 'capabilities_are_internal_architecture_only_external_dispatch_requires_real_authorized_executor_and_verification' };
 }
 async function handleWelcomeCapabilities(req, res) {
   if (!authorize(req, res)) return;
