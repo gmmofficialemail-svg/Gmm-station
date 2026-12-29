@@ -120,7 +120,7 @@ test('removed manual endpoints answer 410, direct readiness honest', async () =>
   }
   const readiness = await handler({ method:'GET', path:SUPERWOMAN_ROUTE_PATHS.readiness });
   assert.equal(readiness.body.outgoing_mode, 'direct_gmm_straight_shot');
-  assert.equal(readiness.body.direct_ready, true);
-  assert.deepEqual(readiness.body.destinations.cash_app.missing, []);
+  assert.equal(readiness.body.direct_ready, false);
+  assert.deepEqual(readiness.body.destinations.cash_app.missing, ['cash_app_delivery_door_not_configured']);
   assert.equal(readiness.body.architectures_total, 31);
 });
