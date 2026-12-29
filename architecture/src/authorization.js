@@ -69,7 +69,13 @@ export class TransferAuthorizationPolicy {
   }
 
   async authorizeInternalTransfer({ ownerId, sourceAccountId, destinationAccountId, amountMinor, currency = 'USD', mandateReference } = {}) {
-    this.#amount(amountMinor, currency);
+    // Internal GMM account-to-account movement is not an external send.
+    // Validate the amount/currency here, then let GMM's own limits and
+    // consent policy decide the permitted internal amount. The
+    // MAX_EXTERNAL_SEND_MINOR ceiling applies only to outbound rails.
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== 'USD') {
+      throw new Error('INVALID_AMOUNT');
+    }
     if (!present(ownerId) || !present(sourceAccountId) || !present(destinationAccountId)) {
       throw new TypeError('OWNER_SOURCE_DESTINATION_REQUIRED');
     }
