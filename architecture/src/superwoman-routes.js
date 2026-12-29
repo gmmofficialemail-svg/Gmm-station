@@ -119,7 +119,10 @@ export function createSuperwomanRouteHandler({ gmm, authenticateOwner, getReadin
     if (route === SUPERWOMAN_ROUTE_PATHS.readiness && verb === 'GET') {
       if (typeof getReadiness !== 'function') return response(503, { api_reachable: true, banking_rail_authorized: false, settlement_feed_available: false, detail: 'Readiness provider is not configured.' });
       const readiness = await getReadiness();
-      return response(readiness?.ready ? 200 : 503, {
+      // This endpoint reports service reachability; individual readiness flags
+      // describe whether a real external destination is usable. A closed door
+      // must not make the API health endpoint look offline.
+      return response(200, {
         api_reachable: true,
         banking_rail_authorized: readiness?.bankingRailAuthorized === true,
         banking_rail_gate: readiness?.bankingRailGate ?? null,
