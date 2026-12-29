@@ -140,7 +140,7 @@ test('PIN unlock fills every slot inside, wired, masked', async () => {
   const pf = srv.v36Preflight();
   assert.ok(pf.blocker_gates
     .includes('rail_transport_not_configured'));
-  assert.ok(pf.blocker_gates
+  assert.ok(!pf.blocker_gates
     .includes('welcome_evidence_approver_url_not_configured'));
   assert.ok(pf.blocker_gates
     .includes('persistence_disk_not_mounted'));
