@@ -7756,7 +7756,19 @@ function readBody(req, maxBytes = 256 * 1024) {
       if (size > maxBytes) { const e = new Error('BODY_TOO_LARGE'); e.code = 'BODY_TOO_LARGE'; reject(e); req.destroy(); return; }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      if (req._gmm_device_expected_body_sha256) {
+        const actualHash = crypto.createHash('sha256').update(raw).digest('hex');
+        if (actualHash !== req._gmm_device_expected_body_sha256) {
+          const e = new Error('DEVICE_ASSERTION_BODY_MISMATCH');
+          e.code = 'DEVICE_ASSERTION_BODY_MISMATCH';
+          reject(e);
+          return;
+        }
+      }
+      resolve(raw.toString('utf8'));
+    });
     req.on('error', reject);
   });
 }
@@ -8060,7 +8072,104 @@ function isAuthorizedRequest(req) {
   return tokenMatches(presented, expected) ||
     pinSessionValid(presented);
 }
+const gmmDeviceAssertionReplay = new Map();
+
+function validateGmmDeviceAssertion(req) {
+  const publicKeyText = String(req.headers['x-gmm-device-key'] || '');
+  const fingerprint = String(req.headers['x-gmm-device-fingerprint'] || '').toLowerCase();
+  const timestampText = String(req.headers['x-gmm-device-timestamp'] || '');
+  const nonce = String(req.headers['x-gmm-device-nonce'] || '');
+  const bodyHash = String(req.headers['x-gmm-device-body-sha256'] || '').toLowerCase();
+  const signatureText = String(req.headers['x-gmm-device-signature'] || '');
+
+  const configured = String(process.env.GMM_DEVICE_TRUSTED_FINGERPRINTS || '')
+    .split(/[;,\\s]+/).map(v => v.trim().toLowerCase().replace(/^sha256:/, ''))
+    .filter(v => /^[a-f0-9]{64}$/.test(v));
+  if (!configured.length)
+    return { ok: false, status: 503, error: 'DEVICE_IDENTITY_NOT_CONFIGURED' };
+  if (!publicKeyText || publicKeyText.length > 1024 ||
+      !/^[a-f0-9]{64}$/.test(fingerprint) ||
+      !/^\\d{10,}$/.test(timestampText) ||
+      !/^[A-Za-z0-9_-]{16,128}$/.test(nonce) ||
+      !/^[a-f0-9]{64}$/.test(bodyHash) ||
+      !signatureText || signatureText.length > 512) {
+    return { ok: false, status: 401, error: 'DEVICE_ASSERTION_INVALID' };
+  }
+
+  let publicKeyDer, signature, publicKey;
+  try {
+    publicKeyDer = Buffer.from(publicKeyText, 'base64url');
+    signature = Buffer.from(signatureText, 'base64url');
+    if (!publicKeyDer.length || publicKeyDer.length > 1024 || !signature.length)
+      return { ok: false, status: 401, error: 'DEVICE_ASSERTION_INVALID' };
+    const actualFingerprint = crypto.createHash('sha256')
+      .update(publicKeyDer).digest('hex');
+    if (actualFingerprint !== fingerprint)
+      return { ok: false, status: 401, error: 'DEVICE_FINGERPRINT_MISMATCH' };
+    if (!configured.includes(fingerprint))
+      return { ok: false, status: 403, error: 'DEVICE_IDENTITY_NOT_TRUSTED' };
+    publicKey = crypto.createPublicKey({
+      key: publicKeyDer, format: 'der', type: 'spki'
+    });
+  } catch {
+    return { ok: false, status: 401, error: 'DEVICE_ASSERTION_INVALID' };
+  }
+
+  const timestamp = Number(timestampText);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(timestamp) || Math.abs(now - timestamp) > 60)
+    return { ok: false, status: 401, error: 'DEVICE_ASSERTION_EXPIRED' };
+
+  const method = String(req.method || '').toUpperCase();
+  if (!['GET', 'POST'].includes(method))
+    return { ok: false, status: 405, error: 'DEVICE_METHOD_NOT_ALLOWED' };
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const scheme = (forwardedProto || (req.socket && req.socket.encrypted ? 'https' : 'http')).toLowerCase();
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!host || !req.url || !['http', 'https'].includes(scheme))
+    return { ok: false, status: 401, error: 'DEVICE_AUDIENCE_INVALID' };
+  const audience = scheme + '://' + host + req.url;
+  const canonical = [method, audience, bodyHash, timestampText, nonce].join('\\n');
+  let valid = false;
+  try {
+    valid = crypto.verify('sha256', Buffer.from(canonical, 'utf8'), publicKey, signature);
+  } catch { valid = false; }
+  if (!valid) return { ok: false, status: 401, error: 'DEVICE_SIGNATURE_INVALID' };
+
+  const replayKey = fingerprint + ':' + nonce;
+  if (gmmDeviceAssertionReplay.has(replayKey))
+    return { ok: false, status: 409, error: 'DEVICE_ASSERTION_REPLAYED' };
+  for (const [key, expiresAt] of gmmDeviceAssertionReplay) {
+    if (expiresAt < now) gmmDeviceAssertionReplay.delete(key);
+  }
+  if (gmmDeviceAssertionReplay.size >= 50000)
+    return { ok: false, status: 503, error: 'DEVICE_ASSERTION_REPLAY_CACHE_FULL' };
+  gmmDeviceAssertionReplay.set(replayKey, timestamp + 60);
+
+  const emptyHash = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  const hasBody = Number(req.headers['content-length'] || 0) > 0 ||
+    !!req.headers['transfer-encoding'];
+  if (!hasBody && bodyHash !== emptyHash)
+    return { ok: false, status: 401, error: 'DEVICE_ASSERTION_BODY_MISMATCH' };
+  req._gmm_device_expected_body_sha256 = bodyHash;
+  req._auth_kind = 'device_signed_workload_identity';
+  return { ok: true };
+}
+
 function authorize(req, res) {
+  const deviceHeadersPresent = [
+    'x-gmm-device-key', 'x-gmm-device-fingerprint',
+    'x-gmm-device-timestamp', 'x-gmm-device-nonce',
+    'x-gmm-device-body-sha256', 'x-gmm-device-signature'
+  ].some(name => req.headers[name] !== undefined);
+  if (deviceHeadersPresent) {
+    const result = validateGmmDeviceAssertion(req);
+    if (!result.ok) {
+      sendJson(res, result.status, { error: result.error });
+      return false;
+    }
+    return true;
+  }
   const ip = clientIp(req);
   const now = Date.now();
   const recent = (authFailures.get(ip) || []).filter((t) => now - t < 60_000);
