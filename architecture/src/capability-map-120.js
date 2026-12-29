@@ -122,6 +122,9 @@ const PLACEMENT_SLOT_KEYS = Object.freeze({
   blocker_resolution: ['self_healing_recovery', 'completion_and_fit'],
   endpoint_recognition: ['destination_adapter_registry', 'autonomous_testing_verification'],
   readiness_propagation: ['status_registry', 'render_env_presence'],
+  no_payment_processor_orchestration: ['outbound_execution'],
+  no_static_keys_identity_session: ['render_env_presence', 'owner_auth_and_session'],
+  workers_money_in_14_arms: ['workers_money_in', 'fifteen_station_connection_state'],
 });
 
 const UNKNOWN_PLACEMENT_SLOT_KEYS = Object.values(PLACEMENT_SLOT_KEYS)
