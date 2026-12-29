@@ -3220,12 +3220,12 @@ test('v31 signed evidence + persistence: pending without trusted signed evidence
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
   assert.equal(root.evidence_object.allowlist_used, false);
-  assert.equal(root.evidence_object.approver_id,
-    'welcome-to-any-and-everything-banking');
+  assert.equal(root.evidence_object.approver_id, null);
   assert.equal(root.evidence_object
-    .welcome_evidence_approver_url_path,
-    '/v1/welcome/evidence-approver');
+    .welcome_evidence_approver_url_path, null);
   assert.equal(root.evidence_object.string_evidence_reference_accepted, false);
+  assert.equal(root.evidence_object.status,
+    'independent_external_evidence_verifier_not_configured');
   const srv = require('../server.js');
   // Self-approval rejected even from a trusted fingerprint.
   const selfObj = signEvidence({ gate: 'destination_credit',
