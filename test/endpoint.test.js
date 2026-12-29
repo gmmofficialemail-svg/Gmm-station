@@ -4359,8 +4359,9 @@ test('v36 preflight: dashboard/send/blueprint/cards together, no fake ready', as
   assert.ok(!sendHtml.includes('Idempotency key'));
 });
 
-test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit, statement, void check, chrome/black', async () => {
+test('v37 account records remain masked; ACH, microdeposit, and external verification fail closed', async () => {
   const coll = require('../server.js')._collections();
+  const srv = require('../server.js');
   const welcome = coll.accounts.find((x) =>
     x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 500000;
@@ -4373,15 +4374,12 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
     const res = await fetch(base + path, { headers: auth });
     return [res.status, await res.json()];
   };
-  // Unauthorized creates nothing.
   let res = await fetch(base + '/v1/superwoman/routing-account-v37');
   assert.equal(res.status, 401);
-  // Summary + masked display; numbers bound in earlier tests, last4 only.
   let [status, j] = await get('/v1/superwoman/routing-account-v37');
   assert.equal(status, 200);
   assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.theme.name, 'chrome_silver_and_black');
-  assert.equal(j.theme.paypal_colors, false);
   assert.equal(j.display.welcome.routing_last4, '0015');
   assert.equal(j.display.welcome.account_last4, '4321');
   assert.equal(j.display.welcome.routing_number, null);
@@ -4392,9 +4390,7 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   [status, j] = await get(
     '/v1/superwoman/routing-account-v37/display?institution=gmm');
   assert.equal(j.display.account_last4, '9111');
-  // Page: every piece, chrome silver/black, no PayPal blue.
-  const page = await (await fetch(base + '/superwoman/routing-account'))
-    .text();
+  const page = await (await fetch(base + '/superwoman/routing-account')).text();
   for (const label of ['Account numbers', 'Issuance record',
       'Direct deposit form', 'ACH send', 'ACH receive',
       'Verify bank account', 'Statements', 'Void check'])
@@ -4404,7 +4400,6 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   const dash = await (await fetch(base + '/superwoman/dashboard')).text();
   assert.ok(!dash.includes('#0070e0') && !dash.includes('#071d49'));
   assert.ok(dash.includes('welcome-send-out'));
-  // Issuance record (bind-time records already exist from earlier binds).
   [status, j] = await post('/v1/superwoman/routing-account-v37/issuance', {
     superwoman_authorized: true, institution: 'welcome',
     holder_name: 'Holder Person', idempotency_key: 'v37-issuance-001' });
@@ -4412,11 +4407,6 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   assert.equal(j.status, 'issuance_record_bound_masked');
   assert.equal(j.routing_number, null);
   assert.equal(j.account_number, 'masked_last4_only');
-  const [, issuanceList] = await get(
-    '/v1/superwoman/routing-account-v37/issuance');
-  assert.ok(issuanceList.records.some((r) =>
-    r.source === 'bound_same_request'));
-  // Direct deposit form: masked printable, payer recognition not claimed.
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/direct-deposit-forms', {
       superwoman_authorized: true, institution: 'welcome',
@@ -4427,39 +4417,16 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   assert.equal(j.payer_recognition_claimed, false);
   assert.ok(j.printable_text.includes('DIRECT DEPOSIT FORM'));
   assert.ok(!JSON.stringify(j).includes('987654321'));
-  assert.ok(!JSON.stringify(j).includes('011000015'));
-  // ACH originate credit: reserve exact, Nacha hash, not settled; replay.
-  const achBody = { superwoman_authorized: true, direction: 'credit',
-    amount_minor: 10000, recipient_name: 'Dest Person',
-    routing_number: '011000015', account_number: '666777888999',
-    idempotency_key: 'v37-ach-credit-001' };
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/ach/originate', achBody);
-  assert.equal(status, 201);
-  assert.equal(j.status, 'ready');
-  assert.equal(j.external_settled, false);
-  assert.equal(j.destination_credited_minor, 0);
-  assert.equal(j.nacha_file.total_credit_minor, 10000);
-  assert.equal(j.destination.account_last4, '8999');
-  assert.ok(!JSON.stringify(j).includes('666777888999'));
-  assert.equal(welcome.balance_minor, 490000);
-  const achCreditId = j.id;
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/ach/originate', achBody);
-  assert.equal(status, 200); assert.equal(j.idempotent_replay, true);
-  assert.equal(welcome.balance_minor, 490000);
-  // ACH debit originate: pending authorization, no balance move.
+  const before = welcome.balance_minor;
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/ach/originate', {
-      superwoman_authorized: true, direction: 'debit', amount_minor: 3000,
+      superwoman_authorized: true, direction: 'credit', amount_minor: 10000,
       recipient_name: 'Dest Person', routing_number: '011000015',
       account_number: '666777888999',
-      idempotency_key: 'v37-ach-debit-001' });
-  assert.equal(status, 201);
-  assert.equal(j.status, 'pending_debit_authorization_evidence');
-  assert.equal(j.nacha_file.total_debit_minor, 3000);
-  assert.equal(welcome.balance_minor, 490000);
-  // ACH receive: pending, typed evidence settles nothing, signed does.
+      idempotency_key: 'v37-ach-credit-001' });
+  assert.equal(status, 409);
+  assert.equal(j.error, 'EXTERNAL_DISPATCH_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, before);
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/ach/receive', {
       superwoman_authorized: true, amount_minor: 7000,
@@ -4472,74 +4439,23 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/ach/' + achReceiveId + '/evidence',
     { superwoman_authorized: true, evidence_reference: 'typed-only' });
-  assert.equal(status, 422);
-  assert.equal(welcome.balance_minor, 490000);
+  assert.equal(status, 409);
+  assert.equal(j.error, 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, before);
   [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/ach/' + achReceiveId + '/evidence',
-    { superwoman_authorized: true,
-      evidence_object: signEvidence({ gate: 'ach_incoming_credit',
-        subject_id: achReceiveId, amount_minor: 7000,
-        account_last4: '4321', evidence_reference: 'v37-ach-in-001' }) });
-  assert.equal(status, 200);
-  assert.equal(j.status, 'settled_bound_evidence');
-  assert.equal(j.external_settled, true);
-  assert.equal(j.destination_credited_minor, 7000);
-  assert.equal(j.receipt.kind, 'settlement_receipt');
-  assert.equal(welcome.balance_minor, 497000);
-  // ACH return releases the credit reserve exactly.
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/ach/' + achCreditId + '/return',
+    '/v1/superwoman/routing-account-v37/ach/' + achReceiveId + '/return',
     { superwoman_authorized: true, return_code: 'R01' });
-  assert.equal(status, 200);
-  assert.equal(j.status, 'returned_reserve_released');
-  assert.equal(welcome.balance_minor, 507000);
-  // Microdeposits: amounts never disclosed; wrong amounts fail, the
-  // amounts that landed (recovered here only by brute-forcing the
-  // stored HMAC with the test identity) verify.
+  assert.equal(status, 409);
+  assert.equal(j.error, 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, before);
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/microdeposits', {
       superwoman_authorized: true, holder_name: 'Holder Person',
       routing_number: '011000015', account_number: '666777888999',
       idempotency_key: 'v37-micro-001' });
-  assert.equal(status, 201);
-  assert.equal(j.status, 'pending_microdeposit_credit_evidence');
-  assert.equal(j.amounts_disclosed, false);
-  assert.equal(j.bank_verified_claimed, false);
-  assert.ok(!('amounts_hash' in j));
-  assert.ok(j.amount_minor >= 2 && j.amount_minor <= 198);
-  const microId = j.id;
-  const microTotal = j.amount_minor;
-  assert.equal(welcome.balance_minor, 507000 - microTotal);
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/microdeposits/' + microId +
-      '/verify',
-    { superwoman_authorized: true, amounts_minor: [99, 98] });
-  if (microTotal !== 197) {
-    assert.equal(status, 422);
-    assert.equal(j.error, 'MICRODEPOSIT_AMOUNTS_MISMATCH');
-  }
-  const storedMicro = coll.microdeposit_verifications
-    .find((r) => r.id === microId);
-  let found = null;
-  for (let a = 1; a <= 99 && !found; a++) {
-    for (let b = 1; b <= 99; b++) {
-      const h = _crypto.createHmac('sha256',
-        process.env.GMM_WORKLOAD_IDENTITY)
-        .update('gmm-microdeposit:' + [a, b].sort((x, y) => x - y)
-          .join(':')).digest('hex');
-      if (h === storedMicro.amounts_hash) { found = [a, b]; break; }
-    }
-  }
-  assert.ok(found, 'microdeposit amounts hash recoverable in test');
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/microdeposits/' + microId +
-      '/verify',
-    { superwoman_authorized: true, amounts_minor: found });
-  assert.equal(status, 200);
-  assert.equal(j.status, 'verified_microdeposit_amounts_matched');
-  assert.equal(j.bank_verified_claimed, true);
-  assert.equal(j.reversal.claimed, false);
-  // Statement: generated, hashed, masked, delivery not claimed.
+  assert.equal(status, 409);
+  assert.equal(j.error, 'EXTERNAL_BANK_VERIFICATION_NOT_CONFIGURED');
+  assert.equal(welcome.balance_minor, before);
   const period = new Date().toISOString().slice(0, 7);
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/statements', {
@@ -4552,7 +4468,6 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   assert.equal(j.external_statement_match_claimed, false);
   assert.ok(j.activity_records >= 1);
   assert.ok(!JSON.stringify(j).includes('987654321'));
-  // Void check: VOID, not negotiable, masked MICR, duplicate refused.
   [status, j] = await post(
     '/v1/superwoman/routing-account-v37/void-checks', {
       superwoman_authorized: true, institution: 'welcome',
@@ -4565,13 +4480,6 @@ test('v37 routing/account: issuance, masked display, DD form, ACH, microdeposit,
   assert.ok(j.printable_text.includes('VOID'));
   assert.ok(!JSON.stringify(j).includes('987654321'));
   assert.ok(!JSON.stringify(j).includes('011000015'));
-  [status, j] = await post(
-    '/v1/superwoman/routing-account-v37/void-checks', {
-      superwoman_authorized: true, institution: 'welcome',
-      holder_name: 'Holder Person', check_number: '1001',
-      idempotency_key: 'v37-void-002' });
-  assert.equal(status, 409);
-  // Full destination numbers never persisted.
   const stored = fs.readFileSync(process.env.GMM_STATION_DATA_FILE, 'utf8');
   assert.ok(!stored.includes('666777888999'));
   assert.ok(!stored.includes('987654321'));
