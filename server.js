@@ -14730,9 +14730,7 @@ async function handlePreflight(req, res, preset = {}) {
 // ---------- routes ----------
 async function handleCreate(req, res, preset = {}) {
   if (!authorize(req, res)) return;
-  if (!directDoorReady()) return sendJson(res, 409, {
-    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
-    message: 'No authorized external destination executor is configured. No record was reserved and no money moved.' });
+
   let body;
   try { body = JSON.parse(await readBody(req)); }
   catch (e) {
@@ -14759,6 +14757,10 @@ async function handleCreate(req, res, preset = {}) {
   }
   if (preset.rail && !body.rail) body.rail = preset.rail;
   const recipientWhole = mergeRecipient(body);
+  const internalGmmDestination = normalizeKind(recipientWhole.kind || recipientWhole.type || '') === 'gmm_account';
+  if (!internalGmmDestination && !directDoorReady()) return sendJson(res, 409, {
+    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+    message: 'No authorized external destination executor is configured. No record was reserved and no money moved.' });
   if (preset.kind && !recipientWhole.kind && !recipientWhole.type) recipientWhole.kind = preset.kind;
   if (preset.requiredKinds) {
     const k = String(recipientWhole.kind || recipientWhole.type || '').toLowerCase();
@@ -14857,9 +14859,10 @@ async function handleStatus(req, res, id, verify) {
 }
 async function handleResume(req, res, id) {
   if (!authorize(req, res)) return;
-  if (!directDoorReady()) return sendJson(res, 409, {
-    error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
-    message: 'No authorized external destination executor is configured. Existing transfer state is unchanged.' });
+  if (normalizeKind(record.destination?.kind) !== 'gmm_account' && !directDoorReady())
+    return sendJson(res, 409, {
+      error: 'EXTERNAL_DISPATCH_NOT_CONFIGURED',
+      message: 'No authorized external destination executor is configured. Existing transfer state is unchanged.' });
   const record = findRecord(id);
   if (!record) return sendJson(res, 404, { error: 'NOT_FOUND' });
   ensureExecutionCommandId(record);
