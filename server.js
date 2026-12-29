@@ -4890,8 +4890,6 @@ function v35PendingGates(status) {
   if (!evidence.welcome_evidence_approver_url_configured) gates.push({
     gate: 'independent_external_evidence_verifier_not_configured',
     status: 'pending',
-    gate: 'independent_external_evidence_verifier_not_configured',
-    status: 'pending',
     exact_next_step: 'Connect an independently operated destination evidence verifier. An in-app key, account slot, or typed reference cannot certify external credit or settlement.',
     endpoint: null, env_names: [] });
   for (const slot of status.cards.slots) {
