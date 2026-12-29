@@ -22,8 +22,10 @@ test('Node HTTP adapter separates process liveness from external dependency read
   assert.equal((await ready.json()).banking_rail_authorized, false);
 
   const routeReadiness = await fetch(`${base}/v1/superwoman/readiness`);
-  assert.equal(routeReadiness.status, 503);
-  assert.equal((await routeReadiness.json()).banking_rail_authorized, false);
+  assert.equal(routeReadiness.status, 200); // API is reachable even when no external rail is ready.
+  const routeReadinessBody = await routeReadiness.json();
+  assert.equal(routeReadinessBody.api_reachable, true);
+  assert.equal(routeReadinessBody.banking_rail_authorized, false);
 
   const malformed = await fetch(`${base}/api/source/v1/superwoman/deliveries`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{'
