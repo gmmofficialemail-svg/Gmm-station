@@ -1296,11 +1296,12 @@ function v38CapabilityRoute(id) {
   return { capability: id, external_facing: external,
     route: GMM_DIRECT_MONEY_ROUTE, money_route: GMM_DIRECT_MONEY_ROUTE,
     welcome_in_path: false,
-    model: 'gmm_account_to_destination_external_dispatch_not_configured',
+    model: directDoorReady() ? 'gmm_account_to_destination_rail_transport_configured'
+      : 'gmm_account_to_destination_external_dispatch_not_configured',
     through: 'gmm_account',
     outside_recognition: false, third_party: false,
-    other_third_parties: 'none', direct_ready: false,
-    direct_missing: ['external_dispatch_not_configured'],
+    other_third_parties: 'none', direct_ready: directDoorReady(),
+    direct_missing: directDoorReady() ? [] : ['external_dispatch_not_configured'],
     dispatch_endpoint: 'POST /v1/superwoman/settlements',
     initiate_endpoint: 'POST /v1/superwoman/capabilities-v27/initiate',
     welcome_dispatch_configured_in_code: false,
@@ -4943,7 +4944,6 @@ function v36Preflight(status, pendingGates, activity) {
     'carrier_destination_access_not_verified',
     'carrier_outgoing_rail_access_not_established',
     'persistence_disk_not_mounted',
-    'independent_external_evidence_verifier_not_configured',
     'destination_credit_pending_bound_evidence'];
   const sendBlockers = all.filter(g => sendGateIds.includes(g.gate));
   const cardBlockers = all.filter(g => /^card_slot_\d+_/.test(g.gate));
@@ -4965,7 +4965,7 @@ function v36Preflight(status, pendingGates, activity) {
     if (gate === 'persistence_disk_not_mounted')
       return 'Account records need setup';
     if (gate === 'independent_external_evidence_verifier_not_configured')
-      return 'Verification needed';
+      return 'External settlement verification needed';
     if (gate === 'destination_credit_pending_bound_evidence')
       return 'Processing — waiting for the receiving bank';
     const card = /^card_slot_(\d+)_/.exec(gate);
@@ -7645,12 +7645,7 @@ function handleV36PayPage(req, res, token) {
 
 function directDoorConfigured(env = process.env) { return WELCOME_DELIVERY_DOOR.configured; }
 function configuredRail(env = process.env) {
-  const rail = v34DispatchConfig(env);
-  return rail.configured === true &&
-    rail.adapter !== 'manual_nacha_download' &&
-    rail.adapter !== 'paypal_capability_only' &&
-    rail.adapter !== 'unit_ach' &&
-    rail.adapter !== 'venmo_ach_direct_deposit' ? rail : rail;
+  return v34DispatchConfig(env);
 }
 function directDoorReady(env = process.env) {
   const rail = configuredRail(env);
@@ -7662,8 +7657,8 @@ function directDoorReady(env = process.env) {
 function destinationDoorReady(kind, env = process.env) {
   const normalized = normalizeKind(kind || '');
   const rail = configuredRail(env);
-  if (!rail.configured) return false;
   if (normalized === 'gmm_account') return true;
+  if (!rail.configured) return false;
   if (normalized === 'external_bank_account')
     return ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
       'rtp_https', 'fednow_https', 'wire_https'].includes(rail.adapter);
