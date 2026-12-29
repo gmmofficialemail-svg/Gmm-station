@@ -240,72 +240,39 @@ function welcomeEvidenceApproverState() {
     return st;
   } catch { return null; }
 }
-function welcomeEvidenceApproverView(env = process.env) {
-  const st = welcomeEvidenceApproverState();
-  const u = welcomeEvidenceApproverUrl(env);
-  const configured = !!(st && u.url_valid);
-  return { approver_id: WELCOME_EVIDENCE_APPROVER_ID,
-    name: 'Welcome to Any and Everything Banking',
-    role: 'external_bank', bank_kind: 'external_bank',
-    designated_bank: false, interface_only: false,
-    pathway: 'pathway_out', pathway_out: true,
-    url: u.url, url_path: u.url_path, url_valid: u.url_valid,
-    url_override: u.override,
-    url_override_env_name: u.override_env_name,
-    configured, public_key: st ? st.public_key : null,
-    signer_fingerprint: st ? st.signer_fingerprint : null,
-    fingerprint_algorithm: 'sha256', signature: 'ed25519',
+function welcomeEvidenceApproverView() {
+  return { approver_id: null, name: 'Independent destination evidence verifier',
+    role: 'not_configured', bank_kind: 'not_configured',
+    designated_bank: false, interface_only: true,
+    pathway: 'external_evidence_verification', pathway_out: false,
+    url: null, url_path: null, url_valid: false, url_override: false,
+    configured: false, public_key: null, signer_fingerprint: null,
+    fingerprint_algorithm: null, signature: null,
     private_key_returned: false, allowlist_used: false,
-    created_at: st ? (st.created_at || null) : null,
-    status: configured ? 'configured'
-      : 'pending_welcome_evidence_approver_url' };
+    created_at: null,
+    status: 'independent_external_evidence_verifier_not_configured' };
 }
 function ensureWelcomeEvidenceApprover() {
-  const existing = welcomeEvidenceApproverState();
-  if (existing) {
-    // Idempotent: never replace Welcome's key. A stored key whose
-    // private side no longer decrypts/matches fails closed in the
-    // view instead of silently rotating identity.
-    const pem = v34DecryptSecret(
-      'welcome-evidence-approver-private-key',
-      existing.private_key_encryption);
-    let ok = false;
-    try {
-      ok = !!pem && crypto.createPublicKey(
-        crypto.createPrivateKey(pem))
-        .export({ type: 'spki', format: 'der' })
-        .toString('base64url') === existing.public_key;
-    } catch { ok = false; }
-    if (!ok) return { ...welcomeEvidenceApproverView(),
-      configured: false,
-      status: 'welcome_evidence_approver_key_unreadable' };
-    return welcomeEvidenceApproverView();
-  }
-  const pair = crypto.generateKeyPairSync('ed25519');
-  const publicKey = pair.publicKey
-    .export({ type: 'spki', format: 'der' }).toString('base64url');
-  const encryption = v34EncryptSecret(
-    'welcome-evidence-approver-private-key',
-    pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
-  if (!encryption) return welcomeEvidenceApproverView();
-  const acct = welcomeAccount();
-  acct.evidence_approver = {
-    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
-    role: 'external_bank', public_key: publicKey,
-    signer_fingerprint: crypto.createHash('sha256')
-      .update(Buffer.from(publicKey, 'base64url')).digest('hex'),
-    private_key_encryption: encryption,
-    created_at: new Date().toISOString() };
-  saveRecords();
   return welcomeEvidenceApproverView();
 }
+function signWelcomeEvidenceObject() {
+  throw new Error('INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED');
+}
+function trustedEvidenceFingerprints() { return []; }
+function evidenceObjectCanonical(o) {
+  return JSON.stringify({
+    object_type: o.object_type, version: o.version, gate: o.gate,
+    subject_id: o.subject_id, amount_minor: o.amount_minor ?? null,
+    currency: o.currency ?? null, account_last4: o.account_last4 ?? null,
+    routing_last4: o.routing_last4 ?? null,
+    evidence_reference: o.evidence_reference,
+    settlement_kind: o.settlement_kind ?? null,
+    approver_id: o.approver_id, issued_at: o.issued_at,
+    expires_at: o.expires_at, event_id: o.event_id ?? null,
+  });
+}
+function verifyEvidenceObject() { return null; }
 
-// Evidence values created inside the app (v50): sync key/token,
-// rail signing/bearer, internal card references. Idempotent,
-// secrets encrypted at rest, masked fingerprints only in views.
-// External issuance (bank credentials, Nacha company ID, card
-// network BIN/issuer agreement, destination credit) is never
-// invented; those stay named gates in the view.
 function welcomeEvidenceValuesState() {
   try {
     const acct = (collections.accounts || []).find((a) => a &&
@@ -659,24 +626,20 @@ function verifyEvidenceObject(obj, expected = {}, env = process.env) {
       expires_at: obj.expires_at, signed_evidence_verified: true };
   } catch { return null; }
 }
-function evidenceObjectGateView(env = process.env) {
-  const approver = welcomeEvidenceApproverView(env);
+function evidenceObjectGateView() {
   return { object_type: EVIDENCE_OBJECT_TYPE, version: EVIDENCE_OBJECT_VERSION,
-    audience: EVIDENCE_OBJECT_AUDIENCE, signature: 'ed25519_dynamic_assertion',
-    approver_id: WELCOME_EVIDENCE_APPROVER_ID,
-    approver_role: 'external_bank',
-    welcome_evidence_approver_url: approver.url,
-    welcome_evidence_approver_url_path: approver.url_path,
-    welcome_evidence_approver_url_valid: approver.url_valid,
-    welcome_evidence_approver_url_configured: approver.configured,
-    signer_fingerprint: approver.signer_fingerprint,
-    public_key: approver.public_key,
-    allowlist_used: false,
-    string_evidence_reference_accepted: false,
+    audience: EVIDENCE_OBJECT_AUDIENCE, signature: 'external_signature_required',
+    approver_id: null, approver_role: 'not_configured',
+    welcome_evidence_approver_url: null,
+    welcome_evidence_approver_url_path: null,
+    welcome_evidence_approver_url_valid: false,
+    welcome_evidence_approver_url_configured: false,
+    signer_fingerprint: null, public_key: null,
+    allowlist_used: false, string_evidence_reference_accepted: false,
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     binding: ['gate','subject_id','amount_minor','account_last4','routing_last4','expiry'],
-    status: approver.configured ? 'pending_signed_evidence_per_gate'
-      : 'pending_welcome_evidence_approver_url' };
+    status: 'independent_external_evidence_verifier_not_configured',
+    exact_next_step: 'No independent destination evidence verifier is connected. In-app keys, GMM, Superwoman, the owner, and the builder cannot self-certify external credit or settlement.' };
 }
 // Persistence readiness, externally provable: mode is persistent_disk only
 // when the data file sits under a real non-root mountpoint (read from
@@ -4492,6 +4455,12 @@ async function handleV34Dispatch(req, res) {
 }
 async function handleV34Evidence(req, res) {
   if (!authorize(req, res)) return;
+  await readBody(req).catch(() => '');
+  return sendJson(res, 409, {
+    error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED',
+    applied: false, external_settled: false, settled_claimed: false,
+    destination_credited_minor: 0,
+    message: 'No independent destination verifier is configured. No in-app signature or typed reference can settle or credit an external transfer.' });
   let body; try { body = JSON.parse(await readBody(req) || '{}'); }
   catch { return sendJson(res, 400, { error: 'INVALID_JSON' }); }
   if (body.superwoman_authorized !== true)
@@ -18082,7 +18051,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/v1/superwoman/complete-out-v34/status') { return await handleV34Status(req, res); }
     if (req.method === 'GET' && pathname === '/v1/welcome/evidence-values') { if (!authorize(req, res)) return; const view = welcomeEvidenceValuesView(); return sendJson(res, view.created_inside_app ? 200 : 404, { build: BUILD, ...view }); }
     if (req.method === 'GET' && pathname === '/v1/welcome/architecture-slots') { if (!authorize(req, res)) return; const view = welcomeArchitectureSlotsView(); return sendJson(res, view.filled_inside_app ? 200 : 404, { build: BUILD, ...view }); }
-    if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); if (!view.configured) return sendJson(res, 404, { error: 'WELCOME_EVIDENCE_APPROVER_NOT_CONFIGURED', build: BUILD, ...view, exact_next_step: 'Owner PIN unlock generates Welcome evidence-approver key inside the app.' }); return sendJson(res, 200, { build: BUILD, ...view }); }
+    if (req.method === 'GET' && pathname === '/v1/welcome/evidence-approver') { const view = welcomeEvidenceApproverView(); return sendJson(res, 410, { error: 'INDEPENDENT_EXTERNAL_EVIDENCE_VERIFIER_NOT_CONFIGURED', build: BUILD, ...view, applied: false }); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/pin-unlock') { return await handlePinUnlock(req, res); }
     if (req.method === 'GET' && pathname === '/v1/superwoman/my-money') { return await handleMyMoney(req, res); }
     if (req.method === 'POST' && pathname === '/v1/superwoman/my-money/send') { return await handleMyMoneySend(req, res); }
