@@ -2,9 +2,10 @@
 /*
  * Welcome rail adapters (v38 audit follow-up).
  *
- * GMM account -> Superwoman -> destination. Welcome is an internal
- * external-account slot, not a bank or third-party provider. This module
- * is only a GMM-owned destination transport adapter and never proves
+ * GMM account -> Superwoman -> destination. Welcome represents the
+ * external source bank, Sterling Bank, whose account holds the user's
+ * funds. This module configures the outside carrier transport; it does
+ * not itself establish a bank connection or prove
  * destination credit. It never claims delivery: `submitted`
  * requires a bound acknowledgement (see validateRailAck), and
  * destination credit / settled still requires bound destination
@@ -48,8 +49,8 @@ const SELECTABLE_ADAPTER_IDS = Object.freeze(ADAPTER_IDS.filter(
 
 // Legacy Unit env names, recognized only to report them as
 // replaced-by-architecture; they no longer select or configure
-// an outgoing route. The Welcome slot remains an internal account record, not an external
-// bank or provider. Unit is not selectable and never replaces GMM's account.
+// an outgoing route. Welcome remains the external Sterling Bank source
+// institution; Unit is not selectable and never replaces that bank.
 // and no Unit value (token/customer/deposit/webhook secret) is ever
 // returned by a view function -- env NAMES and missing lists only.
 const UNIT_ENV_NAMES = Object.freeze([
@@ -292,10 +293,11 @@ const ADAPTERS = Object.freeze({
       'GMM_WELCOME_RAIL_TIMEOUT_MS'],
     body: 'text/plain Nacha file (94-char records), metadata in headers',
     exact_next_step: 'Set GMM_WELCOME_RAIL_ADAPTER=ach_nacha_https, ' +
-      'the ODFI/bank file-submission HTTPS URL, and the auth that ' +
-      'bank issued (HMAC signing key or bearer token). The bank ' +
+      'the ODFI/bank file-submission HTTPS URL. Authentication uses ' +
+      'GMM dynamic workload identity; the receiving bank must ' +
+      'explicitly trust its public-key fingerprint. The bank ' +
       'must also have issued the originator/company ID and approved ' +
-      'ACH origination for the Welcome account; code cannot grant that.',
+      'ACH origination for the Sterling Bank account; code cannot grant that.',
   }),
   ach_nacha_sftp: Object.freeze({
     label: 'ACH/Nacha file submission to ODFI/bank SFTP drop',
