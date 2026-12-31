@@ -2,9 +2,9 @@
 /*
  * Welcome carrier connection (v59).
  *
- * Welcome to Any and Everything Banking is the outside external
- * bank in the pathway out. This module is the connection from
- * Welcome to the outside carrier that actually transmits to the
+ * Welcome represents Sterling Bank, the external source bank that
+ * holds the user's funds. This module manages the connection from
+ * that bank's outgoing path to the outside carrier that transmits to the
  * receiving bank (ODFI Nacha HTTPS/SFTP, RTP, FedNow, wire,
  * or an external generic bank API). Unit/PayPal/Stripe are
  * replaced by architecture slots and are never carriers.
@@ -239,8 +239,8 @@ function buildCarrierProbe(env = {}, { probeReference,
     probe_reference: reference,
     adapter: c.id,
     originator: {
-      institution: 'Welcome to Any and Everything Banking',
-      role: 'external_bank_in_pathway_out' },
+      institution: 'Sterling Bank',
+      role: 'external_source_bank_in_pathway_out' },
     amount_minor: 0, currency: 'USD', money_moved: false,
     timestamp });
   const headers = {
