@@ -1,6 +1,6 @@
 /**
  * Bank capability registry: exactly 120 capabilities under the 31
- * architectures. This registry is separate from the 92 Welcome/V27
+ * architectures. This registry is separate from the 91 Welcome/V27
  * modules; the two are never summed into a combined total.
  * Registry honesty: listed/coded here means represented in the
  * registry with a named code place. It is not configured,
