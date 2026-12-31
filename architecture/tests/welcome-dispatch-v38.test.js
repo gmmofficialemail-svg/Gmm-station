@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
-test('external account slot is not misrepresented as a bank or third party', () => {
+test('Welcome represents Sterling Bank as the external source bank without claiming connectivity', () => {
   assert.ok(server.includes("const BUILD = 'gmm-carrier-auto-establish-v63'"));
   assert.ok(server.includes('WELCOME_EXTERNAL_ACCOUNT_IDENTITY'));
-  assert.ok(server.includes("role: 'external_account'"));
+  assert.ok(server.includes("role: 'external_source_bank'"));
+  assert.ok(server.includes("bank_kind: 'external_bank'"));
+  assert.ok(server.includes("name: 'Sterling Bank'"));
   assert.ok(server.includes('third_party: false'));
   assert.ok(server.includes('outside_recognition: false'));
-  assert.ok(server.includes("outside_recognition_name: 'external_account_slot_not_verified'"));
+  assert.ok(server.includes("outside_recognition_name: 'sterling_bank_connection_not_verified'"));
   assert.ok(server.includes('recognized_institution: false'));
   assert.ok(server.includes('direct_ready: false'));
 });
