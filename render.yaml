@@ -121,6 +121,8 @@ services:
       # Welcome outgoing rail endpoint only; no static credential.
       - key: GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL
         sync: false
+      - key: GMM_CARRIER_OUTGOING_RAIL_INSTITUTION
+        sync: false
       - key: GMM_PUBLIC_BASE_URL
         value: "https://gmm-station.onrender.com"
       - key: GMM_STATION_BACKUP_KEEP
