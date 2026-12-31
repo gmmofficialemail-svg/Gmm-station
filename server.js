@@ -6395,6 +6395,13 @@ async function handleV37AchOriginate(req, res) {
   if (!['credit', 'debit'].includes(direction))
     return sendJson(res, 422, { error: 'DIRECTION_INVALID',
       allowed: ['credit', 'debit'] });
+  // Outgoing ACH credits must not create a record or reserve funds until
+  // an authorized external destination executor is configured.
+  const railBlock = direction === 'credit' ? welcomeRailPreflightBlocker() : null;
+  if (railBlock) return sendJson(res, 409, { ...railBlock,
+    blockers: [railBlock], preflight_blocked: true, settled_claimed: false,
+    credited_minor_claimed: 0,
+    message: 'External execution is not configured. Nothing moved.' });
   const result = v37AchOriginateRecord(body, key, direction);
   if (!result.record) return sendJson(res, result.http, result.payload);
   return sendJson(res, result.http, v37RecordView(result.record,
