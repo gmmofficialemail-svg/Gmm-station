@@ -218,7 +218,7 @@ function circulationView({ at = new Date(), records = [],
     registries: {
       architectures_total: 31,
       bank_capabilities_total: 120,
-      welcome_modules_total: 92,
+      welcome_modules_total: 91,
       counts_summed: false,
     },
     pumping_in: [
