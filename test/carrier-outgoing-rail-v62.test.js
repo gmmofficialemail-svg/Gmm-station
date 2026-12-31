@@ -194,6 +194,19 @@ test('endpoints inside only; gate named; no money',
     assert.equal(j.payment_initiated, false);
     assert.equal(j.money_moved, false);
 
+    // When neither setting is present, report both exact missing
+    // configuration names rather than hiding the institution gap.
+    res = await fetch(base +
+      '/v1/superwoman/carrier-outgoing-rail/establish', {
+        method: 'POST', headers: auth(),
+        body: JSON.stringify({ superwoman_authorized: true,
+          idempotency_key: 'http-2' }) });
+    assert.equal(res.status, 409);
+    const missingBoth = await res.json();
+    assert.deepEqual(missingBoth.missing_env_names, [
+      'GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL',
+      'GMM_CARRIER_OUTGOING_RAIL_INSTITUTION']);
+
     const list = await (await fetch(base +
       '/v1/superwoman/carrier-outgoing-rail',
       { headers: auth() })).json();
