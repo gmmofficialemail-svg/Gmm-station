@@ -2655,10 +2655,12 @@ async function handleCarrierOutgoingRail(req, res, rawPath) {
   const institution = String(body.institution ||
     body.institutionName || process.env
     .GMM_CARRIER_OUTGOING_RAIL_INSTITUTION || '').trim();
-  if (!connector) {
-    const missing = [];
-    if (!endpoint || isOwnServiceUrl(endpoint, process.env))
-      missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
+  const missing = [];
+  if (!endpoint || isOwnServiceUrl(endpoint, process.env))
+    missing.push('GMM_CARRIER_OUTGOING_RAIL_ENDPOINT_URL');
+  if (!institution)
+    missing.push('GMM_CARRIER_OUTGOING_RAIL_INSTITUTION');
+  if (!connector || !institution) {
     return sendJson(res, 409, { build: BUILD,
       error: 'NO_AUTHORIZED_INSTITUTION_CONNECTOR',
       missing_env_names: missing,
@@ -2666,9 +2668,10 @@ async function handleCarrierOutgoingRail(req, res, rawPath) {
       outgoing_access_claimed: false,
       payment_initiated: false, money_moved: false,
       settled_claimed: false,
-      message: 'No receiving-institution approved outgoing ' +
-        'rail integration is configured. Access is not ' +
-        'established and nothing was announced or sent.' });
+      message: 'The receiving-institution name and approved ' +
+        'outgoing-rail endpoint must both be configured. ' +
+        'Access is not established and nothing was announced ' +
+        'or sent.' });
   }
   try {
     const { record, duplicate } = await establishOutgoingRail({
