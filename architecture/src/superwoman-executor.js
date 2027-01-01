@@ -532,9 +532,9 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
 
   const report = () => Object.freeze({
     executor: SUPERWOMAN_EXECUTOR,
-    money_route: 'gmm_account_to_destination',
-    dispatch_path: 'gmm_account_to_destination',
-    welcome_in_path: false,
+    money_route: 'gmm_superwoman_welcome_to_destination',
+    dispatch_path: 'gmm_superwoman_welcome_to_destination',
+    welcome_in_path: true,
     // The executor is present; it does not self-authorize and does
     // not claim a dispatch rail or verifier it was not given.
     authorized: false,
@@ -547,9 +547,9 @@ export function createSuperwomanExecutor({ pool = null, store = new Map(),
 
   return Object.freeze({
     executor: SUPERWOMAN_EXECUTOR,
-    money_route: 'gmm_account_to_destination',
-    dispatch_path: 'gmm_account_to_destination',
-    welcome_in_path: false,
+    money_route: 'gmm_superwoman_welcome_to_destination',
+    dispatch_path: 'gmm_superwoman_welcome_to_destination',
+    welcome_in_path: true,
     authorized: false,
     durable,
     execute,
