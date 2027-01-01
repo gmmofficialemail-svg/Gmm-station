@@ -32,7 +32,10 @@ export const ARCHITECTURE_SLOT_MAP = Object.freeze({
   destination_adapter_registry: Object.freeze(['10', '13', '29', '30']),
   settlement_feed_ingestion: Object.freeze(['11', '14', '21', '23']),
   sponsor_authorization_evidence: Object.freeze(['04', '26', '31']),
-  card_issuer_adapter_slot: Object.freeze(['13', '20', '31']),
+  // Card capability uses the complete existing card architecture set from
+  // card-readiness.js: identity, ledger, authorization, reconciliation,
+  // issuer/API security, integrity, delivery assurance, activation, governance.
+  card_issuer_adapter_slot: Object.freeze(['03', '07', '09', '12', '13', '20', '25', '29', '30', '31']),
   fifteen_station_connection_state: Object.freeze(['15', '25']),
   workers_money_in: Object.freeze(['15', '07', '12', '25', '29', '31']),
   render_env_presence: Object.freeze(['03', '20', '24']),
@@ -280,7 +283,7 @@ export function ingestSettlementEvidence({ dispatch, evidence } = {}) {
   });
 }
 
-/** 13+20+31: card issuer slot; usable only on card-network confirmation. */
+/** 03+07+09+12+13+20+25+29+30+31: card issuer slot; usable only on bound card-network confirmation. */
 export function evaluateCardIssuerSlot({ programConfigured = false, networkConfirmation = null, cardRef = null } = {}) {
   const confirmed = isBoundVerifiedEvidence(networkConfirmation, cardRef ? { cardRef } : {});
   return Object.freeze({
