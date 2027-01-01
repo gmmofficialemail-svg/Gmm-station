@@ -67,6 +67,11 @@ function fiveScreenAppHtml() {
     border:1px solid var(--border)}
   .btn-chrome{background:linear-gradient(180deg,#ffffff,#c9ccd6 55%,#eef0f5);
     color:var(--chrome-ink);box-shadow:inset 0 1px 0 #fff,0 8px 18px rgba(0,0,0,.45)}
+  .route-card{margin:12px 0 4px;padding:14px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(145deg,#17171c,#09090b)}
+  .route-title{font-size:12px;color:var(--muted);margin-bottom:8px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+  .route-flow{font-size:13px;line-height:1.7;font-weight:650}
+  .route-flow span{color:var(--chrome)}
+  .route-note{font-size:11px;color:var(--muted);margin-top:6px}
   .list{border-top:1px solid var(--border)}
   .list-row{width:100%;background:none;border:none;
     border-bottom:1px solid var(--border);color:var(--text);
@@ -191,6 +196,7 @@ function fiveScreenAppHtml() {
     <section class="screen active" data-screen="banking">
       <div class="balance-amount tabular" id="balance-display">Load to show</div>
       <div class="muted">Cash balance</div>
+      <div class="route-card" aria-label="Outgoing money path">\n        <div class="route-title">Outgoing money path</div>\n        <div class="route-flow">GMM <span>→</span> Superwoman <span>→</span> Welcome / Sterling Bank <span>→</span> Receiving destination</div>\n        <div class="route-note">Welcome is the external source bank. A transfer is complete only when the destination confirms credit.</div>\n      </div>
       <div class="pill-row">
         <button class="btn btn-secondary" id="open-add-cash">Add cash</button>
         <button class="btn btn-secondary" id="open-cash-out">Cash out</button>
@@ -544,6 +550,7 @@ function paySheet(){
   if(!state.token){pinSheet('');return;}
   if(!state.payKey)state.payKey=freshKey();
   openSheet('<h3>Pay</h3>'+
+    '<div class="muted">Outgoing route: GMM → Superwoman → Welcome / Sterling Bank → receiving destination. Welcome is the external source bank.</div>'+
     '<label>Amount</label><input id="pay-amount" inputmode="decimal" '+
     'value="'+esc(state.amount||'')+'" placeholder="0.00">'+
     '<label>Recipient</label><input id="pay-name" '+
