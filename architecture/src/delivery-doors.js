@@ -235,12 +235,15 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
         return Object.freeze({ accepted: false, providerReference,
           state: 'failed', reason: String(j.reason ?? j.error ?? 'DELIVERY_DOOR_REJECTED'), outgoingMode: 'gmm_superwoman_welcome_to_destination', externalProviderInCode: false });
       }
-      const bad = (a, b) => a != null && a !== b;
-      if (bad(j.transfer_id ?? j.transferId, transferId)
-          || bad(j.amount_minor ?? j.amountMinor, amountMinor)
-          || bad(j.currency, 'USD')
-          || bad(normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? kind), kind)
-          || bad(j.recipient_reference ?? j.recipientReference, recipientReference)) {
+      // A provider's terminal response must echo every transfer binding.
+      // Missing echoes are not treated as a match to our own request data.
+      const ackTransferId = j.transfer_id ?? j.transferId;
+      const ackAmountMinor = j.amount_minor ?? j.amountMinor;
+      const ackKind = normalizeDestinationKind(j.destination_kind ?? j.destinationKind);
+      const ackRecipient = j.recipient_reference ?? j.recipientReference;
+      if (ackTransferId !== transferId || ackAmountMinor !== amountMinor ||
+          j.currency !== 'USD' || ackKind !== kind ||
+          ackRecipient !== recipientReference) {
         return Object.freeze({ accepted: false, providerReference: null,
           state: 'failed', reason: 'DELIVERY_DOOR_UNBOUND_CONFIRMATION',
           outgoingMode: 'gmm_superwoman_welcome_to_destination', externalProviderInCode: false });
@@ -278,21 +281,32 @@ export function buildDeliveryDoors(env = {}, { fetchImpl = globalThis.fetch,
           'X-GMM-Destination-Kind': kind } }));
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`DELIVERY_DOOR_STATUS_HTTP_${res.status}`);
-      const bound = { providerReference, recipientReference: expected.recipientReference ?? j.recipient_reference ?? null, evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference) };
+      const bound = {
+        providerReference,
+        recipientReference: j.recipient_reference ?? j.recipientReference ?? null,
+        evidenceId: String(j.evidence_id ?? j.evidenceId ?? providerReference),
+      };
       const raw = String(j.status ?? '').toLowerCase();
+      const statusTransferId = j.transfer_id ?? j.transferId ?? null;
+      const statusAmountMinor = j.amount_minor ?? j.amountMinor ?? null;
+      const statusCurrency = j.currency ?? null;
+      const statusKind = normalizeDestinationKind(j.destination_kind ?? j.destinationKind);
       return Object.freeze({
         state: SETTLED.includes(raw) ? 'settled'
           : FAILED.includes(raw) ? 'failed' : 'processing',
-        providerReference, transferId: expected.transferId,
+        providerReference, transferId: statusTransferId,
         sourceAccountId: expected.sourceAccountId ?? null,
         recipientReference: bound.recipientReference,
-        amountMinor: expected.amountMinor, currency: 'USD',
-        destinationKind: kind, evidenceId: bound.evidenceId,
+        amountMinor: statusAmountMinor, currency: statusCurrency,
+        destinationKind: statusKind, evidenceId: bound.evidenceId,
         source: 'gmm_superwoman_welcome_delivery_door',
         providerVerified: SETTLED.includes(raw)
-          && (j.transfer_id ?? j.transferId ?? expected.transferId) === expected.transferId
-          && (j.amount_minor ?? j.amountMinor ?? expected.amountMinor) === expected.amountMinor
-          && normalizeDestinationKind(j.destination_kind ?? j.destinationKind ?? kind) === kind,
+          && statusTransferId === expected.transferId
+          && statusAmountMinor === expected.amountMinor
+          && statusCurrency === 'USD'
+          && statusKind === kind
+          && Boolean(expected.recipientReference)
+          && bound.recipientReference === expected.recipientReference,
       });
     },
     async verifyStatusEvidence(status, transfer) {
