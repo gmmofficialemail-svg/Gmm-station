@@ -232,9 +232,19 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
     if (result?.state === 'settled' && result.providerReference) {
       return { status: 'delivered', external_reference: result.providerReference };
     }
-    if (result?.reason === 'DELIVERY_DOOR_NOT_DELIVERED') {
+    // A timeout/network error, HTTP ambiguity, or unbound response may
+    // have reached the outside gateway. Keep the execution reserved and
+    // require status confirmation; never release/retry it as a definite
+    // failure. Only a clear pre-dispatch blocker or explicit rejection
+    // is classified as not-sent/failed by the executor.
+    if (['DELIVERY_DOOR_NOT_DELIVERED', 'DELIVERY_DOOR_FAILED',
+      'DELIVERY_DOOR_UNBOUND_CONFIRMATION'].includes(result?.reason) ||
+      String(result?.reason ?? '').startsWith('DELIVERY_DOOR_HTTP_')) {
       return { status: 'processing', external_reference: result.providerReference ?? null,
         reason: result.reason };
+    }
+    if (result?.state === 'incomplete') {
+      return { status: 'not_sent', reason: result.reason ?? 'WELCOME_DESTINATION_NOT_CONFIGURED' };
     }
     return { status: 'failed', reason: result?.reason ?? 'WELCOME_DESTINATION_DISPATCH_REJECTED' };
   };
