@@ -37,6 +37,16 @@ test('no dispatch configured: not_sent for all seven doors, never delivered', as
   const executor = createSuperwomanExecutor();
   assert.equal(executor.report().dispatch_configured, false);
   assert.equal(executor.report().authorized, false);
+  assert.equal(executor.report().money_route,
+    'gmm_superwoman_welcome_to_destination');
+  assert.equal(executor.report().dispatch_path,
+    'gmm_superwoman_welcome_to_destination');
+  assert.equal(executor.report().welcome_in_path, true);
+  assert.equal(executor.money_route,
+    'gmm_superwoman_welcome_to_destination');
+  assert.equal(executor.dispatch_path,
+    'gmm_superwoman_welcome_to_destination');
+  assert.equal(executor.welcome_in_path, true);
   for (const kind of KINDS) {
     const r = await executor.execute(kind, bodyFor(kind));
     assert.equal(r.status, 'not_sent', kind);
