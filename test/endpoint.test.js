@@ -2789,7 +2789,7 @@ test('v13 balance mapping: seeded null checking maps recorded app-ledger balance
   assert.equal(checking[0].balance_minor, 672534011 - 150000);
   const ready = await (await fetch(base + '/v1/internal-processor/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(ready.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(ready.internal_processor.source_balance_minor, 672534011 - 150000);
   assert.equal(ready.internal_processor.balance_source, 'funded_checking');
   assert.equal(ready.internal_processor.balance_mapped, false);
@@ -2909,7 +2909,7 @@ test('v14 external out door: Venmo validated then exact blocker; invalid refused
   assert.equal((await badEmail.json()).error, 'RECEIVER_EMAIL_INVALID');
   const ready = await (await fetch(base + '/v1/external-out-door/readiness',
     { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(ready.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(ready.external_out_door.static_keys, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.activated, false);
   assert.equal(ready.external_out_door.destinations.paypal_email.paypal_settlement_authority, false);
@@ -3057,7 +3057,7 @@ test('v17 unified card network: retail/online fails closed without bound partner
   const coll = require('../server.js')._collections();
   coll.accounts.find((x) => x.id === 'checking').balance_minor = 100000;
   const ready = await (await fetch(base + '/v1/card-network/readiness', { headers: auth })).json();
-  assert.equal(ready.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(ready.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(ready.live_authorization_ready, false);
   assert.equal(ready.spendable_retail_online, false);
   assert.equal(ready.spendable_inside_gmm, true);
@@ -3157,7 +3157,7 @@ test('payout capability keeps PayPal destination-only and blocks bank send witho
   const welcome = coll.accounts.find((x) => x.id === 'welcome-any-and-everything-banking-account');
   welcome.balance_minor = 0;
   const root = await (await fetch(base + '/')).json();
-  assert.equal(root.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   let res = await fetch(base + '/v1/superwoman/payout-capability', { headers: auth });
   const j = await res.json();
   assert.equal(j.payout_capability.paypal_role, 'capability_source_reference_only');
@@ -3198,7 +3198,7 @@ test('payout capability keeps PayPal destination-only and blocks bank send witho
 
 test('v32 external account slot stays unverified until a real executor exists', async () => {
   const root = await (await fetch(base + '/', { headers: auth })).json();
-  assert.equal(root.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.direct_ready, false);
   const res = await fetch(base + '/v1/superwoman/welcome-routing-account',
     { headers: auth });
@@ -3229,7 +3229,7 @@ test('v32 external account slot stays unverified until a real executor exists', 
 
 test('v27 capability catalog does not authorize or reserve external sends', async () => {
   const root = await (await fetch(base + '/', { headers: auth })).json();
-  assert.equal(root.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   const res = await fetch(base + '/v1/superwoman/capabilities-v27', { headers: auth });
   assert.equal(res.status, 200);
   const view = await res.json();
@@ -3268,7 +3268,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
     delete process.env.GMM_CARD_CONTROLLED_LIVE_TXN_EVIDENCE_REF;
     let res=await fetch(base+'/v1/card-network/readiness',{headers:auth});
     let j=await res.json();
-    assert.equal(j.build,'gmm-carrier-auto-establish-v64');
+    assert.equal(j.build,'gmm-carrier-auto-establish-v63');
     assert.equal(j.spendable_retail_online,false);
     assert.equal(j.merchant_acceptance_claimed,false);
     assert.ok(j.blockers.includes('ISSUER_ISSUED_ACTIVE_CARD_REQUIRED'));
@@ -3295,7 +3295,7 @@ test('v28 full batch repair: env refs alone never spendable, distinct evidence r
 
 test('v31 signed evidence + persistence: pending without trusted signed evidence', async () => {
   const root = await (await fetch(base + '/', { headers: auth })).json();
-  assert.equal(root.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.persistence_mode, 'ephemeral'); // tmp data file, no disk claimed
   assert.equal(root.persistence.disk_mounted_claimed, false);
   assert.equal(root.evidence_object.allowlist_used, false);
@@ -3335,7 +3335,7 @@ test('v33 copycat ALL outside external bank: three bosses, stations workers', as
   const res = await fetch(base + '/v1/superwoman/welcome-external-bank', { headers: auth });
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.system_identity.bosses_total, 3);
   assert.equal(j.system_identity.bosses.gmm.part, 'inside');
   assert.equal(j.system_identity.bosses.gmm.person, 'man');
@@ -3389,7 +3389,7 @@ test('v34 complete-out: GMM+Welcome numbers masked/encrypted, send-page UI, Nach
     { headers: auth });
   assert.equal(res.status, 200);
   let j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.outside_recognition_role, 'unverified_external_account_slot');
   assert.equal(j.paypal_authority, false);
   assert.ok('numbers_entered' in j.gmm_numbers);
@@ -3630,7 +3630,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
       '/v1/superwoman/complete-out-v34/status', { headers: auth });
     assert.equal(res.status, 200);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+    assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
     assert.equal(j.gmm_numbers.numbers_entered, true);
     assert.equal(j.gmm_numbers.account_last4, '9111');
     // PIN unlock issued Welcome numbers inside the app in the
@@ -3646,7 +3646,7 @@ test('v34 restart survival: bound numbers survive a local server restart', async
 test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gates', async () => {
   let res = await fetch(base + '/', { headers: auth });
   let j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.dashboard.page, 'GET /superwoman/dashboard');
   assert.equal(j.dashboard.json, 'GET /v1/superwoman/dashboard-v35');
   assert.equal(j.dashboard.paypal_authority, false);
@@ -3678,7 +3678,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
   res = await fetch(base + '/v1/superwoman/dashboard-v35', { headers: auth });
   assert.equal(res.status, 200);
   j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.copycatting, true);
   assert.equal(j.paypal_authority, false);
   assert.equal(j.paypal_partnership, false);
@@ -3733,7 +3733,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
     assert.equal(g.status, 'pending');
     assert.ok(g.exact_next_step && g.exact_next_step.length > 10, g.gate);
   }
-  assert.equal(j.complete_out_v34.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.complete_out_v34.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.balances.gmm_checking.account_money_status.balance_classification, 'GMM_ACCOUNT_BALANCE');
   assert.equal(j.balances.welcome.account_money_status.requires_external_account_evidence, true);
   assert.equal(j.balances.welcome.direct_ready, false);
@@ -3750,7 +3750,7 @@ test('v35 dashboard: HTML shell, authorized JSON, 92 capabilities, truthful gate
 test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async () => {
   let res = await fetch(base + '/', { headers: auth });
   let j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.blueprint.json, 'GET /v1/superwoman/blueprint-v36');
   assert.equal(j.blueprint.paypal_authority, false);
   assert.equal(j.blueprint.paypal_partnership, false);
@@ -3776,7 +3776,7 @@ test('v36 blueprint: overview, pages, request/invoice/link/contact flows', async
   res = await fetch(base + '/v1/superwoman/blueprint-v36', { headers: auth });
   assert.equal(res.status, 200);
   j = await res.json();
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.paypal_authority, false);
   assert.equal(j.identity_only, 'gmm_welcome');
   assert.equal(j.station_workers.workers_remaining, 14);
@@ -4058,7 +4058,7 @@ test('v36 phone alias: all 21 sections GET, guards exact', async () => {
       { headers: auth });
     assert.equal(res.status, 200, section);
     const j = await res.json();
-    assert.equal(j.build, 'gmm-carrier-auto-establish-v64', section);
+    assert.equal(j.build, 'gmm-carrier-auto-establish-v63', section);
     assert.ok(!JSON.stringify(j).includes('123456789'), section);
   }
   const overview = await (await fetch(
@@ -4458,7 +4458,7 @@ test('v37 account records remain masked; ACH, microdeposit, and external verific
   await res.arrayBuffer();
   let [status, j] = await get('/v1/superwoman/routing-account-v37');
   assert.equal(status, 200);
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.theme.name, 'chrome_silver_and_black');
   assert.equal(j.display.welcome.routing_last4, '0015');
   assert.equal(j.display.welcome.account_last4, '4321');
@@ -4614,7 +4614,7 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
     idempotency_key: 'v38-welcome-dispatch-001' };
   [status, j] = await post('/v1/superwoman/welcome-dispatch', body);
   assert.equal(status, 200);
-  assert.equal(j.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(j.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(j.welcome_dispatch.status,
     'welcome_dispatched_packet_ready_rail_submission_not_configured');
   assert.equal(j.submitted, false);
@@ -4709,7 +4709,7 @@ test('v38 welcome-dispatch: no rail env packet-ready, replay, download auth, blo
 
 test('v38 catalog + identity: all external capabilities route through Welcome', async () => {
   const root = await (await fetch(base + '/', { headers: auth })).json();
-  assert.equal(root.build, 'gmm-carrier-auto-establish-v64');
+  assert.equal(root.build, 'gmm-carrier-auto-establish-v63');
   assert.equal(root.welcome_identity.role, 'external_source_bank');
   assert.equal(root.welcome_identity.third_party, false);
   assert.equal(root.welcome_identity.outside_recognition, false);
