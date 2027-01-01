@@ -112,9 +112,9 @@ function publicRecord(r) {
     dispatch_first: true, settlement_in_front_of_dispatch: false,
     execution_status: status,
     executor: SUPERWOMAN_EXECUTOR,
-    money_route: 'gmm_account_to_destination',
-    dispatch_path: 'gmm_account_to_destination',
-    welcome_in_path: false,
+    money_route: 'gmm_superwoman_welcome_to_destination',
+    dispatch_path: 'gmm_superwoman_welcome_to_destination',
+    welcome_in_path: true,
     // Authorization is decided by TransferAuthorizationPolicy before
     // execution; the executor never self-authorizes.
     authorized: false,
