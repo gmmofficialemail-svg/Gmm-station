@@ -115,8 +115,8 @@ const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
   internal_ledger_only: true,
   requires_external_account_evidence: true
 });
-const GMM_DIRECT_MONEY_ROUTE = 'gmm_account_to_destination';
-const BUILD = 'gmm-carrier-auto-establish-v63'; // Direct GMM account -> destination. Welcome is external-account record/station only, not a hop/gate/dispatch authority.
+const GMM_DIRECT_MONEY_ROUTE = 'gmm_superwoman_welcome_to_destination';
+const BUILD = 'gmm-carrier-auto-establish-v64'; // GMM -> Superwoman authorization/orchestration -> Welcome / Sterling Bank external source -> receiving destination.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'sterling_bank_external_source_not_connected',
@@ -8694,25 +8694,12 @@ async function submitDelivery(record, recipientWhole) {
     if (!(process.env.GMM_OWNER_ID && process.env.GMM_OWNER_PASSWORD)) {
       throw new Error('GMM_API_OWNER_CREDENTIALS_REQUIRED'); // auth kept, plain failed
     }
-    let sourceAccountId = process.env.GMM_ACCOUNT_ID || 'gmm-checking';
-    if (record.source_gmm_routing_code) {
-      let resolved;
-      try {
-        // Read-only resolve: retry cold-start failures with the same
-        // routing code; nothing is created or sent by this call.
-        resolved = await retryTransient(() => apiFetch(
-          '/v1/superwoman/accounts/resolve-routing-code', {
-            method: 'POST', timeoutMs: WAKE_TIMEOUT_MS,
-            body: JSON.stringify({ internal_routing_code: record.source_gmm_routing_code }) }),
-          3, (e) => isTransientError(e) ||
-            /TimeoutError|AbortError|fetch failed/i.test(String(e.cause?.code || e.code || e.name || e.message || e)));
-      } catch {
-        // Routing-code resolve is records only; GMM source account is
-        // configured in code and dispatch proceeds direct.
-        resolved = null;
-      }
-      const resolvedJson = resolved ? await resolved.json().catch(() => ({})) : {};
-      if (resolved?.ok && resolvedJson.account_id) sourceAccountId = resolvedJson.account_id;
+    // Welcome / Sterling Bank is the external source institution.
+    // Never silently substitute an internal GMM account for that source.
+    const sourceAccountId = String(
+      process.env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim();
+    if (!sourceAccountId) {
+      throw new Error('WELCOME_EXTERNAL_SOURCE_ACCOUNT_ID_REQUIRED');
     }
     const deliveryKey = crypto.createHash('sha256')
       .update('delivery:' + record.idempotency_key).digest('hex'); // stable across retries
@@ -8729,10 +8716,12 @@ async function submitDelivery(record, recipientWhole) {
           execution_command_id: record.execution_command_id,
           command_id: record.command_id,
           source_account_id: sourceAccountId,
-          source_institution: 'GMM', authorized: true,
-          money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+          source_institution: 'Sterling Bank',
+          source_institution_name: 'Welcome to Any and Everything Banking',
+          source_institution_role: 'external_source_bank',
+          authorized: true,
+          money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: true,
           account_money_status: GMM_ACCOUNT_MONEY_STATUS,
-          source_gmm_routing_code: record.source_gmm_routing_code,
           recipient_token: destinationFingerprint(recipientWhole, record.rail, record.source_gmm_routing_code).slice(0, 32),
           destination: recipientWhole, // complete recipient, whole, once only
           recipient: recipientWhole,
