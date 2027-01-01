@@ -555,9 +555,9 @@ function paySheet(){
     'value="'+esc(state.amount||'')+'" placeholder="0.00">'+
     '<label>Receiving station</label><select id="pay-destination">'+
     '<option value="external_bank_account">External bank account</option>'+
-    '<option value="venmo_direct_deposit">Venmo receiving station — Venmo balance</option>'+
+    '<option value="venmo_direct_deposit" selected>Venmo receiving station — Venmo balance (default)</option>'+
     '</select>'+
-    '<div class="muted">For Venmo, use the Direct Deposit routing and account details provided inside Venmo. This receives into your Venmo balance; it is not a debit-card credit or a Venmo handle payout.</div>'+
+    '<div class="muted">Venmo is the default receiving station. The Welcome transfer is addressed to the Direct Deposit details Venmo provides so the intended destination is your Venmo balance. No manual Add Money step is part of this GMM route. This is not a debit-card credit or a Venmo-handle payout.</div>'+
     '<label>Recipient / account name</label><input id="pay-name" '+
     'value="'+esc(state.recipient||'')+'" placeholder="Name on receiving account">'+
     '<label>Receiving routing number</label><input id="pay-routing" '+
