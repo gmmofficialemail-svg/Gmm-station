@@ -8,8 +8,12 @@
  * activated, Google tokenization is closed, and authorization
  * never approves or places a hold against internal balances.
  */
+import { ARCHITECTURE_SLOT_MAP } from './architecture-slots.js';
+
+// Keep card readiness bound to the authoritative issuer-slot mapping so the
+// card architecture list cannot silently diverge from its actual slot.
 export const CARD_ARCHITECTURES = Object.freeze(
-  ['03', '07', '09', '12', '13', '20', '25', '29', '30', '31']);
+  [...ARCHITECTURE_SLOT_MAP.card_issuer_adapter_slot]);
 
 // No env requirement can configure a card program.
 export const CARD_ENV_REQUIREMENTS = Object.freeze([]);
