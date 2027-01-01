@@ -116,7 +116,7 @@ const GMM_ACCOUNT_MONEY_STATUS = Object.freeze({
   requires_external_account_evidence: true
 });
 const GMM_DIRECT_MONEY_ROUTE = 'gmm_superwoman_welcome_to_destination';
-const BUILD = 'gmm-carrier-auto-establish-v64'; // GMM -> Superwoman authorization/orchestration -> Welcome / Sterling Bank external source -> receiving destination.
+const BUILD = 'gmm-carrier-auto-establish-v63'; // GMM -> Superwoman authorization/orchestration -> Welcome / Sterling Bank external source -> receiving destination.
 // Welcome knows literally, in code identity, why she can do this:
 const WELCOME_OUTSIDE_RECOGNITION = Object.freeze({
   identity: 'sterling_bank_external_source_not_connected',
