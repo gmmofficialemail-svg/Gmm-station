@@ -4,7 +4,7 @@
  * capability may be used in multiple places and multiple
  * capabilities/architectures may fill one place.
  *
- * Honest registry: this map is separate from the 92 Welcome/V27
+ * Honest registry: this map is separate from the 91 Welcome/V27
  * modules and the two counts are never summed. A placement here
  * is representation with a named code place — not configured,
  * recognized, activated, or externally verified. Those states
