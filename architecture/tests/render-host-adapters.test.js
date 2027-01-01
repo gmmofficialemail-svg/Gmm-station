@@ -113,11 +113,11 @@ test('host adapters: every gate fails closed without a sponsorship record', asyn
   assert.equal(await adapters.verifyMandate({}, {}), false);
   assert.equal(await adapters.verifySponsorApproval({}), false);
   assert.equal(await adapters.verifyInstitutionLink({}), false);
-  // Executor has no dispatch/verifier wired in this host: it cannot
-  // claim delivery (execute() returns not_sent; covered directly in
-  // superwoman-executor.test.js).
-  assert.equal(adapters.superwomanExecutor.report().dispatch_configured, false);
-  assert.equal(adapters.superwomanExecutor.report().external_verifier_configured, false);
+  // The live host now wires the executor through the Welcome delivery
+  // door and an independent status lookup. No endpoint config still means
+  // no external send can be made and no delivery can be claimed.
+  assert.equal(adapters.superwomanExecutor.report().dispatch_configured, true);
+  assert.equal(adapters.superwomanExecutor.report().external_verifier_configured, true);
   assert.equal(adapters.superwomanExecutor.report().authorized, false);
   assert.equal(await adapters.verifyStatement({}, {}), false);
   assert.equal((await adapters.resolveSourceAccount({})).verified, false);
