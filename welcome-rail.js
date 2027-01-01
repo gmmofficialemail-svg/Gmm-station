@@ -1,10 +1,14 @@
 'use strict';
 /*
- * Welcome rail (v54): the internal account-slot operations inside GMM. It is not an external
- * bank, sponsor, or third-party provider; external dispatch requires
- * a separately configured GMM-owned destination rail.
+ * Welcome rail (v54): the external source-bank rail for Welcome to Any and
+ * Everything Banking (Sterling Bank), positioned outside GMM. It is not an
+ * internal GMM account slot. Superwoman authorizes and orchestrates the
+ * outgoing path: GMM -> Superwoman -> Welcome (external Sterling Bank) ->
+ * receiving destination.
  *
- * The account slot does not itself provide a destination rail.
+ * This module implements the external Welcome-facing rail contract; actual
+ * bank connectivity and outgoing authority still require Sterling Bank's
+ * approved endpoint and institution-issued authorization.
  * pointed at an endpoint that never promised the bound-ack
  * contract, signed status polling pointed at a template nothing
  * answered, and an ack webhook with nothing to send it. This
