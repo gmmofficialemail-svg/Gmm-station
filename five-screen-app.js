@@ -553,10 +553,15 @@ function paySheet(){
     '<div class="muted">Outgoing route: GMM → Superwoman → Welcome / Sterling Bank → receiving destination. Welcome is the external source bank.</div>'+
     '<label>Amount</label><input id="pay-amount" inputmode="decimal" '+
     'value="'+esc(state.amount||'')+'" placeholder="0.00">'+
-    '<label>Recipient</label><input id="pay-name" '+
-    'value="'+esc(state.recipient||'')+'" placeholder="Name">'+
-    '<label>Routing number</label><input id="pay-routing" '+
-    'inputmode="numeric" autocomplete="off" placeholder="Routing">'+
+    '<label>Receiving station</label><select id="pay-destination">'+
+    '<option value="external_bank_account">External bank account</option>'+
+    '<option value="venmo_direct_deposit">Venmo receiving station — Venmo balance</option>'+
+    '</select>'+
+    '<div class="muted">For Venmo, use the Direct Deposit routing and account details provided inside Venmo. This receives into your Venmo balance; it is not a debit-card credit or a Venmo handle payout.</div>'+
+    '<label>Recipient / account name</label><input id="pay-name" '+
+    'value="'+esc(state.recipient||'')+'" placeholder="Name on receiving account">'+
+    '<label>Receiving routing number</label><input id="pay-routing" '+
+    'inputmode="numeric" autocomplete="off" placeholder="Routing number">'+
     '<label>Account number</label><input id="pay-account" '+
     'type="password" inputmode="numeric" autocomplete="off" '+
     'placeholder="Account">'+
@@ -583,8 +588,10 @@ function paySheet(){
       state.payKey=freshKey();
     if(!state.payKey)state.payKey=freshKey();
     state.payFingerprint=fingerprint;
-    var destKind=(/venmo/i.test(name)||name.charAt(0)==='@')
-      ?'venmo_direct_deposit':'external_bank_account';
+    var destKind=el('pay-destination').value;
+    if(destKind!=='venmo_direct_deposit'&&destKind!=='external_bank_account'){
+      sheetStatus('Choose a valid receiving station.');return;
+    }
     sheetStatus('Sending…');
     try{
       if(el('pay-save').checked){
