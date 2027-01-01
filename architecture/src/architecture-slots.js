@@ -27,7 +27,7 @@ export const BUILDER_TRANSPARENCY_LAYER = Object.freeze({
 export const ARCHITECTURE_SLOT_MAP = Object.freeze({
   funding_source_verification: Object.freeze(['04', '07', '12', '31']),
   externally_verified_balance_separation: Object.freeze(['06', '07', '12', '25']),
-  host_adapter_rail_slot: Object.freeze(['01', '03', '10', '30']),
+  host_adapter_rail_slot: Object.freeze(['01', '03', '04', '09', '10', '13', '20', '29', '30']),
   recipient_enrollment: Object.freeze(['05', '09', '29']),
   destination_adapter_registry: Object.freeze(['10', '13', '29', '30']),
   settlement_feed_ingestion: Object.freeze(['11', '14', '21', '23']),
@@ -39,7 +39,7 @@ export const ARCHITECTURE_SLOT_MAP = Object.freeze({
   fifteen_station_connection_state: Object.freeze(['15', '25']),
   workers_money_in: Object.freeze(['15', '07', '12', '25', '29', '31']),
   render_env_presence: Object.freeze(['03', '20', '24']),
-  outbound_execution: Object.freeze(['02', '08', '09', '10', '23', '29']),
+  outbound_execution: Object.freeze(['02', '08', '09', '10', '11', '13', '14', '23', '29', '30', '31']),
   owner_auth_and_session: Object.freeze(['16', '20']),
   android_client_truthfulness: Object.freeze(['17', '29']),
   internal_routing: Object.freeze(['18', '13']),
