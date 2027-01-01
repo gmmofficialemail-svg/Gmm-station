@@ -55,7 +55,7 @@ test('PIN pad sheet wired: pin-unlock, money, rail, people', async () => {
     '/v1/superwoman/blueprint/contacts',
     '/v1/superwoman/blueprint/requests',
     '/v1/superwoman/welcome-send-out',
-    'Routing number', 'Account number', 'Save this person',
+    'Receiving station', 'Venmo receiving station — Venmo balance', 'venmo_direct_deposit', 'use the Direct Deposit routing and account details provided inside Venmo', 'Routing number', 'Account number', 'Save this person',
     'Send now', 'Outgoing route: GMM → Superwoman → Welcome / Sterling Bank → receiving destination.', 'superwoman_authorized:true',
     'not landed outside until the destination credits it'])
     assert.ok(html.includes(needle), 'missing ' + needle);
