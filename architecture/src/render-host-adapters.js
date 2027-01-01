@@ -9,12 +9,11 @@
  * (accounts, ledger entries, owner sessions, capability records) are durable.
  *
  * GMM-owned sponsorship and evidence registry are implemented in slots
- * (see below), all under Superwoman. Outgoing mode is
- * direct_gmm_straight_shot: GMM straight to the destination Lilith
- * chooses, no outside-app submit and no recording step. Every
- * destination delivery door, the GMM gateway, destination
- * adapters/endpoints and the Superwoman executor are configured in
- * code in this wiring; env values only override, never gate.
+ * (see below), all under Superwoman. Outgoing execution is
+ * GMM -> Superwoman -> Welcome (external Sterling Bank) -> receiving
+ * destination. Superwoman's executor is wired to the configured
+ * Welcome delivery door; the door still requires a real external
+ * gateway/adapter and bound institution evidence before sending.
  * No third-party payment processor code or keys live here, and an
  * internal SW- reference is never external settlement.
  * Card/virtual-card/Google Pay are deferred by the owner: not wired here.
@@ -540,7 +539,7 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
         sponsorRecordConfigured: !!sponsor,
         settlementAccountConfigured,
         webhookSecretConfigured,
-        detail: 'GMM originating provider/source account sends directly to destination, Superwoman authorization/orchestration/execution, Welcome external account record/station not in send path. All doors open: ' + deliveryDoors.readyKinds.join(', ') + '. Complete only on dispatch confirmation.',
+        detail: 'GMM -> Superwoman authorization/orchestration/execution -> Welcome external Sterling Bank -> receiving destination. External doors open: ' + deliveryDoors.readyKinds.join(', ') + '. Completion requires bound external delivery evidence.',
       });
     },
 
