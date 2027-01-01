@@ -7555,11 +7555,13 @@ function configuredRail(env = process.env) {
   return v34DispatchConfig(env);
 }
 function genericGmmEndpointReady(env = process.env) {
-  return isPublicHttpsUrl(String(env.GMM_RAIL_WEBHOOK_URL || '').trim()) &&
+  return !!String(env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim() &&
+    isPublicHttpsUrl(String(env.GMM_RAIL_WEBHOOK_URL || '').trim()) &&
     !!String(env.GMM_RAIL_WEBHOOK_SECRET || '').trim();
 }
 function directDoorReady(env = process.env) {
   const rail = configuredRail(env);
+  if (!String(env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim()) return false;
   return genericGmmEndpointReady(env) || (rail.configured === true &&
     ['generic_bank_api', 'ach_nacha_https', 'ach_nacha_sftp',
       'rtp_https', 'fednow_https', 'wire_https',
@@ -13483,6 +13485,9 @@ function nextActionFor(r) {
   return 'resume_with_same_idempotency_key';
 }
 async function submitToRail(record, recipientWhole, url, secret, provider) {
+  if (!String(process.env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim()) {
+    throw new Error('WELCOME_EXTERNAL_SOURCE_ACCOUNT_ID_REQUIRED');
+  }
   try { await assertPublicHttpsUrl(url); }
   catch (e) {
     // Nothing was sent: definite non-acceptance, retry/failover is safe.
@@ -13499,7 +13504,10 @@ async function submitToRail(record, recipientWhole, url, secret, provider) {
     fee_minor: record.fee_minor || 0,
     source_gmm_routing_code: record.source_gmm_routing_code || null,
     source_institution: 'GMM', authorized: true,
-    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: false,
+    money_route: GMM_DIRECT_MONEY_ROUTE, welcome_in_path: true,
+    source_account_id: String(process.env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim() || null,
+    source_institution: 'Sterling Bank',
+    source_institution_name: 'Welcome to Any and Everything Banking',
     account_money_status: GMM_ACCOUNT_MONEY_STATUS,
     rail: record.rail, recipient: recipientWhole, destination: recipientWhole,
     reference: swReference(record) });
