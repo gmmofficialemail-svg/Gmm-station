@@ -29,7 +29,7 @@ test('dashboard and /superwoman/app are her exact 5 screens', async () => {
       'Add cash', 'Cash out', 'Deposits &amp; transfers', 'Limits',
       'Linked banks', 'Obsidian Glow', 'Lock card', 'Show details',
       'Set limit', 'Meet the Cash Card', 'Cycle Card Style',
-      'Add a note (optional)', 'Request', 'Pay', 'Investing',
+      'Add a note (optional)', 'Outgoing money path', 'GMM', 'Superwoman', 'Welcome / Sterling Bank', 'Receiving destination', 'Request', 'Pay', 'Investing',
       'Collecting', 'Resting', 'Activity', 'RST', 'chromeshine'])
       assert.ok(html.includes(needle), p + ' missing ' + needle);
     // Nothing extra, no demo people, no sign-in, no builder words.
@@ -56,7 +56,7 @@ test('PIN pad sheet wired: pin-unlock, money, rail, people', async () => {
     '/v1/superwoman/blueprint/requests',
     '/v1/superwoman/welcome-send-out',
     'Routing number', 'Account number', 'Save this person',
-    'Send now', 'superwoman_authorized:true',
+    'Send now', 'Outgoing route: GMM → Superwoman → Welcome / Sterling Bank → receiving destination.', 'superwoman_authorized:true',
     'not landed outside until the destination credits it'])
     assert.ok(html.includes(needle), 'missing ' + needle);
 
