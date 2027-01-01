@@ -7571,6 +7571,7 @@ function destinationDoorReady(kind, env = process.env) {
   const normalized = normalizeKind(kind || '');
   const rail = configuredRail(env);
   if (normalized === 'gmm_account') return true;
+  if (!String(env.GMM_WELCOME_SOURCE_ACCOUNT_ID || '').trim()) return false;
   // PayPal is destination-reference-only; no PayPal API/processor is authorized.
   if (normalized === 'paypal_email' || normalized === 'paypal') return false;
   if (genericGmmEndpointReady(env)) return true;
