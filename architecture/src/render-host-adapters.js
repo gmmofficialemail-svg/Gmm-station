@@ -211,15 +211,61 @@ export function buildFailClosedHostAdapters({ pool, env = {}, fetchImpl } = {}) 
     adapterKinds: () => doorRegistry.registeredKinds,
     recognitionKinds: () => Object.entries(doorRegistry.adapters)
       .filter(([, a]) => a.recognitionVerified === true).map(([k]) => k) });
-  // Superwoman is the executor for the seven doors. This host wires
-  // NO dispatch rail and NO external verifier into the executor:
-  // no third party, no static keys, no payment processor, and no
-  // Welcome bound-evidence verifier is configured here. Execution
-  // therefore honestly returns not_sent/DISPATCH_NOT_CONFIGURED and
-  // confirm() fails closed — never a GMM-EXEC reference dressed as
-  // delivery. Wiring a real Welcome/destination dispatch + bound
-  // verifier is the activation step, in code, with evidence.
-  const superwomanExecutor = createSuperwomanExecutor({ pool });
+  // Superwoman owns the execution hop. Wire the executor to the
+  // already-configured GMM -> Superwoman -> Welcome -> destination
+  // delivery door. The door itself remains fail-closed until its
+  // external gateway and destination adapter are configured.
+  // Submitted/processing is outcome-unknown (never falsely failed or
+  // delivered); only a separately queried, bound settled response
+  // can satisfy the executor's independent delivery verifier.
+  const dispatchWelcomeDestination = async (kind, body) => {
+    const result = await deliveryDoors.submit({
+      transferId: body.transfer_id,
+      sourceAccountId: body.source_account_id ?? null,
+      amountMinor: body.amount_minor,
+      currency: body.currency,
+      recipientReference: body.recipient_reference,
+      idempotencyKey: body.idempotency_key,
+      destinationKind: kind,
+      destinationLast4: body.destination_last4 ?? null,
+      destination: body.destination ?? null,
+    });
+    if (result?.state === 'settled' && result.providerReference) {
+      return { status: 'delivered', external_reference: result.providerReference };
+    }
+    if (result?.reason === 'DELIVERY_DOOR_NOT_DELIVERED') {
+      return { status: 'processing', external_reference: result.providerReference ?? null,
+        reason: result.reason };
+    }
+    return { status: 'failed', reason: result?.reason ?? 'WELCOME_DESTINATION_DISPATCH_REJECTED' };
+  };
+  const verifyWelcomeDestinationDelivery = async expected => {
+    const status = await deliveryDoors.status(expected.externalReference, {
+      transferId: expected.transferId,
+      sourceAccountId: expected.sourceAccountId ?? null,
+      amountMinor: expected.amountMinor,
+      currency: expected.currency,
+      destinationKind: expected.destinationKind,
+      recipientReference: expected.recipientReference,
+    });
+    return {
+      verified: status?.providerVerified === true && status?.state === 'settled',
+      settled: status?.state === 'settled',
+      status: status?.state,
+      externalReference: status?.providerReference,
+      transferId: status?.transferId,
+      amountMinor: status?.amountMinor,
+      currency: status?.currency,
+      destinationKind: status?.destinationKind,
+      recipientReference: status?.recipientReference,
+      evidenceReference: status?.evidenceId,
+    };
+  };
+  const superwomanExecutor = createSuperwomanExecutor({
+    pool,
+    dispatch: dispatchWelcomeDestination,
+    verifyExternalDelivery: verifyWelcomeDestinationDelivery,
+  });
   const destinationEndpoints = createDestinationEndpoints({
     trustedFingerprints: [doorIdentity.fingerprint],
     executor: superwomanExecutor,
